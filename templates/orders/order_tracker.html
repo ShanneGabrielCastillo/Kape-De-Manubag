@@ -286,7 +286,7 @@
   </div>
 
   <p style="text-align:center;font-size:0.75rem;color:#bbb;margin-top:8px" id="tracker-connection-hint">
-    🔄 Connecting for live updates…
+    🔄 Checking for updates every 10 seconds…
   </p>
 </div>
 
@@ -311,17 +311,17 @@ window.TRACKER_CONFIG = {
   orderNumber:   '{{ order.order_number }}',
   queueNumber:   {{ order.queue_number }},
   initialStatus: '{{ order.status }}',
-  // API and SSE URLs use the secure tracking_token, not the predictable
+  // The API URL uses the secure tracking_token, not the predictable
   // order_number, so one customer cannot enumerate another's order data.
   apiUrl:        '{% url "orders:api_track_order" order.tracking_token %}',
-  sseUrl:        '{% url "realtime:customer_order_stream" %}?tracking_token={{ order.tracking_token|urlencode }}',
-  pollInterval:  5000,
+  pollInterval:  10000,
   // Receipt URLs (pre-computed by Django so no URL construction is done in JS).
   receiptUrl:     '{% url "orders:customer_receipt" order.tracking_token %}',
   receiptPdfUrl:  '{% url "orders:customer_receipt_pdf" order.tracking_token %}',
   initialIsPaid:  {{ order.is_paid|yesno:"true,false" }},
 };
 </script>
+<script src="{% static 'js/polling.js' %}"></script>
 <script src="{% static 'js/order_tracker.js' %}"></script>
 <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
 <script>

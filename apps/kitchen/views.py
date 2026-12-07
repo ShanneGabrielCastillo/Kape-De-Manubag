@@ -1,13 +1,15 @@
-import time
-import queue
 from django.shortcuts import render, get_object_or_404
 from django.contrib.auth.decorators import login_required
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 from django.http import JsonResponse
 from django.contrib import messages
 from django.db import transaction
 from django.utils import timezone
-from apps.accounts.decorators import kitchen_staff_required, kitchen_or_admin_required
+from django.utils.formats import date_format
+from apps.accounts.decorators import (
+    kitchen_staff_required,
+    poll_kitchen_staff_required,
+)
 from apps.orders.models import Order
 from apps.orders.services import validate_status_transition
 from apps.audit.services import log_action
@@ -24,6 +26,63 @@ def kitchen_orders(request):
         'page_title': 'Kitchen Orders',
     }
     return render(request, 'kitchen/orders.html', context)
+
+
+@poll_kitchen_staff_required
+@require_GET
+def api_kitchen_orders(request):
+    """JSON snapshot for the kitchen board's short-lived polling (Stage 2).
+
+    The board used to receive an SSE event and reload the whole page when a
+    new order arrived. It now polls this small payload every 8 s and touches
+    only the affected cards:
+
+    * ``preparing`` — the cards to render, with their line items, so a new
+      order can be inserted without a page reload.
+    * ``ready`` — today's ready orders (id + number only). The board uses it
+      to remove a card and to announce that another terminal marked an order
+      ready. It is not displayed on this page.
+
+    Read-only, kitchen-staff only, never cached.
+    """
+    preparing = (
+        Order.objects.filter(status='preparing')
+        .prefetch_related('items')
+        .order_by('created_at', 'pk')
+    )
+    orders = []
+    for order in preparing:
+        orders.append({
+            'order_id': order.pk,
+            'order_number': order.order_number,
+            'customer_name': order.customer_name,
+            'order_type_display': order.get_order_type_display(),
+            'created_at_display': date_format(
+                timezone.localtime(order.created_at), 'g:i A'),
+            'notes': order.notes or '',
+            'items': [
+                {
+                    'quantity': item.quantity,
+                    'product_name': item.product_name,
+                    'size_display': (
+                        item.get_size_display() if item.size != 'none' else ''
+                    ),
+                    'notes': item.notes or '',
+                }
+                for item in order.items.all()
+            ],
+        })
+
+    ready = [
+        {'order_id': row['pk'], 'order_number': row['order_number']}
+        for row in Order.objects.filter(status='ready')
+        .order_by('-ready_at', '-pk')
+        .values('pk', 'order_number')[:20]
+    ]
+
+    response = JsonResponse({'preparing': orders, 'ready': ready})
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 @login_required

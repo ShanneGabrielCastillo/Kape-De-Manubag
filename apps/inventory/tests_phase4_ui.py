@@ -268,9 +268,13 @@ class DashboardLowStockLabelTests(TestCase):
         self.assertNotIn('id="low-stock-list"', html)
         self.assertNotIn('> Low Stock</h3>', html)
 
-    def test_phase3_realtime_listener_present(self):
+    def test_low_stock_announcements_come_from_the_summary_snapshot(self):
+        """Stage 2 replaced the SSE ingredient_low listener with a diff of
+        the polled dashboard summary; newly-low items still toast."""
         html = self.c.get('/dashboard/').content.decode('utf-8')
-        self.assertIn("RealtimeConnection.on('ingredient_low'", html)
+        self.assertIn('announceNewLowStock', html)
+        self.assertNotIn("RealtimeConnection.on('ingredient_low'", html)
+        self.assertNotIn('new EventSource', html)
 
     def test_legacy_low_stock_widget_is_retired(self):
         from apps.dashboard import views

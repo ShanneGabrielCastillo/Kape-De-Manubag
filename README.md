@@ -75,6 +75,7 @@ safely if the username already exists; it never resets an existing password.
 |------|--------|
 | **Admin** | Full access: dashboard, menu, orders, inventory, reports, staff |
 | **Cashier** | Orders, POS terminal, inventory view, receipts |
+| **Kitchen Staff** | Kitchen board only: view orders in preparation and mark them ready. No dashboard, POS, order-management, or inventory access. |
 | **Customer** | Public menu, cart, checkout |
 
 ## 📋 Features
@@ -139,17 +140,68 @@ python -c "import secrets; print(secrets.token_urlsafe(50))"
 
 ## 🌐 Deployment
 
-### PythonAnywhere
-1. Upload files via Files tab
-2. Create a web app (manual config)
-3. Set WSGI file to point to `kape_de_manubag/wsgi.py`
-4. Set `DEBUG=False` in `.env`
-5. Run `python manage.py collectstatic`
+Deployment differs by target. Use the section that matches where you are
+deploying; do not mix commands from different targets.
 
-### Render / Railway
-1. Set `SECRET_KEY`, `DEBUG=False`, `ALLOWED_HOSTS` in environment
-2. Build command: `pip install -r requirements.txt`
-3. Start command: `python manage.py migrate && gunicorn kape_de_manubag.wsgi`
+### Local development
+- Bare-metal setup: the Quick Setup section above, or `setup.sh` / `setup.bat`.
+- Docker: `compose.yaml` (`docker compose up --build` → http://localhost:8000).
+- The Docker image's default command is Django `runserver`; see `Dockerfile`.
+
+### Office Ubuntu Docker (production)
+The authoritative procedure is
+**[docs/deployment/office-ubuntu.md](docs/deployment/office-ubuntu.md)**.
+The stack is defined by `compose.production.yaml` (web + PostgreSQL, Gunicorn,
+loopback port 7061). Do not use `build.sh` or the Render instructions on this
+server.
+
+### Render
+Use `render.yaml`. It builds with `./build.sh`, which runs `collectstatic` and
+`migrate` at build time, and starts Gunicorn with
+`gunicorn --config gunicorn.conf.py kape_de_manubag.wsgi:application --workers
+2 --threads 2 --timeout 60`. Render therefore **does** load `gunicorn.conf.py`:
+the file supplies the `gthread` worker class, the `0.0.0.0:$PORT` bind (Render
+injects `PORT`), and the hardened access-log format that omits request paths,
+query strings, and tracking tokens. The explicit `--workers` / `--threads` /
+`--timeout` flags take precedence over the file's defaults, so the Render
+service keeps 2 workers, 2 threads, and a 60 s timeout. Keep the `--config`
+flag in place: without it the hardened access-log format would not apply.
+
+Set `MFA_ENCRYPTION_KEY` in the Render Dashboard (service → Environment) as a
+persistent secret, and never commit its value. It must be a valid Fernet key,
+not an ordinary random string; generate one with
+`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+`render.yaml` declares the variable with `sync: false` so Render takes the
+value from the Dashboard. If it is missing or malformed, the deploy fails at
+startup (`accounts.E001` / `accounts.E002`) — do not work around this by
+enabling `MFA_ALLOW_SECRET_KEY_FALLBACK`.
+
+Media uploads on Render require Cloudinary: the platform filesystem is
+ephemeral. `render.yaml` declares `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`,
+and `CLOUDINARY_API_SECRET` with `sync: false` (no values are stored in the
+repository). Supply all three through the Render Dashboard (service →
+Environment) before the first deploy; a partial configuration, or a missing
+configuration while `RENDER` is set, fails startup with
+`ImproperlyConfigured` instead of silently losing uploaded files.
+
+These Render settings are validated locally (YAML parse and
+`gunicorn --check-config`); an actual Render deploy and the platform's own
+request logging still have to be verified in the Render Dashboard.
+
+### PythonAnywhere
+Historical only; it is **not** the office deployment procedure. See
+[DEPLOY_PYTHONANYWHERE.md](DEPLOY_PYTHONANYWHERE.md).
+
+### Railway
+No Railway configuration is maintained in this repository. The previous
+Railway mention was unsupported; use Render or the office Docker procedure.
+
+### Environment variables
+See [.env.example](.env.example) for the full variable reference. Production
+requires `DEBUG=False`, `SECRET_KEY`, `ALLOWED_HOSTS`,
+`CSRF_TRUSTED_ORIGINS`, `MFA_ENCRYPTION_KEY`, and the PostgreSQL
+`POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` values described in the
+office guide.
 
 ## 📱 Menu from Menu Images
 

@@ -41,6 +41,15 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# One-time data imports (may contain personal data from the source
+# deployment). Render builds from the Git checkout, not this Docker context,
+# so build.sh can still load them there.
+data.json
+data_export.json
+
+# Host-only diagnostic scratch directory (not application code)
+home/
+
 # Local throwaway artifacts
 test_out.txt
 chk_out.txt
@@ -54,4 +63,3 @@ mig_dry.txt
 mig_dry_err.txt
 test_err.txt
 test_6a5_output.txt
-data_export.json

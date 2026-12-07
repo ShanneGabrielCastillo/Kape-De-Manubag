@@ -8,14 +8,17 @@ from decimal import Decimal, InvalidOperation
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db.models import (
-    Count, DecimalField, ExpressionWrapper, F, Q, Sum,
+    Count, DecimalField, ExpressionWrapper, F, Max, Q, Sum,
 )
 from django.db.models.functions import TruncDate
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
+from django.views.decorators.http import require_GET
 
-from apps.accounts.decorators import admin_required, cashier_or_admin_required
+from apps.accounts.decorators import (
+    admin_required, cashier_or_admin_required, poll_staff_required,
+)
 from apps.audit.services import log_action
 from apps.inventory.models import IngredientMovementLog, InventoryItem
 from apps.orders.models import Order, OrderItem
@@ -59,6 +62,19 @@ def _widget(label, fallback, fn):
     except Exception:
         logger.exception('Dashboard widget failed: %s', label)
         return fallback, True
+
+
+def _poll_json(payload, *, status=200):
+    """JSON response for a dashboard poll — never stored by a browser/proxy.
+
+    The dashboard summary and chart responses are per-request snapshots, so a
+    cached copy would show stale counts, a stale chart, or a stale low-stock
+    list after the data has changed. Mirrors the order polling API
+    (apps/orders/views.py ``_poll_json``).
+    """
+    response = JsonResponse(payload, status=status)
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 # ── Shared widget computations ─────────────────────────────────────────────
@@ -114,12 +130,22 @@ def _sales_stats():
 
 
 def _status_counts():
-    """Awaiting-payment/preparing order counts — one aggregate query."""
+    """Awaiting-payment/preparing counts plus the current max order id.
+
+    Returns ``(pending, preparing, max_order_id)`` from a single aggregate
+    query. The max id is the page-render boundary for the polling client
+    (see dashboard_index); the summary endpoint ignores it.
+    """
     counts = Order.objects.aggregate(
         pending=Count('id', filter=Q(status='awaiting_payment')),
         preparing=Count('id', filter=Q(status='preparing')),
+        max_id=Max('pk'),
     )
-    return counts['pending'] or 0, counts['preparing'] or 0
+    return (
+        counts['pending'] or 0,
+        counts['preparing'] or 0,
+        counts['max_id'] or 0,
+    )
 
 
 def _period_start(period, today):
@@ -438,7 +464,8 @@ def _validated_period(request):
 # its label is recorded in the ``failed`` set for the caller to surface.
 
 
-def _load_widgets(period='week', chart_label_fmt=None, *, include_recent=False):
+def _load_widgets(period='week', chart_label_fmt=None, *, include_recent=False,
+                  include_chart=True):
     """Compute every dashboard widget in one pass.
 
     Returns ``(widgets, failed)`` where ``widgets`` is a flat dict keyed by
@@ -446,7 +473,13 @@ def _load_widgets(period='week', chart_label_fmt=None, *, include_recent=False):
     ``pending_count``, ``chart_data``) and ``failed`` is the set of widget
     labels that raised (see _widget). ``include_recent`` adds the recent
     orders widget — used only by the page render, since the summary endpoint
-    refreshes recent orders from realtime events instead.
+    refreshes recent orders from the realtime feed instead.
+
+    ``include_chart=False`` skips the chart series entirely (both keys are
+    ``None``): a chart-period switch already fetches
+    ``/dashboard/chart-data/`` for the series, so the summary it also needs
+    must not compute or ship the same series a second time. The chart is not
+    reported as failed in that case — it was not attempted, not broken.
     """
     failed = set()
     widgets = {}
@@ -458,18 +491,40 @@ def _load_widgets(period='week', chart_label_fmt=None, *, include_recent=False):
         failed.add('stats')
     widgets.update(stats)
 
-    counts, counts_failed = _widget('status counts', (0, 0), _status_counts)
+    counts, counts_failed = _widget(
+        'status counts', (0, 0, 0), _status_counts,
+    )
     if counts_failed:
         failed.add('status_counts')
-    widgets['pending_count'], widgets['preparing_count'] = counts
+    (
+        widgets['pending_count'],
+        widgets['preparing_count'],
+        page_max_order_id,
+    ) = counts
 
-    chart, chart_failed = _widget(
-        'chart series', ([], []),
-        lambda: _chart_series(period, label_fmt=chart_label_fmt),
-    )
-    if chart_failed:
-        failed.add('chart')
-    widgets['chart_labels'], widgets['chart_data'] = chart
+    # Polling boundary for the page render. This runs BEFORE the recent-orders
+    # query below, so it reflects the committed state as the table starts to
+    # render: an order committed after this point has a larger id and is new.
+    # It is not a strict guarantee that every rendered id is <= the boundary
+    # (an order committing between this aggregate and _recent_orders() can be
+    # rendered with a larger id), so the frontend must upsert by order_id and
+    # only announce ids that are not already in the DOM. Exposed only on the
+    # page render — the summary endpoint must never move a live page's
+    # baseline.
+    if include_recent:
+        widgets['page_max_order_id'] = page_max_order_id
+        widgets['page_rendered_at'] = timezone.now()
+
+    if include_chart:
+        chart, chart_failed = _widget(
+            'chart series', ([], []),
+            lambda: _chart_series(period, label_fmt=chart_label_fmt),
+        )
+        if chart_failed:
+            failed.add('chart')
+        widgets['chart_labels'], widgets['chart_data'] = chart
+    else:
+        widgets['chart_labels'], widgets['chart_data'] = None, None
 
     if include_recent:
         recent, recent_failed = _widget('recent orders', [], _recent_orders)
@@ -526,15 +581,21 @@ def dashboard_index(request):
     return render(request, 'dashboard/index.html', context)
 
 
-@login_required
-@cashier_or_admin_required
+@require_GET
+@poll_staff_required
 def dashboard_summary(request):
     """JSON snapshot of every dashboard widget, fetched by the page ONLY when a
-    realtime event (new_order / status_changed / ingredient_low) indicates the
-    data may have changed. Reuses the same consolidated loader as the page
-    render, so a refresh is ONE request (no per-widget polling)."""
+    realtime event (new_order / status_changed) indicates the data may have
+    changed. Reuses the same consolidated loader as the page render, so a
+    refresh is ONE request (no per-widget polling).
+
+    ``?chart=0`` omits the chart series: the chart-period switch fetches
+    /dashboard/chart-data/ for it, so the period-dependent lists are
+    refreshed without computing (or shipping) the same series twice.
+    """
     period = _validated_period(request)
-    widgets, failed = _load_widgets(period)
+    include_chart = request.GET.get('chart') != '0'
+    widgets, failed = _load_widgets(period, include_chart=include_chart)
 
     # A failed widget is reported as ``None`` so the client can keep updating
     # the healthy ones (each failure is logged by _widget).
@@ -546,7 +607,7 @@ def dashboard_summary(request):
     movement_summary_failed = 'ingredient_movement_summary' in failed
     recent_activity_failed = 'recent_ingredient_activity' in failed
 
-    return JsonResponse({
+    return _poll_json({
         'daily_sales': None if stats_failed else float(widgets['daily_sales']),
         'daily_orders': None if stats_failed else widgets['daily_orders'],
         'weekly_sales': None if stats_failed else float(widgets['weekly_sales']),
@@ -592,8 +653,8 @@ def dashboard_summary(request):
     })
 
 
-@login_required
-@cashier_or_admin_required
+@require_GET
+@poll_staff_required
 def chart_data(request):
     """AJAX endpoint for chart data"""
     period = _validated_period(request)
@@ -603,8 +664,8 @@ def chart_data(request):
         logger.exception('Dashboard chart-data widget failed (period=%s)', period)
         # A friendly 503 instead of an unhandled 500: the page keeps the
         # last good chart and the JS shows a fallback message.
-        return JsonResponse({'error': 'chart unavailable'}, status=503)
-    return JsonResponse({'labels': labels, 'data': data})
+        return _poll_json({'error': 'chart unavailable'}, status=503)
+    return _poll_json({'labels': labels, 'data': data})
 
 
 @login_required

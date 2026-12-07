@@ -2,7 +2,9 @@
 {% load static %}
 {% load product_images %}
 {% block page_title %}POS Terminal{% endblock %}
-{% block body_attrs %}data-realtime="true"{% endblock %}
+{# C3: no data-live-resync="reload" here. The POS keeps unsaved order state,
+   so a forced feed resynchronisation must never reload this page. #}
+{% block body_attrs %}data-realtime="true" data-page-max-order-id="{{ page_max_order_id|default:0 }}" data-page-rendered-at="{{ page_rendered_at|date:'c' }}"{% endblock %}
 
 {% block extra_css %}
 <style>
@@ -204,12 +206,9 @@
         {# exist through supported workflows).                                #}
         {% if product.inventory_tracking_mode == 'ingredient' %}
         {% with ingredient_sellable=product.ingredient_sellable %}
+        {# Click handling is attached with addEventListener in the page script.
+           No product name is ever interpolated into an inline handler. #}
         <div class="pos-item {% if not ingredient_sellable %}pos-item--out{% endif %}"
-             {% if not ingredient_sellable %}
-             onclick="showToast('{{ product.name|escapejs }} is out of stock', 'error')"
-             {% else %}
-             onclick="handlePosAdd({{ product.pk }}, '{{ product.name|escapejs }}', {{ product.price }}, this)"
-             {% endif %}
              data-product-id="{{ product.pk }}" data-name="{{ product.name|escape }}" data-base-price="{{ product.price }}"
              data-has-sizes="{% if product.has_sizes %}1{% else %}0{% endif %}"
              data-tracking-mode="{{ product.inventory_tracking_mode }}"
@@ -261,7 +260,7 @@
     <!-- Customer Info -->
     <div class="pos-checkout-controls" style="padding:10px 12px;background:var(--cream);border-bottom:2px solid #e8ddd0">
       <div style="margin-bottom:8px">
-        <input type="text" id="pos-customer-name" placeholder="Customer name" class="form-control" style="font-size:0.82rem;padding:6px 10px">
+        <input type="text" id="pos-customer-name" placeholder="Customer name" class="form-control" maxlength="200" style="font-size:0.82rem;padding:6px 10px">
       </div>
       <div class="pos-order-type" style="display:flex;gap:12px;margin-bottom:8px">
         <label style="display:flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer;font-weight:600">
@@ -375,15 +374,30 @@ function filterCat(slug, btn) {
   applyPosSearch();
 }
 
+// Attach product-card click handlers once. The listener reads the current
+// dataset at click time, so live stock changes need no handler rebuild and no
+// product name ever appears in an inline onclick attribute.
+document.querySelectorAll('.pos-item[data-product-id]').forEach(function (el) {
+  el.addEventListener('click', function () {
+    const id = parseInt(el.dataset.productId, 10);
+    const name = el.dataset.name || '';
+    const price = parseFloat(el.dataset.basePrice);
+    if (Number.isNaN(id)) return;
+    handlePosAdd(id, name, price, el);
+  });
+});
+
 function handlePosAdd(id, name, price, el) {
   // Availability gate: a card that ran out of stock (live, via realtime) is
-  // kept clickable-but-blocked here even if its onclick predates the change.
+  // kept clickable-but-blocked here even if its data-out changed after the
+  // listener was attached.
   if (el.dataset.out === '1' || parseInt(el.dataset.stock || '0', 10) <= 0) {
     toastOutOfStock(name);
     return;
   }
   if (el.dataset.hasSizes === '1') {
-    // Show size modal
+    // Show size modal. Every label/price is written with DOM methods; the
+    // product name is text, never HTML or an inline handler argument.
     document.getElementById('size-modal-title').textContent = name;
     const prices = {
       none: parseFloat(el.dataset.basePrice),
@@ -391,20 +405,37 @@ function handlePosAdd(id, name, price, el) {
       large: parseFloat(el.dataset.priceLarge || el.dataset.basePrice),
       hot: parseFloat(el.dataset.priceHot || el.dataset.basePrice),
     };
-    let html = '<div style="display:grid;gap:10px">';
     const sizes = [
       {val:'none', label:'Regular', price: prices.none},
       {val:'medium', label:'Medium', price: prices.medium},
       {val:'large', label:'Large', price: prices.large},
     ];
     if (el.dataset.priceHot) sizes.push({val:'hot', label:'Hot', price: prices.hot});
+
+    const body = document.getElementById('size-modal-body');
+    body.textContent = '';
+    const wrapper = document.createElement('div');
+    wrapper.style.cssText = 'display:grid;gap:10px';
     sizes.forEach(s => {
-      html += `<button onclick="POS.addItem(${id},'${name}',${s.price},'${s.val}');document.getElementById('size-modal').style.display='none'"
-               class="btn btn-outline" style="justify-content:space-between;text-align:left">
-               <span>${s.label}</span><span style="color:var(--caramel);font-weight:700">${formatPeso(s.price)}</span></button>`;
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-outline';
+      btn.style.cssText = 'justify-content:space-between;text-align:left';
+
+      const label = document.createElement('span');
+      label.textContent = s.label;
+      const priceEl = document.createElement('span');
+      priceEl.style.cssText = 'color:var(--caramel);font-weight:700';
+      priceEl.textContent = formatPeso(s.price);
+
+      btn.appendChild(label);
+      btn.appendChild(priceEl);
+      btn.addEventListener('click', function () {
+        POS.addItem(id, name, s.price, s.val);
+        document.getElementById('size-modal').style.display = 'none';
+      });
+      wrapper.appendChild(btn);
     });
-    html += '</div>';
-    document.getElementById('size-modal-body').innerHTML = html;
+    body.appendChild(wrapper);
     document.getElementById('size-modal').style.display = 'flex';
     if (typeof window.reinitLucide === 'function') window.reinitLucide();
   } else {
@@ -529,10 +560,51 @@ POS.restoreDraft();
   window.__kdmPosLift = lift;
 })();
 
-// ── Real-time stock: keep cards and the current order in sync ──────────────
-RealtimeConnection.on('inventory_changed', function(data) {
-  if (typeof POS !== 'undefined' && POS.updateStock) POS.updateStock(data);
-});
+// ── Live stock: short-lived polling (Stage 2) ──────────────────────────────
+// Replaces the SSE inventory_changed stream with a 10 s conditional GET of
+// /menu/api/product-stock/. The endpoint answers 304 when nothing changed, so
+// an unchanged snapshot costs no body and no JSON parsing. Hidden tabs stop
+// polling; becoming visible again checks immediately.
+(function () {
+  if (!window.KDMPoll) return;
+  const url = window.KDM_URLS && window.KDM_URLS.productStock;
+  if (!url) return;
+
+  let etag = '';
+  const poller = window.KDMPoll.create({
+    url: url,
+    interval: 10000,
+    hiddenInterval: null,      // pause while hidden
+    initialDelay: 5000,        // let the server-rendered grid paint first
+    headers: function () { return etag ? { 'If-None-Match': etag } : {}; },
+    onData: function (data, meta) {
+      const response = meta && meta.response;
+      if (response && response.headers) {
+        const next = response.headers.get('ETag');
+        if (next) etag = next;
+      }
+      if (!data || !data.products) return;
+      Object.keys(data.products).forEach(function (id) {
+        const info = data.products[id];
+        // The POS grid only carries ingredient-tracked products. The old SSE
+        // contract never broadcast legacy stock as availability, so ignore
+        // legacy entries here instead of reintroducing that path.
+        if (!info || info.inventory_tracking_mode !== 'ingredient') return;
+        const nameEl = document.querySelector(
+          '.pos-item[data-product-id="' + id + '"] .item-name'
+        );
+        if (typeof POS !== 'undefined' && POS.updateStock) {
+          POS.updateStock(Object.assign({
+            product_id: Number(id),
+            product_name: nameEl ? nameEl.textContent.trim() : '',
+          }, info));
+        }
+      });
+    },
+  });
+  poller.start();
+  window.addEventListener('beforeunload', function () { poller.stop(); });
+})();
 
 // ── Navigation guard: warn before leaving with unsaved cart items ───────────
 // The handler fires on page refresh (F5 / Ctrl-R), browser back/forward, tab

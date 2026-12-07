@@ -9,9 +9,9 @@
    CSS columns give each card its natural height with no row-height gaps.
    Cards flow top-to-bottom within each column, so the oldest orders read
    left-column-first — a natural kitchen priority sequence.
-   New orders appear via page reload (location.reload in the SSE handler),
-   so column-order is always server-authoritative and never jumbled by
-   client-side injection.
+   New orders are appended by the polling client (Stage 2), so a new card is
+   always the newest and keeps the oldest-first reading order; cards already
+   on screen are never re-created or reordered.
    ──────────────────────────────────────────────────────────────────────── */
 .kitchen-grid {
   column-count: 3;
@@ -86,10 +86,13 @@
 <div class="page-header">
   <h1 class="page-title">Kitchen Orders</h1>
   <span class="badge" id="order-count">{{ orders|length }} preparing</span>
+  <span id="kitchen-connection" class="badge" role="status" aria-live="polite"
+        style="background:#f59e0b;color:#fff">Connecting…</span>
+  <a id="kitchen-recovery" href="/accounts/login/" class="badge"
+     style="display:none;background:#dc3545;color:#fff;text-decoration:none">Log in</a>
 </div>
 
-{% if orders %}
-<div class="kitchen-grid" id="kitchen-grid">
+<div class="kitchen-grid" id="kitchen-grid"{% if not orders %} style="display:none"{% endif %}>
   {% for order in orders %}
   <div class="card kitchen-card" data-order-id="{{ order.pk }}">
     <div class="d-flex justify-between align-center mb-2">
@@ -126,13 +129,11 @@
   </div>
   {% endfor %}
 </div>
-{% else %}
-<div class="empty-state text-center py-5">
+<div class="empty-state text-center py-5" id="kitchen-empty"{% if orders %} style="display:none"{% endif %}>
   <i data-lucide="utensils" style="width:48px;height:48px;stroke:currentColor;opacity:0.3" aria-hidden="true"></i>
   <h3 class="text-muted" style="margin-top:1rem">No orders to prepare right now ✅</h3>
   <p class="text-muted">New orders will appear here automatically.</p>
 </div>
-{% endif %}
 {% endblock %}
 
 {% block extra_js %}
@@ -140,7 +141,8 @@
 (function () {
   'use strict';
 
-  var kitchenStreamUrl = window.KDM_URLS && window.KDM_URLS.kitchenStream;
+  var ordersApiUrl = window.KDM_URLS && window.KDM_URLS.kitchenOrdersApi;
+  var readyUrlTemplate = '{% url "kitchen:mark_ready" 0 %}';
 
   // Play new-order sound
   function playNewOrderSound() {
@@ -159,54 +161,198 @@
     }
   }
 
-  // SSE connection to kitchen-only stream
-  if (kitchenStreamUrl && typeof EventSource !== 'undefined') {
-    var ks = new EventSource(kitchenStreamUrl);
+  function escHtml(value) {
+    var div = document.createElement('div');
+    div.textContent = value === null || value === undefined ? '' : String(value);
+    return div.innerHTML;
+  }
 
-    ks.addEventListener('status_changed', function (e) {
-      var data;
-      try { data = JSON.parse(e.data); } catch (ex) { return; }
+  // ── Live board: short-lived polling (Stage 2) ──────────────────────────────
+  // The kitchen stream used to push events and reload the whole page for a
+  // new order. This polls a small JSON snapshot every 8 s (20 s hidden) and
+  // touches only the affected cards: it appends missing orders, removes orders
+  // that left "preparing", and announces a ready transition caused by another
+  // terminal. Cards are upserted by order id, so a poll can never duplicate a
+  // card that is already on screen.
+  var readyNotified = new Set();   // ready announcements already made
+  var knownIds      = new Set();   // ids the board showed on the previous poll
+  var firstPoll     = true;
 
-      if (data.new_status === 'preparing') {
-        // New order arrived for kitchen
-        playNewOrderSound();
-        if (typeof showToast === 'function') {
-          showToast('🍳 New order: #' + data.order_number, 'info', 5000);
-        }
-        // Reload to show new card after brief delay
-        setTimeout(function () { location.reload(); }, 800);
+  // ── Connection state ───────────────────────────────────────────────────────
+  // The board must never look live after polling has stopped. Auth expiry,
+  // forbidden responses and the terminal gave-up state are shown explicitly,
+  // with a matching recovery action, while normal poll data restores Live.
+  var connectionEl = document.getElementById('kitchen-connection');
+  var recoveryEl   = document.getElementById('kitchen-recovery');
+  var recoveryMode = null;   // 'login' | 'reload'
 
-      } else if (data.new_status === 'ready') {
-        // Order marked ready — remove card if it still exists in the DOM.
-        // This handles the case where another kitchen client (e.g. a second
-        // tablet) marked the order ready, so there was no local button click
-        // and no local success toast.  When the *local* button click triggered
-        // this transition the fetch handler already removed the card and showed
-        // "marked Ready!" — so we only show a toast here when the card is still
-        // present (i.e. the action came from a different client).
-        var card = document.querySelector('[data-order-id="' + data.order_id + '"]');
-        if (card) {
-          card.remove();
-          updateCountBadge();
-          // Only toast when another client marked it ready (card was still here).
-          if (typeof showToast === 'function') {
-            showToast('✅ Order #' + data.order_number + ' marked Ready', 'info');
-          }
-        }
-        // No toast when card is already gone — the button handler already
-        // showed the local confirmation.  The "is Ready" notification belongs
-        // on the Cashier/Admin side, not here.
+  function setConnection(state) {
+    if (!connectionEl) return;
+    connectionEl.className = 'badge';
+    recoveryMode = null;
+    if (recoveryEl) recoveryEl.style.display = 'none';
+
+    if (state === 'live') {
+      connectionEl.textContent = '● Live';
+      connectionEl.style.background = '#198754';
+    } else if (state === 'connecting') {
+      connectionEl.textContent = 'Connecting…';
+      connectionEl.style.background = '#f59e0b';
+    } else if (state === 'hidden') {
+      connectionEl.textContent = 'Paused (tab hidden)';
+      connectionEl.style.background = '#f59e0b';
+    } else if (state === 'offline') {
+      connectionEl.textContent = 'Offline — retrying';
+      connectionEl.style.background = '#f59e0b';
+    } else if (state === 'error') {
+      connectionEl.textContent = 'Connection issue — retrying';
+      connectionEl.style.background = '#f59e0b';
+    } else if (state === 'auth_expired') {
+      connectionEl.textContent = 'Session expired';
+      connectionEl.style.background = '#dc3545';
+      recoveryMode = 'login';
+      if (recoveryEl) {
+        recoveryEl.textContent = 'Log in';
+        recoveryEl.href = '/accounts/login/';
+        recoveryEl.style.display = '';
+      }
+    } else if (state === 'forbidden') {
+      connectionEl.textContent = 'Access denied';
+      connectionEl.style.background = '#dc3545';
+      recoveryMode = 'reload';
+      if (recoveryEl) {
+        recoveryEl.textContent = 'Reload';
+        recoveryEl.href = '#';
+        recoveryEl.style.display = '';
+      }
+    } else if (state === 'gave_up') {
+      connectionEl.textContent = 'Disconnected';
+      connectionEl.style.background = '#dc3545';
+      recoveryMode = 'reload';
+      if (recoveryEl) {
+        recoveryEl.textContent = 'Reload';
+        recoveryEl.href = '#';
+        recoveryEl.style.display = '';
+      }
+    }
+  }
+
+  if (recoveryEl) {
+    recoveryEl.addEventListener('click', function (e) {
+      if (recoveryMode === 'reload') {
+        e.preventDefault();
+        window.location.reload();
       }
     });
+  }
 
-    ks.addEventListener('heartbeat', function () {
-      // keep-alive: no action needed
+  function buildCard(order) {
+    var card = document.createElement('div');
+    card.className = 'card kitchen-card';
+    card.dataset.orderId = order.order_id;
+
+    var itemsHtml = (order.items || []).map(function (item) {
+      var size = item.size_display ? ' (' + escHtml(item.size_display) + ')' : '';
+      var note = item.notes ? ' — ' + escHtml(item.notes) : '';
+      return '<li>' + escHtml(item.quantity) + '&times; ' +
+        escHtml(item.product_name) + size + note + '</li>';
+    }).join('');
+
+    card.innerHTML =
+      '<div class="d-flex justify-between align-center mb-2">' +
+        '<strong>#' + escHtml(order.order_number) + '</strong>' +
+        '<span class="badge badge-warning">Preparing</span>' +
+      '</div>' +
+      '<div style="font-size:0.85rem;color:#888;margin-bottom:0.5rem;">' +
+        escHtml(order.customer_name) + ' &bull; ' +
+        escHtml(order.order_type_display) + ' &bull; ' +
+        escHtml(order.created_at_display) +
+      '</div>' +
+      (order.notes ? '<p class="order-notes">📝 ' + escHtml(order.notes) + '</p>' : '') +
+      '<ul class="order-items-list">' + itemsHtml + '</ul>' +
+      '<button class="mark-ready-btn"' +
+        ' data-order-pk="' + escHtml(order.order_id) + '"' +
+        ' data-order-id="' + escHtml(order.order_id) + '"' +
+        ' data-url="' + escHtml(readyUrlTemplate.replace('/0/', '/' + order.order_id + '/')) + '"' +
+        ' aria-label="Mark order ' + escHtml(order.order_number) + ' as ready">' +
+        '<i data-lucide="check-circle" style="width:18px;height:18px;stroke:currentColor" aria-hidden="true"></i>' +
+        ' MARK READY' +
+      '</button>';
+    return card;
+  }
+
+  function syncBoard(data) {
+    if (!data) return;
+    setConnection('live');
+    var grid    = document.getElementById('kitchen-grid');
+    var emptyEl = document.getElementById('kitchen-empty');
+    var preparing = data.preparing || [];
+    var seen = new Set();
+
+    if (grid) {
+      preparing.forEach(function (order) {
+        var id = String(order.order_id);
+        seen.add(id);
+        if (grid.querySelector('.kitchen-card[data-order-id="' + id + '"]')) return;
+        grid.appendChild(buildCard(order));
+        if (!firstPoll) {
+          playNewOrderSound();
+          if (typeof showToast === 'function') {
+            showToast('🍳 New order: #' + order.order_number, 'info', 5000);
+          }
+        }
+      });
+
+      Array.prototype.forEach.call(
+        grid.querySelectorAll('.kitchen-card'),
+        function (card) {
+          if (!seen.has(String(card.dataset.orderId))) card.remove();
+        }
+      );
+
+      grid.style.display = seen.size ? '' : 'none';
+      if (emptyEl) emptyEl.style.display = seen.size ? 'none' : '';
+      updateCountBadge();
+      window.reinitLucide && window.reinitLucide();
+      if (typeof lucide !== 'undefined') { lucide.createIcons(); }
+    }
+
+    (data.ready || []).forEach(function (r) {
+      var id = String(r.order_id);
+      if (readyNotified.has(id)) return;
+      readyNotified.add(id);
+      if (firstPoll || !knownIds.has(id)) return;
+      if (typeof showToast === 'function') {
+        showToast('✅ Order #' + r.order_number + ' marked Ready', 'info');
+      }
     });
+    if (readyNotified.size > 500) readyNotified.clear();
 
-    ks.onerror = function () {
-      // SSE will auto-reconnect
-      console.warn('Kitchen SSE disconnected — browser will reconnect');
-    };
+    knownIds = seen;
+    firstPoll = false;
+  }
+
+  if (ordersApiUrl && window.KDMPoll) {
+    var boardPoller = window.KDMPoll.create({
+      url: ordersApiUrl,
+      interval: 8000,
+      hiddenInterval: 20000,
+      onData: syncBoard,
+      onStateChange: function (state) {
+        if (state === 'started' || state === 'online' || state === 'visible') setConnection('connecting');
+        else if (state === 'offline' || state === 'hidden' || state === 'error') setConnection(state);
+        else if (state === 'auth_expired' || state === 'forbidden' || state === 'gave_up') {
+          setConnection(state);
+        }
+      },
+    });
+    setConnection('connecting');
+    boardPoller.start();
+    window.addEventListener('beforeunload', function () { boardPoller.stop(); });
+  } else {
+    // No polling engine/URL: the board is not live, and must say so.
+    setConnection('gave_up');
+    console.warn('Kitchen live board unavailable: polling engine or URL missing');
   }
 
   // MARK READY button handlers
@@ -232,18 +378,19 @@
     .then(function (r) { return r.json(); })
     .then(function (data) {
       if (data.success) {
+        // Mark this id so the next board poll does not announce the same
+        // ready transition as if another terminal had done it.
+        readyNotified.add(String(orderId));
         // card was captured at click time and may already have been removed
-        // from the DOM by the SSE handler if the status_changed event arrived
-        // before this fetch response.  card.isConnected distinguishes a live
-        // node (still in the DOM) from a detached one (already removed).
+        // by a board poll before this fetch response. card.isConnected
+        // distinguishes a live node from a detached one (already removed).
         var cardStillLive = card && card.isConnected;
         if (cardStillLive) {
           card.remove();
           updateCountBadge();
         }
         // Show the local confirmation only when this fetch response is the
-        // first thing to process the transition.  If SSE already removed the
-        // card and showed its own toast, skip — one notification is enough.
+        // first thing to process the transition.
         if (cardStillLive && typeof showToast === 'function') {
           showToast('✅ Order #' + data.order_number + ' marked Ready!', 'success');
         }

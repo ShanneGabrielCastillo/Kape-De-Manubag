@@ -49,6 +49,11 @@ urlpatterns = [
     path('api/queue-board/', views.api_queue_board, name='api_queue_board'),
     path('manage/<int:pk>/advance/', views.quick_status_advance, name='quick_status_advance'),
 
-    # Mobile badge — staff-only, returns {"count": N} for awaiting_payment orders
+    # Mobile badge — staff-only, returns awaiting_payment order ids + count
     path('api/awaiting-count/', views.api_awaiting_payment_count, name='api_awaiting_count'),
+
+    # Staff polling API (read-only). Namespaced under api/live/ so the
+    # polling middleware allowlist can match exactly these endpoints.
+    path('api/live/baseline/', views.order_live_baseline, name='order_live_baseline'),
+    path('api/live/', views.order_live_feed, name='order_live_feed'),
 ]

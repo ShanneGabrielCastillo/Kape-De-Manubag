@@ -1,10 +1,12 @@
 """
-Lightweight in-memory event broker for Server-Sent Events.
+Lightweight in-process event broker.
 
-Works correctly for single-worker-process WSGI deployment
-(PythonAnywhere default). If deployment ever scales to
-multiple worker processes, this would need to migrate to
-Redis pub/sub — not needed at current scale.
+Stage 2 replaced Server-Sent Events with HTTP polling, so this broker no
+longer has a production consumer; polling endpoints are authoritative. It
+is retained because the signal receivers still publish through it and the
+tests subscribe to verify payload/commit semantics. Works only within one
+worker process: if a live subscriber is ever added at multi-worker scale,
+this would need Redis pub/sub — not needed at current scope.
 """
 import queue
 import threading
@@ -28,12 +30,17 @@ def unsubscribe(q):
 
 
 def publish(event_type, data):
-    payload = {
-        'event':     event_type,
-        'data':      data,
-        'timestamp': time.time(),
-    }
     with _lock:
+        # No subscriber: skip building and enqueuing the event. This is the
+        # normal production state after the SSE removal, so it keeps the
+        # remaining publish() call sites effectively free.
+        if not _subscribers:
+            return
+        payload = {
+            'event':     event_type,
+            'data':      data,
+            'timestamp': time.time(),
+        }
         for q in list(_subscribers):
             try:
                 q.put_nowait(payload)

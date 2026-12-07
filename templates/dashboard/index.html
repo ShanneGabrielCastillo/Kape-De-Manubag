@@ -1,7 +1,7 @@
 {% extends "base_admin.html" %}
 {% load static %}
 {% block page_title %}Dashboard{% endblock %}
-{% block body_attrs %}data-realtime="true"{% endblock %}
+{% block body_attrs %}data-realtime="true" data-live-interval="30000" data-live-hidden="pause" data-live-resync="reload" data-page-max-order-id="{{ page_max_order_id|default:0 }}" data-page-rendered-at="{{ page_rendered_at|date:'c' }}"{% endblock %}
 
 {% block extra_css %}
 <style>
@@ -474,16 +474,52 @@
           </tr>
           {% else %}
           {% for order in recent_orders %}
-          <tr data-order-id="{{ order.pk }}">
+          <tr data-order-id="{{ order.pk }}"
+              data-status="{{ order.status }}"
+              data-is-paid="{{ order.is_paid|yesno:'true,false' }}">
             <td><a href="{% url 'orders:order_detail' order.pk %}" style="font-weight:700;color:var(--caramel)">{{ order.order_number }}</a></td>
             <td>{{ order.customer_name }}</td>
             <td><span class="badge badge-preparing">{{ order.get_order_type_display }}</span></td>
             <td style="font-weight:700">₱{{ order.total|floatformat:2 }}</td>
             <td>
-              <span class="badge badge-{{ order.status }}">
-                <span class="order-status-dot dot-{{ order.status }}"></span>
-                {{ order.get_status_display }}
-              </span>
+              {% comment %}
+                C11: status CSS uses hyphens (badge-awaiting-payment) while
+                the DB value uses an underscore (awaiting_payment). Map the
+                underscore status explicitly; every other choice value
+                matches its CSS class verbatim. Unknown statuses render a
+                neutral badge-pending (the legacy fallback class).
+              {% endcomment %}
+              {% if order.status == 'awaiting_payment' %}
+                <span class="badge badge-awaiting-payment">
+                  <span class="order-status-dot dot-awaiting-payment"></span>
+                  {{ order.get_status_display }}
+                </span>
+              {% elif order.status == 'preparing' %}
+                <span class="badge badge-preparing">
+                  <span class="order-status-dot dot-preparing"></span>
+                  {{ order.get_status_display }}
+                </span>
+              {% elif order.status == 'ready' %}
+                <span class="badge badge-ready">
+                  <span class="order-status-dot dot-ready"></span>
+                  {{ order.get_status_display }}
+                </span>
+              {% elif order.status == 'completed' %}
+                <span class="badge badge-completed">
+                  <span class="order-status-dot dot-completed"></span>
+                  {{ order.get_status_display }}
+                </span>
+              {% elif order.status == 'cancelled' %}
+                <span class="badge badge-cancelled">
+                  <span class="order-status-dot dot-cancelled"></span>
+                  {{ order.get_status_display }}
+                </span>
+              {% else %}
+                <span class="badge badge-pending">
+                  <span class="order-status-dot dot-pending"></span>
+                  {{ order.get_status_display }}
+                </span>
+              {% endif %}
             </td>
             <td style="color:#aaa;font-size:0.8rem">{{ order.created_at|timesince }} ago</td>
           </tr>
@@ -643,6 +679,7 @@
 {% endblock %}
 
 {% block extra_js %}
+{{ ingredient_low_stock|json_script:"initial-low-stock-data" }}
 <script src="{% static 'js/chart.umd.min.js' %}"></script>
 <script>
   // ── Loading-state reveal ─────────────────────────────────────────────────
@@ -739,9 +776,31 @@
     if (copy) copy.textContent = period === 'month' ? 'this month' : 'this week';
   }
 
+  // ── Chart-period switch (latest request wins) ─────────────────────────────
+  // A period click fetches that period's series. Clicking again before the
+  // first response lands must not let the older period repaint the chart, so
+  // the newest request aborts the older one and its result is discarded.
+  const chartFetcher = (window.KDMPoll && window.KDMPoll.latest)
+    ? window.KDMPoll.latest() : null;
+
+  // Monotonic request id. A response can settle after a newer click has
+  // started (Month → Week → Month reuses the same period name), so the period
+  // name alone cannot prove that a response still owns the chart UI.
+  let chartRequestSeq = 0;
+
   async function loadChart(period, btn) {
-    // Update active button state
-    document.querySelectorAll('.period-btn').forEach(b => b.classList.remove('active'));
+    const reqId = ++chartRequestSeq;
+    const isCurrent = () => reqId === chartRequestSeq;
+
+    // Every new request owns the period UI: re-enable any button a superseded
+    // request left in its loading state, and restore its label before this
+    // request marks the clicked button as loading.
+    document.querySelectorAll('.period-btn').forEach(function (b) {
+      if (!b.dataset.originalLabel) b.dataset.originalLabel = b.textContent;
+      b.classList.remove('active');
+      b.disabled = false;
+      b.textContent = b.dataset.originalLabel;
+    });
     btn.classList.add('active');
 
     // Show loading state
@@ -754,57 +813,155 @@
     if (chartLoading) chartLoading.classList.add('show');
 
     try {
-      const r = await fetch(`${chartDataUrl}?period=${period}`);
-      if (!r.ok) throw new Error(`Server error: ${r.status}`);
-      const d = await r.json();
-      if (!d.labels || !d.data) throw new Error('Invalid response format');
+      let d;
+      if (chartFetcher) {
+        const result = await chartFetcher.run(`${chartDataUrl}?period=${period}`, {
+          headers: { 'Accept': 'application/json', 'X-KDM-Poll': '1' },
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        // A newer period click superseded this request: it owns the chart.
+        if (!isCurrent() || !result) return;
+        // Session ended / role lost: answered with JSON, not a login page.
+        // Keep the last good chart instead of showing an error state.
+        if (result.status === 401 || result.status === 403) return;
+        if (!result.ok) throw new Error(`Server error: ${result.status}`);
+        d = result.data;
+      } else {
+        // Polling engine unavailable: one plain fetch, still request-guarded.
+        const r = await fetch(`${chartDataUrl}?period=${period}`, {
+          headers: { 'Accept': 'application/json', 'X-KDM-Poll': '1' },
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (!isCurrent()) return;
+        if (!r.ok) throw new Error(`Server error: ${r.status}`);
+        d = await r.json();
+        // Guard again after decoding: a newer click may have landed while the
+        // body was being read, and the period name alone is not an owner.
+        if (!isCurrent()) return;
+        const active = document.querySelector('.period-btn.active');
+        if (!active || (active.dataset.period || 'week') !== period) return;
+      }
+      if (!isCurrent()) return;
+      if (!d || !d.labels || !d.data) throw new Error('Invalid response format');
       // initSalesChart now correctly destroys the old chart via Chart.getChart()
       initSalesChart(d.labels, d.data);
       updateChartEmptyState(d.data);
       currentChartData = d.data;
     } catch (err) {
+      // A superseded request must not report a failure or touch the UI.
+      if (!isCurrent()) return;
+      if (err && err.name === 'AbortError') return;
       console.error('Chart load error:', err);
       // Show the chart card's fallback instead of leaving a stale canvas.
       showChartError();
       btn.classList.remove('active');
     } finally {
-      if (chartLoading) chartLoading.classList.remove('show');
-      btn.textContent = originalText;
-      btn.disabled = false;
+      // Only the request that still owns the chart may clear the skeleton and
+      // restore the button; a stale request's cleanup would hide the loading
+      // indicator for the request that superseded it.
+      if (isCurrent()) {
+        if (chartLoading) chartLoading.classList.remove('show');
+        btn.textContent = originalText;
+        btn.disabled = false;
+      }
     }
 
-    // Update the Top Products period label immediately, then fetch fresh
-    // top-products data for the new period via the summary endpoint.
-    // fetchDashboardSummary() reads the now-active .period-btn so it sends
-    // the correct ?period= to the server — no extra argument needed.
+    // A stale success/failure must not relabel or refresh the period lists.
+    if (!isCurrent()) return;
+    // Update the Top Products / movement summary period labels immediately,
+    // then refresh those period-dependent lists via the summary endpoint.
+    // The chart series is NOT fetched again: /dashboard/chart-data/ above
+    // already owns it, so the summary request passes chart=0 and its chart
+    // fields are ignored (skipChart).
     updateTopProductsPeriodLabel(period);
     updateMovementSummaryPeriodLabel(period);
-    fetchDashboardSummary();
+    fetchDashboardSummary({ skipChart: true });
   }
 
   // ── Real-time: dashboard statistics refresh ───────────────────────────────
-  // Event-driven, NEVER polled: any SSE event that can change a widget
-  // schedules ONE debounced fetch of /dashboard/summary/, which returns every
-  // widget's value from the same consolidated queries the page render uses.
-  // Each widget is rewritten only when its value actually changed, so a burst
-  // of events (create + pay + status) coalesces into a single request.
+  // Event-driven, never on a timer: any feed event that can change a widget
+  // schedules ONE debounced fetch of /dashboard/summary/, which returns
+  // every widget's value from the same consolidated queries the page render
+  // uses. Each widget is rewritten only when its value actually changed, so
+  // a burst of events (create + pay + status) coalesces into one request.
+  //
+  // Latest request wins: the 600 ms debounce coalesces a burst, but a second
+  // event (or a period switch) can still start a fetch while one is in
+  // flight. The newest request aborts the older one, and a response for a
+  // previously-rendered period is dropped — an older response must never
+  // repaint the widgets with stale numbers or the chart for the old period.
   let summaryTimer = null;
+  let summaryStopped = false;
+  const summaryFetcher = (window.KDMPoll && window.KDMPoll.latest)
+    ? window.KDMPoll.latest() : null;
+
+  function currentPeriod() {
+    const active = document.querySelector('.period-btn.active');
+    return active ? (active.dataset.period || 'week') : 'week';
+  }
+
+  function stopSummaryRefresh() {
+    summaryStopped = true;
+    if (summaryTimer) { clearTimeout(summaryTimer); summaryTimer = null; }
+    if (summaryFetcher) summaryFetcher.abort();
+  }
 
   function scheduleSummaryRefresh() {
+    if (summaryStopped) return;
     if (summaryTimer) clearTimeout(summaryTimer);
     summaryTimer = setTimeout(fetchDashboardSummary, 600);
   }
 
-  async function fetchDashboardSummary() {
-    const active = document.querySelector('.period-btn.active');
-    const period = active ? (active.dataset.period || 'week') : 'week';
+  async function fetchDashboardSummary(options) {
+    if (summaryStopped) return;
+    const opts = options || {};
+    // The period is captured with the request: a response for a period the
+    // user has left in the meantime must not be applied.
+    const period = currentPeriod();
+    const url = `${summaryUrl}?period=${period}` + (opts.skipChart ? '&chart=0' : '');
+    const requestInit = {
+      headers: { 'Accept': 'application/json', 'X-KDM-Poll': '1' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+    };
+
+    let result;
     try {
-      const r = await fetch(`${summaryUrl}?period=${period}`);
-      if (!r.ok) throw new Error(`Server error: ${r.status}`);
-      applyDashboardSummary(await r.json());
+      if (summaryFetcher) {
+        result = await summaryFetcher.run(url, requestInit);
+      } else {
+        // Polling engine unavailable: one plain fetch, still guarded.
+        const response = await fetch(url, requestInit);
+        if (!response.ok) throw new Error(`Server error: ${response.status}`);
+        if (period !== currentPeriod()) return;
+        applyDashboardSummary(await response.json(), opts);
+        return;
+      }
     } catch (err) {
+      if (err && err.name === 'AbortError') return;   // superseded
       console.error('Dashboard summary refresh failed:', err);
+      return;
     }
+
+    // A newer request superseded this one; its response is authoritative.
+    if (!result) return;
+
+    if (result.status === 401 || result.status === 403) {
+      // Session ended / role lost: the poll is answered with JSON (never an
+      // HTML login page), so stop refreshing instead of retrying into it.
+      console.warn('Dashboard summary refresh stopped (HTTP ' + result.status + ').');
+      stopSummaryRefresh();
+      return;
+    }
+    if (!result.ok || !result.data) {
+      console.error('Dashboard summary refresh failed: HTTP ' + result.status);
+      return;
+    }
+    // Latest request wins: never apply a period that is no longer active.
+    if (period !== currentPeriod()) return;
+    applyDashboardSummary(result.data, opts);
   }
 
   // Escape user-entered text before injecting it into rebuilt widget markup.
@@ -850,16 +1007,104 @@
       '<p>' + escHtml(message) + '</p></div>';
   }
 
-  function applyDashboardSummary(s) {
+  function applyDashboardSummary(s, options) {
+    const opts = options || {};
     // Each widget update is wrapped so one bad dataset can never abort the
     // remaining widgets (stat cards → badge → chart → lists).
     safeWidgetUpdate('stat cards', function () { updateStatCards(s); });
     safeWidgetUpdate('pending badge', function () { updatePendingBadge(s.pending_count); });
-    safeWidgetUpdate('chart', function () { updateChartFromSummary(s); });
+    safeWidgetUpdate('chart', function () {
+      // A period switch fetches /dashboard/chart-data/ for the series and
+      // asks the summary for chart=0, so a null chart here means "not
+      // requested", not "failed" — leave the chart alone.
+      if (opts.skipChart) return;
+      updateChartFromSummary(s);
+    });
     safeWidgetUpdate('top products', function () { rebuildTopProducts(s.top_products); });
-    safeWidgetUpdate('ingredient stock', function () { rebuildIngredientStock(s.ingredient_low_stock); });
+    // The summary is the only low-stock source: an inventory movement that
+    // crosses a threshold is noticed even when no order event occurs. The
+    // server ships the five lowest items the card displays; diff each
+    // snapshot so only an item that has newly appeared is announced.
+    safeWidgetUpdate('ingredient stock', function () {
+      rebuildIngredientStock(s.ingredient_low_stock);
+      announceNewLowStock(s.ingredient_low_stock);
+    });
     safeWidgetUpdate('movement summary', function () { rebuildMovementSummary(s.ingredient_movement_summary); });
     safeWidgetUpdate('recent activity', function () { rebuildRecentIngredientActivity(s.recent_ingredient_activity); });
+  }
+
+  // ── Low-stock announcements (Stage 2) ──────────────────────────────────
+  // SSE used to push an ingredient_low event. The polled dashboard summary
+  // replaced it: applyDashboardSummary() diffs every summary snapshot here,
+  // so an inventory adjustment that crosses a threshold is noticed even when
+  // no order event occurs. Only an item that has newly appeared in the
+  // low-stock list is announced — the first payload after page load is the
+  // seed and never toasts, and a refresh that repeats an item does not
+  // re-announce it.
+
+  // C6 fix: seed lastLowStockIds from server-rendered data so the first
+  // polling refresh can correctly detect newly low items. Three cases:
+  //   1. Widget succeeded with items: seed with their IDs (silent, no toast).
+  //   2. Widget succeeded with empty list: seed as empty Set (valid baseline).
+  //   3. Widget failed: leave null so first poll silently seeds.
+  let lastLowStockIds = (function() {
+    const widgetFailed = {% if 'ingredient_low_stock' in widget_errors %}true{% else %}false{% endif %};
+    if (widgetFailed) return null;  // Defer to first successful poll
+
+    const script = document.getElementById('initial-low-stock-data');
+    if (!script) return null;  // Malformed: defer to first poll
+
+    try {
+      const initial = JSON.parse(script.textContent);
+      if (!Array.isArray(initial)) return null;  // Invalid: defer to first poll
+
+      // Empty list is valid: seed as empty Set so first poll detects new items.
+      // Filter out null/missing/undefined pk entries before converting to strings.
+      return new Set(
+        initial
+          .filter(function(i) {
+            return i && i.pk !== null && i.pk !== undefined;
+          })
+          .map(function(i) {
+            return String(i.pk);
+          })
+      );
+    } catch (e) {
+      console.warn('Dashboard: failed to parse initial low-stock data', e);
+      return null;  // Parse error: defer to first poll
+    }
+  })();
+  const announcedLowStockIds = new Set();   // session-long: never repeat one
+
+  function announceNewLowStock(items) {
+    // A null/undefined list means the server widget failed: keep the known
+    // state and never announce from incomplete data.
+    if (!Array.isArray(items)) return;
+    const added = (window.KDMPoll && window.KDMPoll.addedIds)
+      ? window.KDMPoll.addedIds(lastLowStockIds, items)
+      : [];
+    let announced = 0;
+    added.forEach(function (i) {
+      const id = String(i.pk);
+      // At most three toasts per refresh, and an ingredient that has
+      // already been announced on this page is never announced again (the
+      // card lists only the five lowest items, so an item can drop out of
+      // the list and reappear later).
+      if (announced >= 3 || announcedLowStockIds.has(id)) return;
+      announcedLowStockIds.add(id);
+      announced += 1;
+      if (typeof showToast === 'function') {
+        // Passed as plain text: showToast() renders textContent, never HTML.
+        showToast(
+          '⚠️ Low stock: ' + (i.name || '') + ' (' +
+            (i.quantity_display || '') + ' ' + (i.base_unit || '') + ' available)',
+          'warning', 5000
+        );
+      }
+    });
+    // The next refresh diffs against this whole snapshot, so an item that
+    // stays low is never re-announced.
+    lastLowStockIds = new Set(items.map(function (i) { return String(i.pk); }));
   }
 
   function updateStatCards(s) {
@@ -936,13 +1181,11 @@
     } else if (badge) {
       badge.remove();
     }
-    // Mobile dot badge: no longer a separate element — dash-orders-badge handles all sizes.
-    // Sidebar badge on every staff page (only when the page rendered one)
-    const side = document.getElementById('sidebar-pending-count');
-    if (side) {
-      side.textContent = count > 0 ? count : '';
-      side.style.display = count > 0 ? '' : 'none';
-    }
+    // The sidebar badge (#sidebar-awaiting-badge) is owned by TopbarOrderBadge
+    // in realtime.js, which polls the same count every 30 s on every staff
+    // page and owns its aria-label too. Writing it here as well would give the
+    // element two writers on two timers, so this widget keeps to the
+    // dashboard's quick-action badge only.
   }
 
   function rebuildTopProducts(items) {
@@ -1060,24 +1303,48 @@
   }
 
   // ── Real-time: new order received ─────────────────────────────────────────
+  // Allowlist-validated CSS suffix for the status badge and dot.
+  // Converts awaiting_payment's DB underscore to the CSS hyphen.
+  const STATUS_CSS = {
+    awaiting_payment: 'awaiting-payment',
+    preparing: 'preparing',
+    ready: 'ready',
+    completed: 'completed',
+    cancelled: 'cancelled',
+  };
+
   RealtimeConnection.on('new_order', function(order) {
     // Row prepend is cosmetic: if the event payload is malformed, log and
     // still refresh the authoritative stats below.
     try {
       if (!order || order.order_id === undefined) throw new Error('malformed payload');
       const recentTable = document.getElementById('recent-orders-body');
+      // Upsert by order_id: the row may already be server-rendered even
+      // though its id is above the baseline boundary (the boundary aggregate
+      // runs before the row query), or it may already have been inserted by
+      // an earlier feed overlap. Never create a duplicate row.
+      if (recentTable && recentTable.querySelector(`tr[data-order-id="${order.order_id}"]`)) {
+        scheduleSummaryRefresh();
+        return;
+      }
       if (recentTable) {
         const row = document.createElement('tr');
         row.className = 'new-order-highlight';
         row.dataset.orderId = order.order_id;
+        row.dataset.status  = order.status || '';
+        row.dataset.isPaid  = order.is_paid ? 'true' : 'false';
+
+        const statusClass = STATUS_CSS[order.status] || 'awaiting-payment';
+        const statusLabel = escHtml(order.status_display || 'Awaiting Payment');
+
         row.innerHTML = `
           <td><a href="${orderDetailPrefix}${order.order_id}/"
                  style="font-weight:700;color:var(--caramel)">${escHtml(order.order_number)}</a></td>
           <td>${escHtml(order.customer_name)}</td>
           <td><span class="badge badge-preparing">${escHtml(order.order_type)}</span></td>
           <td style="font-weight:700">₱${Number(order.total).toFixed(2)}</td>
-          <td><span class="badge badge-awaiting-payment">
-            <span class="order-status-dot dot-awaiting-payment"></span>Awaiting Payment
+          <td><span class="badge badge-${statusClass}">
+            <span class="order-status-dot dot-${statusClass}"></span>${statusLabel}
           </span></td>
           <td style="color:#aaa;font-size:0.8rem">Just now</td>
         `;
@@ -1111,9 +1378,20 @@
       if (row) {
         const badge = row.querySelector('.badge .order-status-dot')?.closest('.badge');
         if (badge) {
-          badge.className = 'badge badge-' + data.new_status;
+          // C11: never interpolate raw data.new_status into CSS class names —
+          // awaiting_payment's underscore does not match the hyphenated CSS,
+          // and an unknown status would inject an unstyled class. The C5
+          // STATUS_CSS allowlist (same script scope) maps DB statuses to
+          // CSS suffixes; unknown statuses get a neutral badge with no
+          // status-specific dot class.
+          const statusClass = STATUS_CSS[data.new_status] || '';
+          badge.className = statusClass
+            ? 'badge badge-' + statusClass
+            : 'badge';
           badge.innerHTML =
-            '<span class="order-status-dot dot-' + data.new_status + '"></span> ' +
+            (statusClass
+              ? '<span class="order-status-dot dot-' + statusClass + '"></span> '
+              : '') +
             escHtml(data.new_status_display);
         }
         // Keep the mobile card view in sync
@@ -1128,23 +1406,6 @@
     scheduleSummaryRefresh();
   });
 
-  // ── Real-time: ingredient/packaging low-stock alert (Phase 3) ─────────────
-  // Emitted from the ingredient movement ledger when an item's available
-  // quantity crosses its threshold — never from frozen Product fields.
-  RealtimeConnection.on('ingredient_low', function(item) {
-    try {
-      if (typeof showToast === 'function') {
-        const label = item && item.item_name ? item.item_name : 'Ingredient';
-        const qty = item && item.available_quantity !== undefined ? item.available_quantity : '?';
-        const unit = item && item.base_unit ? ` ${item.base_unit}` : '';
-        showToast(`⚠️ Low stock: ${label} (${qty}${unit} available)`, 'warning', 5000);
-      }
-    } catch (err) {
-      console.error('Ingredient low-stock toast failed:', err);
-    }
-    // The ingredient/packaging low-stock card lives in the summary payload.
-    scheduleSummaryRefresh();
-  });
 </script>
 {% endblock %}
 

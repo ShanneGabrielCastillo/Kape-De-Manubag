@@ -1,5 +1,18 @@
 # Kape De Manubag — PythonAnywhere Deployment Guide
 
+> **HISTORICAL / LEGACY — NOT THE OFFICE DEPLOYMENT PROCEDURE.**
+>
+> This guide describes a SQLite + PythonAnywhere setup and is retained for
+> historical reference only. It does **not** describe the current office
+> Ubuntu Docker server (PostgreSQL + `compose.production.yaml` + Gunicorn).
+>
+> - Office Ubuntu Docker deployment: [docs/deployment/office-ubuntu.md](docs/deployment/office-ubuntu.md)
+> - Render configuration: [render.yaml](render.yaml)
+> - Environment variable reference: [.env.example](.env.example)
+>
+> The instructions below are preserved unchanged and must not be used for the
+> office server.
+
 ---
 
 ## PHASE 1 — Audit Results

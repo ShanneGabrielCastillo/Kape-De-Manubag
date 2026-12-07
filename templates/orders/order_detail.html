@@ -502,36 +502,70 @@ function _openDispositionModal(orderId, url, orderStatus) {
     },
     {% endfor %}
   ];
-  let formHtml = '<div style="display:flex;flex-direction:column;gap:16px;max-height:60vh;overflow-y:auto">';
-  formHtml += '<p style="color:#aaa;font-size:0.85rem">';
-  if (orderStatus === 'preparing') {
-    formHtml += 'Declare how many units were already prepared for each order item. Only unprepared units will be returned to stock.';
-  } else {
-    formHtml += 'All units are treated as prepared. Enter how many prepared units were discarded for each applicable legacy item (enter 0 if none were discarded).';
+  // Build the disposition form with DOM methods. Product names are
+  // customer/product data and are written with textContent, never
+  // interpolated into an HTML string assigned to innerHTML.
+  const formEl = document.createElement('div');
+  formEl.style.cssText = 'display:flex;flex-direction:column;gap:16px;max-height:60vh;overflow-y:auto';
+
+  const explain = document.createElement('p');
+  explain.style.cssText = 'color:#aaa;font-size:0.85rem';
+  explain.textContent = orderStatus === 'preparing'
+    ? 'Declare how many units were already prepared for each order item. Only unprepared units will be returned to stock.'
+    : 'All units are treated as prepared. Enter how many prepared units were discarded for each applicable legacy item (enter 0 if none were discarded).';
+  formEl.appendChild(explain);
+
+  function numberField(labelText, name, max) {
+    const label = document.createElement('label');
+    label.style.cssText = 'font-size:0.85rem;min-width:100px';
+    label.textContent = labelText;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.name = name;
+    input.min = '0';
+    input.max = String(max);
+    input.value = '0';
+    input.className = 'form-control';
+    input.style.width = '80px';
+    input.required = true;
+    return { label, input };
   }
-  formHtml += '</p>';
+
   for (const item of items) {
-    formHtml += `<div style="border:1px solid #eee;border-radius:8px;padding:12px">`;
-    formHtml += `<div style="font-weight:600;margin-bottom:8px">${item.name} (qty: ${item.quantity})</div>`;
+    const card = document.createElement('div');
+    card.style.cssText = 'border:1px solid #eee;border-radius:8px;padding:12px';
+
+    const heading = document.createElement('div');
+    heading.style.cssText = 'font-weight:600;margin-bottom:8px';
+    heading.textContent = `${item.name} (qty: ${item.quantity})`;
+    card.appendChild(heading);
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:12px;align-items:center';
+
     if (orderStatus === 'preparing') {
-      formHtml += `<div style="display:flex;gap:12px;align-items:center">`;
-      formHtml += `<label style="font-size:0.85rem;min-width:100px">Prepared:</label>`;
-      formHtml += `<input type="number" name="prepared_${item.pk}" min="0" max="${item.quantity}" value="0" class="form-control" style="width:80px" required>`;
-      formHtml += `<label style="font-size:0.85rem;min-width:100px">Discarded:</label>`;
-      formHtml += `<input type="number" name="discarded_${item.pk}" min="0" max="${item.quantity}" value="0" class="form-control" style="width:80px" required>`;
-      formHtml += `</div>`;
+      const prepared = numberField('Prepared:', `prepared_${item.pk}`, item.quantity);
+      const discarded = numberField('Discarded:', `discarded_${item.pk}`, item.quantity);
+      row.appendChild(prepared.label);
+      row.appendChild(prepared.input);
+      row.appendChild(discarded.label);
+      row.appendChild(discarded.input);
     } else if (item.isLegacy) {
-      formHtml += `<div style="display:flex;gap:12px;align-items:center">`;
-      formHtml += `<label style="font-size:0.85rem;min-width:100px">Discarded:</label>`;
-      formHtml += `<input type="number" name="discarded_${item.pk}" min="0" max="${item.quantity}" value="0" class="form-control" style="width:80px" required>`;
-      formHtml += `<span style="font-size:0.8rem;color:#aaa">All ${item.quantity} prepared (0 = none discarded)</span>`;
-      formHtml += `</div>`;
+      const discarded = numberField('Discarded:', `discarded_${item.pk}`, item.quantity);
+      const note = document.createElement('span');
+      note.style.cssText = 'font-size:0.8rem;color:#aaa';
+      note.textContent = `All ${item.quantity} prepared (0 = none discarded)`;
+      row.appendChild(discarded.label);
+      row.appendChild(discarded.input);
+      row.appendChild(note);
     } else {
-      formHtml += `<div style="font-size:0.85rem;color:#aaa">Ingredient-tracked — no disposition input required</div>`;
+      row.style.cssText = 'font-size:0.85rem;color:#aaa';
+      row.textContent = 'Ingredient-tracked — no disposition input required';
     }
-    formHtml += `</div>`;
+    card.appendChild(row);
+    formEl.appendChild(card);
   }
-  formHtml += '</div>';
+
   const backdrop = document.getElementById('kdm-confirm-backdrop');
   const modal = document.getElementById('kdm-confirm-modal');
   const titleEl = document.getElementById('kdm-confirm-title');
@@ -545,7 +579,8 @@ function _openDispositionModal(orderId, url, orderStatus) {
   titleEl.textContent = 'Cancel Order — Disposition';
   titleEl.style.color = '#fff';
   modal.querySelector('.modal-header').style.background = '#dc3545';
-  messageEl.innerHTML = formHtml;
+  messageEl.textContent = '';
+  messageEl.appendChild(formEl);
   okBtn.textContent = 'Confirm Cancellation';
   okBtn.className = 'btn btn-danger';
   cancelBtn.style.display = '';

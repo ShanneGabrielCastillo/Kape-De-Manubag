@@ -354,7 +354,7 @@
   </div>
 
   <p style="text-align:center;font-size:0.75rem;color:#bbb;margin-top:8px" id="waiting-connection-hint">
-    🔄 Connecting for live updates…
+    🔄 Checking for updates every 5 seconds…
   </p>
 
 </div><!-- /.waiting-page -->
@@ -379,7 +379,6 @@ window.WAITING_CONFIG = {
   initialGcashStatus: '{{ order.gcash_status }}',
   paymentMethod: '{{ order.payment_method }}',
   apiUrl:        '{% url "orders:api_payment_waiting_status" order.tracking_token %}',
-  sseUrl:        '{% url "realtime:customer_order_stream" %}?tracking_token={{ order.tracking_token|urlencode }}',
   submitUrl:     '{% url "orders:submit_gcash_payment" order.tracking_token %}',
   trackerUrl:    '{% url "orders:order_tracker" order.tracking_token %}',
   pollInterval:  5000,
@@ -515,6 +514,7 @@ function copyToClipboard(text, btn) {
   });
 })();
 </script>
+<script src="{% static 'js/polling.js' %}"></script>
 <script src="{% static 'js/payment_waiting.js' %}"></script>
 <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
 <script>

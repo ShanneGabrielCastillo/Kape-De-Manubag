@@ -2775,3 +2775,329 @@ class OrderListAjaxTests(TestCase):
         self.assertEqual(response.status_code, 200)
         # The response URL should not be the login page.
         self.assertNotEqual(response.wsgi_request.path, '/accounts/login/')
+
+
+# ── C13: live-inserted row status select ─────────────────────────────────────
+
+
+class OrderListC13SelectTests(TestCase):
+    """C13: the dynamically inserted row-builder must not contain a hardcoded
+    'pending' status option; the current order status must be pre-selected
+    and only valid next statuses must appear.
+
+    These tests render the order-list page and assert the JavaScript source
+    that is embedded in the response — the fixed template must not contain
+    the 'pending' placeholder anywhere in its select construction.
+    """
+
+    def setUp(self):
+        self.admin = CustomUser.objects.create_user(
+            username='c13_admin', password=PASSWORD, role='admin',
+        )
+        self.client.force_login(self.admin)
+        self.url = reverse('orders:order_list')
+
+    def _html(self):
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def _parse_vt(self, html):
+        """Extract VALID_TRANSITIONS from the rendered page.
+
+        The view serialises the dict as a JSON string (json.dumps) and then
+        the template embeds that string via ``|json_script``.  The script
+        element's textContent is therefore the JSON-serialised string, so
+        Python must load twice — once to get the string, once to get the dict.
+        """
+        import json as _json, re as _re
+        m = _re.search(
+            r'<script[^>]+id="vt-data"[^>]*>(.*?)</script>',
+            html, _re.DOTALL,
+        )
+        self.assertIsNotNone(m, 'vt-data script element must exist')
+        outer = _json.loads(m.group(1))
+        return _json.loads(outer) if isinstance(outer, str) else outer
+
+    # ── The hardcoded placeholder must be gone ────────────────────────────
+
+    def test_no_pending_option_in_select_builder(self):
+        """The 'pending' value must never appear as a hardcoded option.
+
+        'pending' is not a valid Order.STATUS_CHOICES value; using it as
+        the pre-selected default masked the real current status of every
+        polled row that had already advanced beyond awaiting_payment.
+        """
+        html = self._html()
+        # The old code: `<option value="pending" selected>Pending</option>`
+        self.assertNotIn('value="pending" selected', html)
+        self.assertNotIn("value='pending' selected", html)
+        # Also guard against the bare string in the JS select builder context
+        self.assertNotIn('<option value="pending">', html)
+
+    # ── Current status is pre-selected ───────────────────────────────────
+
+    def test_select_builder_uses_order_status_as_selected_value(self):
+        """The row builder selects order.status, not a hardcoded value."""
+        html = self._html()
+        # Fixed code: `<option value="${escHtml(order.status)}" selected>`
+        self.assertIn('value="${escHtml(order.status)}" selected', html)
+
+    # ── Status-specific rendering: preparing ─────────────────────────────
+
+    def test_preparing_status_uses_correct_js_construction(self):
+        """For 'preparing', the transitions in the embedded data are correct."""
+        vt = self._parse_vt(self._html())
+        self.assertIn('ready',     vt['preparing'])
+        self.assertIn('cancelled', vt['preparing'])
+
+    def test_valid_transitions_data_embedded_for_all_statuses(self):
+        """VALID_TRANSITIONS for every live status is present in the page."""
+        vt = self._parse_vt(self._html())
+        for status in ('awaiting_payment', 'preparing', 'ready',
+                       'completed', 'cancelled'):
+            self.assertIn(status, vt,
+                          f'VALID_TRANSITIONS must contain "{status}"')
+
+    # ── awaiting_payment branch is unaffected ─────────────────────────────
+
+    def test_awaiting_payment_branch_still_shows_badge_not_select(self):
+        """The awaiting_payment branch uses a badge + Pay button, not a
+        status-update select. This must remain unchanged after C13."""
+        html = self._html()
+        self.assertIn('isAwaitingPayment', html)
+        self.assertIn("order.status === 'awaiting_payment'", html)
+
+    # ── Terminal statuses produce no invalid options ──────────────────────
+
+    def test_terminal_statuses_have_empty_allowedNext(self):
+        """completed and cancelled have no valid transitions."""
+        vt = self._parse_vt(self._html())
+        self.assertEqual(vt.get('completed'), [],
+                         'completed must have no valid transitions')
+        self.assertEqual(vt.get('cancelled'), [],
+                         'cancelled must have no valid transitions')
+
+    # ── C13 follow-up: unknown/missing status renders a neutral badge ─────
+
+    def test_preparing_status_js_includes_known_status_check(self):
+        """The JS source must include the isKnownStatus guard so that only
+        recognised statuses enter the status-update form.
+
+        This is a source-code assertion: it confirms the guard is present
+        in the template, not that it executes correctly in a browser.
+        """
+        html = self._html()
+        self.assertIn('isKnownStatus', html)
+        self.assertIn('Object.prototype.hasOwnProperty.call(VALID_TRANSITIONS, order.status)', html)
+
+    def test_preparing_status_js_still_selects_current_status(self):
+        """For a recognised status the current-status option is still selected."""
+        html = self._html()
+        # The fixed option is inside the isKnownStatus branch.
+        self.assertIn(
+            '<option value="${escHtml(order.status)}" selected>',
+            html,
+        )
+
+    def test_unknown_status_branch_emits_neutral_badge_not_form(self):
+        """The JS source must contain a neutral-badge fallback for the
+        !isKnownStatus path.
+
+        Source-code assertion: confirms the else path is present.
+        """
+        html = self._html()
+        # The neutral badge uses the grey inline style from C11.
+        self.assertIn(
+            'background:#e9ecef;color:#495057',
+            html,
+        )
+        # The fallback must NOT unconditionally render a status-update form
+        # for every non-awaiting_payment order; the form is behind isKnownStatus.
+        self.assertIn('isKnownStatus', html)
+        # Confirm the ternary structure: form for known, badge for unknown.
+        self.assertIn('status-update-form', html)   # still present for known path
+        self.assertIn('? `', html)                  # ternary operator present
+
+
+# ── Realtime status_changed on_commit fix ────────────────────────────────────
+
+
+class StatusChangedOnCommitTests(TestCase):
+    """The status_changed realtime event must be published only after a
+    successful DB commit, never during the transaction.
+
+    The fix moves the publish() call from a direct post_save broadcast to a
+    transaction.on_commit callback in signals.py.  These tests verify:
+
+    - A successful status transition publishes exactly one event after the
+      captured on_commit callbacks execute.
+    - A rollback after order.save() discards the on_commit callbacks, so
+      no event reaches subscribers.
+    - The DB row is rolled back after the simulated failure.
+    - The payload contains the correct six fields and accurate values.
+
+    captureOnCommitCallbacks(execute=True) is used for success paths so
+    Django's real callback mechanism runs rather than a mock.
+    captureOnCommitCallbacks(execute=False) is used for the rollback path:
+    when the atomic block rolls back Django discards the registered callbacks
+    and the captured list is empty — no mock of on_commit needed.
+    """
+
+    def setUp(self):
+        self.cashier = CustomUser.objects.create_user(
+            username='sc_cashier', password=PASSWORD, role='cashier',
+        )
+        self.client.force_login(self.cashier)
+
+    def _make_preparing_order(self):
+        """Create a plain order (no inventory items) already in 'preparing'.
+
+        No ingredient items → on_status_changed(preparing→ready) is a no-op
+        and triggers no additional order.save() calls, ensuring exactly one
+        status_changed event reaches the broker on the transition to 'ready'.
+        """
+        order = Order.objects.create(
+            customer_name='RT Test',
+            order_type='dine_in',
+            status='awaiting_payment',
+            is_paid=True,
+            subtotal=Decimal('50.00'),
+            total=Decimal('50.00'),
+        )
+        order.status = 'preparing'
+        order.save(update_fields=['status'])
+        return order
+
+    def _drain(self, q):
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        return events
+
+    # ── Success path: exactly one event ──────────────────────────────────
+
+    def test_successful_status_transition_publishes_exactly_one_event(self):
+        """update_order_status commits → on_commit fires → one event published.
+
+        Uses captureOnCommitCallbacks(execute=True) so Django's real callback
+        machinery runs; the broker receives events only after the captured
+        callbacks are executed at context-manager exit.
+        """
+        from apps.realtime.broker import subscribe, unsubscribe
+
+        order = self._make_preparing_order()
+        url = reverse('orders:update_status', args=[order.pk])
+
+        q = subscribe()
+        try:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(url, {'status': 'ready'})
+            events = self._drain(q)
+        finally:
+            unsubscribe(q)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['success'])
+        status_events = [e for e in events if e['event'] == 'status_changed']
+        self.assertEqual(
+            len(status_events), 1,
+            f'Expected exactly 1 status_changed event, got {len(status_events)}',
+        )
+        self.assertEqual(status_events[0]['data']['new_status'], 'ready')
+        self.assertEqual(status_events[0]['data']['order_id'], order.pk)
+
+    # ── Rollback path: no event ───────────────────────────────────────────
+
+    def test_rollback_after_save_publishes_no_event(self):
+        """A transaction rollback discards on_commit callbacks → no event.
+
+        Uses captureOnCommitCallbacks(execute=False) so the captured list
+        reflects the real rollback behavior: when the atomic block rolls back
+        Django removes all callbacks registered inside it, leaving the
+        captured list empty.  log_action is mocked to raise after order.save()
+        to trigger the rollback; on_commit itself is not mocked.
+        """
+        from apps.realtime.broker import subscribe, unsubscribe
+
+        order = self._make_preparing_order()
+        url = reverse('orders:update_status', args=[order.pk])
+
+        q = subscribe()
+        try:
+            with self.captureOnCommitCallbacks(execute=False) as callbacks, \
+                    mock.patch(
+                        'apps.orders.views.log_action',
+                        side_effect=RuntimeError('simulated post-save failure'),
+                    ):
+                try:
+                    self.client.post(url, {'status': 'ready'})
+                except RuntimeError:
+                    pass
+            # captureOnCommitCallbacks exits here; callbacks list reflects
+            # what Django retained after the rollback.
+            events = self._drain(q)
+        finally:
+            unsubscribe(q)
+
+        # The atomic block rolled back → Django discards on_commit callbacks.
+        self.assertEqual(callbacks, [],
+                         'on_commit callbacks must be discarded on rollback')
+        status_events = [e for e in events if e['event'] == 'status_changed']
+        self.assertEqual(
+            len(status_events), 0,
+            'No event must reach the broker when the transaction rolls back',
+        )
+
+    # ── DB rollback confirmed ─────────────────────────────────────────────
+
+    def test_db_status_is_rolled_back_after_failure(self):
+        """The DB row retains the pre-transition status after a rollback."""
+        order = self._make_preparing_order()
+        url = reverse('orders:update_status', args=[order.pk])
+
+        with self.captureOnCommitCallbacks(execute=False), \
+                mock.patch(
+                    'apps.orders.views.log_action',
+                    side_effect=RuntimeError('simulated post-save failure'),
+                ):
+            try:
+                self.client.post(url, {'status': 'ready'})
+            except RuntimeError:
+                pass
+
+        order.refresh_from_db()
+        self.assertEqual(
+            order.status, 'preparing',
+            'The DB row must still be "preparing" after the rollback',
+        )
+
+    # ── Payload structure ─────────────────────────────────────────────────
+
+    def test_status_changed_payload_contains_all_required_fields(self):
+        """The published payload matches the wire contract the JS handlers expect."""
+        from apps.realtime.broker import subscribe, unsubscribe
+
+        order = self._make_preparing_order()
+        url = reverse('orders:update_status', args=[order.pk])
+
+        q = subscribe()
+        try:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post(url, {'status': 'ready'})
+            events = self._drain(q)
+        finally:
+            unsubscribe(q)
+
+        status_events = [e for e in events if e['event'] == 'status_changed']
+        self.assertEqual(len(status_events), 1)
+        payload = status_events[0]['data']
+        for field in ('order_id', 'order_number', 'queue_number',
+                      'new_status', 'new_status_display', 'is_paid'):
+            self.assertIn(
+                field, payload,
+                f'Required field "{field}" missing from status_changed payload',
+            )
+        self.assertEqual(payload['order_id'], order.pk)
+        self.assertEqual(payload['new_status'], 'ready')
+        self.assertIsInstance(payload['is_paid'], bool)

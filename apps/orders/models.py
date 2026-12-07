@@ -5,7 +5,7 @@ Handles cart, orders, order items, and payments
 import secrets
 
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
+from django.db import connection, models, transaction
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -22,6 +22,49 @@ if _ORDERS_DJANGO_VERSION >= (5, 1):
 else:
     def _orders_check(**kwargs):
         return {'check': kwargs['condition']}
+
+
+# ── Global order-ID allocation lock ──────────────────────────────────────────
+# Order PKs must be allocated in the same order as the creating transactions
+# commit.  The per-day DailyOrderSequence row lock below enforces that within
+# one calendar day, but two transactions on opposite sides of midnight lock
+# different rows: a pre-midnight transaction can still be open while a
+# post-midnight transaction inserts a higher PK and commits first.  A polling
+# baseline that reads MAX(pk) during that gap would then classify the
+# late-committing pre-midnight row as "not new" and the row would stay
+# invisible until a reload.
+#
+# This advisory-lock key serialises PK allocation globally, across date
+# boundaries, while DailyOrderSequence keeps ownership of order_number and
+# queue_number numbering.
+#
+# RESERVED: this key is used only for global order-ID allocation.  Do not
+# reuse it for any other advisory lock in this project, or in any other
+# application that shares this database.
+ORDER_ID_ALLOCATION_LOCK_KEY = 0x4B444D4F52444944  # ASCII "KDMORDID"
+
+
+def acquire_order_id_allocation_lock():
+    """Serialise order-PK allocation across calendar days (PostgreSQL only).
+
+    ``pg_advisory_xact_lock`` is transaction-scoped: PostgreSQL releases it
+    only when the surrounding transaction commits or rolls back.  It is NOT
+    released when an inner ``transaction.atomic()`` savepoint is released, so
+    acquiring it inside ``Order.save()`` still holds it until the caller's
+    outermost transaction ends — after the order's items and inventory
+    placement have finished.
+
+    On SQLite and every other backend this is a deliberate no-op: SQLite
+    serialises writers at the database level, so INSERT order already matches
+    commit order, and the PostgreSQL-only statement must never be sent there.
+    """
+    if connection.vendor != 'postgresql':
+        return
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'SELECT pg_advisory_xact_lock(%s)',
+            [ORDER_ID_ALLOCATION_LOCK_KEY],
+        )
 
 
 class Order(models.Model):
@@ -181,11 +224,36 @@ class Order(models.Model):
     ready_at     = models.DateTimeField(null=True, blank=True)
 
     def save(self, *args, **kwargs):
+        # The DailyOrderSequence lock below does more than serialise order
+        # numbers: it is taken BEFORE the INSERT, inside the caller's
+        # transaction, so generated PKs are allocated in commit order.
+        #
+        # The polling client depends on that invariant. It classifies a row
+        # as a new order with ``order_id > baseline_max_order_id``, where the
+        # baseline was computed while an order may still have been
+        # uncommitted. Because that order's id was allocated after every id
+        # visible to the baseline, the comparison stays correct even though
+        # its created_at predates the baseline response.
+        #
+        # The per-day row lock alone does NOT hold across midnight: a
+        # pre-midnight transaction and a post-midnight transaction lock
+        # different sequence rows, so the newer one can insert a higher PK
+        # and commit first.  acquire_order_id_allocation_lock() closes that
+        # gap by serialising PK allocation globally for the whole
+        # transaction, while the daily row keeps order-number numbering.
+        #
+        # Do not bypass this lock (e.g. by pre-setting both order_number and
+        # queue_number) and do not use bulk_create() for orders at runtime:
+        # either would break commit-ordered ids and could hide a new order
+        # from a polling client.
         if not self.order_number or not self.queue_number:
             # Generate order_number and queue_number via the DailyOrderSequence
             # atomic counter, which serialises all concurrent writes for the
             # same calendar day — including the very first order of a new day.
             with transaction.atomic():
+                # Lock order is global → daily on purpose: a transaction must
+                # never hold the daily row while waiting for the global lock.
+                acquire_order_id_allocation_lock()
                 today = timezone.localdate()
                 seq = DailyOrderSequence.get_next_sequence(today)
                 if not self.order_number:
@@ -272,6 +340,17 @@ class Order(models.Model):
             models.Index(
                 fields=['is_paid', 'status', 'payment_method', 'created_at'],
                 name='idx_order_finance_sales',
+            ),
+            # Covers the polling feed (apps.orders.polling.fetch_batch):
+            # filter updated_at (> position) and ORDER BY (updated_at, id),
+            # with the primary key as the tie-breaker that makes pagination
+            # total. Also serves the MAX(updated_at) aggregation in the
+            # baseline view. (`id` is the concrete PK field; `pk` is only a
+            # query alias and Meta.indexes rejects it.) Added by migration
+            # 0026_order_updated_id_index.
+            models.Index(
+                fields=['updated_at', 'id'],
+                name='idx_order_updated_id',
             ),
         ]
 

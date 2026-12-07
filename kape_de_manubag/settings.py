@@ -15,7 +15,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Load environment variables from the project's .env file (if present).
 # An explicit path is used so behaviour is identical no matter the current
 # working directory (runserver, gunicorn, WSGI, cron, etc.).
-load_dotenv(BASE_DIR / '.env', override=True)
+# Explicit environment variables (Docker Compose `environment:`, the shell,
+# CI, or the hosting platform) take precedence over .env. The file only fills
+# in values that are not already set, so a stray .env can never re-enable
+# DEBUG in a container that sets DEBUG=False.
+load_dotenv(BASE_DIR / '.env', override=False)
 
 
 # ── Environment helpers ──────────────────────────────────────────────────────
@@ -252,13 +256,53 @@ CLOUDINARY_STORAGE = {
 }
 
 # WhiteNoise compressed static files for production.
-# Media files use Cloudinary in production (env vars set) or local filesystem
-# in development (env vars absent).
-_cloudinary_configured = bool(
-    os.environ.get('CLOUDINARY_CLOUD_NAME')
-    and os.environ.get('CLOUDINARY_API_KEY')
-    and os.environ.get('CLOUDINARY_API_SECRET')
+# Media files use Cloudinary when all three variables are set, or local
+# filesystem storage when none are set.
+#
+# All-or-none rule: a partial configuration (one or two of the three) is a
+# deployment mistake. Falling back to local storage would silently lose
+# uploads on ephemeral hosts with no startup error, so in production it fails
+# fast instead. All-absent remains allowed for non-Render production: the
+# office Docker deployment stores media on the persistent ./media bind mount
+# (see compose.production.yaml), so local storage is a supported configuration
+# there. Render is detected separately below because its filesystem is
+# ephemeral. The error never includes the values.
+_cloudinary_values = (
+    CLOUDINARY_STORAGE['CLOUD_NAME'],
+    CLOUDINARY_STORAGE['API_KEY'],
+    CLOUDINARY_STORAGE['API_SECRET'],
 )
+_cloudinary_configured = all(_cloudinary_values)
+_cloudinary_partially_configured = (
+    any(_cloudinary_values) and not _cloudinary_configured
+)
+
+# Render's filesystem is ephemeral, so local media storage would silently lose
+# uploads. The office Docker deployment instead mounts ./media persistently and
+# is allowed to run without Cloudinary. Render documents RENDER=true as a
+# platform-provided marker, so require Cloudinary there even when all three
+# variables are absent (the partial-configuration guard below covers the
+# in-between case).
+_render_production = os.environ.get('RENDER', '').strip().lower() in (
+    '1', 'true', 'yes', 'on',
+)
+
+if _cloudinary_partially_configured and not DEBUG:
+    raise ImproperlyConfigured(
+        'Cloudinary media storage is partially configured. Set all three of '
+        'CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and '
+        'CLOUDINARY_API_SECRET, or set none of them to use local '
+        'filesystem storage deliberately.'
+    )
+
+if _render_production and not DEBUG and not _cloudinary_configured:
+    raise ImproperlyConfigured(
+        'Cloudinary media storage is required on Render. Render has an '
+        'ephemeral filesystem, so local media storage would lose uploaded '
+        'product images and GCash payment proof. Set all three '
+        'CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and '
+        'CLOUDINARY_API_SECRET environment variables.'
+    )
 
 STORAGES = {
     'default': {
@@ -604,3 +648,21 @@ else:
         'handlers': ['console', 'warning_file', 'error_file'],
         'level': 'WARNING',
     }
+
+# Redact bearer tracking tokens from URL paths before any handler formats a
+# record. Django's request logger includes request.path for 4xx/5xx responses;
+# the filter is attached to the loggers as well as the handlers so test/log
+# capture sees the same redacted output. Gunicorn access-log formatting is
+# handled separately in gunicorn.conf.py; reverse-proxy logs are deployment
+# configuration and cannot be verified from this repository.
+LOGGING['filters']['redact_tracking_token'] = {
+    '()': 'kape_de_manubag.logging_filters.RedactTrackingTokenFilter',
+}
+for _handler_config in LOGGING['handlers'].values():
+    _handler_filters = _handler_config.setdefault('filters', [])
+    if 'redact_tracking_token' not in _handler_filters:
+        _handler_filters.append('redact_tracking_token')
+for _logger_config in LOGGING.get('loggers', {}).values():
+    _logger_filters = _logger_config.setdefault('filters', [])
+    if 'redact_tracking_token' not in _logger_filters:
+        _logger_filters.append('redact_tracking_token')

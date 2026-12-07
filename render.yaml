@@ -9,7 +9,12 @@ services:
     name: kape-de-manubag
     runtime: python
     buildCommand: "./build.sh"
-    startCommand: "gunicorn kape_de_manubag.wsgi:application --workers 2 --threads 2 --timeout 60"
+    # --config loads gunicorn.conf.py so the hardened access-log format
+    # (no request path, query string, or tracking token) applies on Render.
+    # That file binds to 0.0.0.0:$PORT, which is the port Render routes to.
+    # The explicit CLI flags below take precedence over the config file and
+    # preserve this service's existing worker/thread/timeout behaviour.
+    startCommand: "gunicorn --config gunicorn.conf.py kape_de_manubag.wsgi:application --workers 2 --threads 2 --timeout 60"
     plan: free
     envVars:
       - key: DATABASE_URL
@@ -20,6 +25,24 @@ services:
         value: "False"
       - key: SECRET_KEY
         generateValue: true
+      # Must be a valid Fernet key (32 url-safe base64-encoded bytes), so
+      # Render's generateValue is not suitable. sync: false keeps the value
+      # out of this file and out of Git: set it once in the Render Dashboard
+      # (service → Environment) and it persists across deploys. Generate it
+      # with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+      # Missing or malformed values fail the deploy at `manage.py check`
+      # (accounts.E001/E002). Rotating it makes existing authenticator
+      # secrets unreadable.
+      - key: MFA_ENCRYPTION_KEY
+        sync: false
+      # Required on Render (see the Cloudinary checks in settings.py). Values
+      # are set once in the Render Dashboard and never stored in Git.
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
       - key: ALLOWED_HOSTS
         value: ".onrender.com"
       - key: CSRF_TRUSTED_ORIGINS

@@ -34,6 +34,7 @@ staticfiles/
 media/*
 !media/.gitkeep
 data_export.json
+data.json
 
 # Environment variables — NEVER commit real values.
 # Templates stay trackable; every other .env* file is ignored.
@@ -65,7 +66,11 @@ htmlcov/
 .agents/
 
 # Local development documentation
-docs/
+docs/*
+!docs/README.md
+!docs/deployment/
+docs/deployment/*
+!docs/deployment/office-ubuntu.md
 
 # Temporary development and debugging files
 check_template.py

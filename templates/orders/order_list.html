@@ -1,6 +1,6 @@
 {% extends "base_admin.html" %}
 {% block page_title %}Order Management{% endblock %}
-{% block body_attrs %}data-realtime="true"{% endblock %}
+{% block body_attrs %}data-realtime="true" data-live-resync="reload" data-page-max-order-id="{{ page_max_order_id|default:0 }}" data-page-rendered-at="{{ page_rendered_at|date:'c' }}"{% endblock %}
 
 {% block extra_css %}
 <style>
@@ -420,15 +420,27 @@
             {% if order.status == 'awaiting_payment' %}
               {# Show payment action based on exact GCash state #}
               {% if order.payment_method == 'gcash' and order.gcash_status == 'pending' %}
-                <button onclick="openGcashVerifyModal({{ order.pk }}, '{% url 'orders:gcash_payment_detail' order.pk %}', '{% url 'orders:verify_gcash_payment' order.pk %}', '{% url 'orders:reject_gcash_payment' order.pk %}')" class="btn btn-sm btn-primary"><i data-lucide="badge-check" class="btn-icon" aria-hidden="true"></i> Verify GCash</button>
+                <button type="button" class="btn btn-sm btn-primary js-gcash-verify"
+                        data-order-id="{{ order.pk }}"
+                        data-detail-url="{% url 'orders:gcash_payment_detail' order.pk %}"
+                        data-verify-url="{% url 'orders:verify_gcash_payment' order.pk %}"
+                        data-reject-url="{% url 'orders:reject_gcash_payment' order.pk %}"><i data-lucide="badge-check" class="btn-icon" aria-hidden="true"></i> Verify GCash</button>
               {% else %}
                 {# Cash, GCash-none, GCash-rejected: all show Pay #}
-                <button onclick="openPaymentModal({{ order.pk }}, {{ order.total }}, '{% url 'orders:process_payment' order.pk %}', '{{ order.payment_method }}', '')" class="btn btn-sm btn-caramel"><i data-lucide="credit-card" class="btn-icon" aria-hidden="true"></i> Pay</button>
+                <button type="button" class="btn btn-sm btn-caramel js-pay"
+                        data-order-id="{{ order.pk }}"
+                        data-total="{{ order.total }}"
+                        data-pay-url="{% url 'orders:process_payment' order.pk %}"
+                        data-payment-method="{{ order.payment_method|default:'cash' }}"><i data-lucide="credit-card" class="btn-icon" aria-hidden="true"></i> Pay</button>
               {% endif %}
             {% elif order.is_paid %}
               <span class="badge badge-paid">Paid</span>
             {% elif order.status != 'cancelled' %}
-              <button onclick="openPaymentModal({{ order.pk }}, {{ order.total }}, '{% url 'orders:process_payment' order.pk %}', '{{ order.payment_method }}', '')" class="btn btn-sm btn-caramel">Pay</button>
+              <button type="button" class="btn btn-sm btn-caramel js-pay"
+                      data-order-id="{{ order.pk }}"
+                      data-total="{{ order.total }}"
+                      data-pay-url="{% url 'orders:process_payment' order.pk %}"
+                      data-payment-method="{{ order.payment_method|default:'cash' }}">Pay</button>
             {% endif %}
           </td>
           <td style="font-size:0.8rem;color:#aaa;white-space:nowrap">{{ order.created_at|date:"M d, g:i A" }}</td>
@@ -436,7 +448,11 @@
             <div style="display:flex;gap:4px;flex-wrap:wrap">
               <a href="{% url 'orders:print_receipt' order.pk %}" class="btn btn-sm btn-outline" target="_blank"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
               {% if order.next_status %}
-              <button onclick="quickAdvance('{% url 'orders:quick_status_advance' order.pk %}', this)" class="btn btn-sm btn-caramel" title="Advance to {{ order.next_status }}" data-next-status="{{ order.next_status }}" data-is-paid="{{ order.is_paid|yesno:'true,false' }}">▶ {{ order.next_status|title }}</button>
+              <button type="button" class="btn btn-sm btn-caramel js-advance"
+                      data-advance-url="{% url 'orders:quick_status_advance' order.pk %}"
+                      data-next-status="{{ order.next_status }}"
+                      data-is-paid="{{ order.is_paid|yesno:'true,false' }}"
+                      title="Advance to {{ order.next_status }}">▶ {{ order.next_status|title }}</button>
               {% endif %}
             </div>
           </td>
@@ -579,6 +595,56 @@ function escHtml(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+// DOM-created action buttons. Dynamic values live in dataset properties and
+// are never interpolated into executable JavaScript or HTML source.
+function _makeActionButton(className, label, iconName) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = className;
+
+  if (iconName) {
+    const icon = document.createElement('i');
+    icon.className = 'btn-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.dataset.lucide = iconName;
+    btn.appendChild(icon);
+  }
+
+  btn.appendChild(document.createTextNode(label));
+  return btn;
+}
+
+function createPayButton(orderId, total, payUrl, paymentMethod, withIcon) {
+  const btn = _makeActionButton(
+    'btn btn-sm btn-caramel js-pay',
+    'Pay',
+    withIcon === false ? null : 'credit-card'
+  );
+  btn.dataset.orderId = orderId == null ? '' : String(orderId);
+  btn.dataset.total = total == null ? '0' : String(total);
+  btn.dataset.payUrl = payUrl || '';
+  btn.dataset.paymentMethod = paymentMethod || 'cash';
+  return btn;
+}
+
+function createGcashVerifyButton(orderId, detailUrl, verifyUrl, rejectUrl) {
+  const btn = _makeActionButton('btn btn-sm btn-primary js-gcash-verify', 'Verify GCash', 'badge-check');
+  btn.dataset.orderId = orderId == null ? '' : String(orderId);
+  btn.dataset.detailUrl = detailUrl || '';
+  btn.dataset.verifyUrl = verifyUrl || '';
+  btn.dataset.rejectUrl = rejectUrl || '';
+  return btn;
+}
+
+function createAdvanceButton(url, label, nextStatus, isPaid, passButton) {
+  const btn = _makeActionButton('btn btn-sm btn-caramel js-advance', label || 'Next', 'chevron-right');
+  btn.dataset.advanceUrl = url || '';
+  btn.dataset.passButton = passButton === false ? 'false' : 'true';
+  if (nextStatus != null) btn.dataset.nextStatus = String(nextStatus);
+  if (isPaid != null) btn.dataset.isPaid = isPaid ? 'true' : 'false';
+  return btn;
+}
+
 async function quickAdvance(url, btn) {
   // Client-side payment gate: if this advance would reach 'completed' and
   // the order is not yet paid, block immediately with a clear message.
@@ -682,6 +748,16 @@ async function cancelOrder(orderId, url) {
 // a full reload is the safest fallback. When there is no filter, insert the
 // row in-place so the list stays live without a page flash.
 RealtimeConnection.on('new_order', function(order) {
+  if (!order || order.order_id === undefined) return;
+
+  // Upsert by order_id. An order can commit between the page's boundary
+  // aggregate and its row query, so it may already be rendered even though
+  // its id is above the baseline boundary; the 60 s feed overlap can also
+  // re-deliver it. In both cases the existing row is already current, so
+  // update silently (nothing to do) instead of inserting a duplicate or
+  // firing a second notification.
+  if (document.querySelector(`tr[data-order-id="${order.order_id}"]`)) return;
+
   const hasFilter = new URLSearchParams(window.location.search).toString();
 
   if (hasFilter) {
@@ -752,13 +828,25 @@ RealtimeConnection.on('new_order', function(order) {
     row.dataset.gcashRejectUrl = gcashRejectUrl;
     row.className = 'new-order-highlight';
 
-    // The status select for a brand-new (awaiting_payment) order — no
-    // status dropdown needed since payment confirmation handles the transition.
+    // Build a status select whose current status is selected. The feed
+    // delivers orders at any status, so the select must reflect the actual
+    // current status rather than a hardcoded "pending" placeholder.
+    // allowedNext is the transitions out of the current status; unknown or
+    // terminal statuses produce an empty array and therefore an empty select
+    // body — still a valid, submittable form with no invalid options.
     const allowedNext = VALID_TRANSITIONS[order.status] || [];
-    let selectHtml = `<select name="status" class="form-control form-select" style="font-size:0.8rem;padding:5px 8px">
-      <option value="pending" selected>Pending</option>
-      ${allowedNext.map(v => `<option value="${v}">${STATUS_LABELS[v]}</option>`).join('')}
-    </select>`;
+    const currentLabel = STATUS_LABELS[order.status] || '';
+    // C13 follow-up: only build a status-update form for statuses the
+    // server recognises. An unknown or missing status gets a neutral badge
+    // instead of an enabled form with an empty or placeholder select.
+    const isKnownStatus = Object.prototype.hasOwnProperty.call(VALID_TRANSITIONS, order.status);
+    let selectHtml = '';
+    if (isKnownStatus) {
+      selectHtml = `<select name="status" class="form-control form-select" style="font-size:0.8rem;padding:5px 8px">
+        <option value="${escHtml(order.status)}" selected>${escHtml(currentLabel)}</option>
+        ${allowedNext.map(v => `<option value="${v}">${STATUS_LABELS[v] || v}</option>`).join('')}
+      </select>`;
+    }
 
     const csrfInput = `<input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">`;
 
@@ -769,23 +857,25 @@ RealtimeConnection.on('new_order', function(order) {
 
     if (isAwaitingPayment) {
       statusCellHtml = `<span class="badge" style="background:#fff3cd;color:#856404;font-size:0.8rem;padding:5px 10px"><i data-lucide="credit-card" class="status-icon" aria-hidden="true"></i> Awaiting Payment</span>`;
-      paymentCellHtml = `<button onclick="openPaymentModal(${order.order_id}, ${Number(order.total).toFixed(2)}, '${payUrl}', '${escHtml(order.payment_method || 'cash')}', '')" class="btn btn-sm btn-caramel"><i data-lucide="credit-card" class="btn-icon" aria-hidden="true"></i> Pay</button>`;
+      paymentCellHtml = '<span class="pay-slot"></span>';
       actionCellHtml = `
         <div style="display:flex;gap:4px;flex-wrap:wrap">
           <a href="${receiptUrl}" class="btn btn-sm btn-outline" target="_blank"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
         </div>`;
     } else {
-      statusCellHtml = `
+      statusCellHtml = isKnownStatus
+        ? `
         <form class="status-update-form" data-order-id="${order.order_id}" data-url="${statusFormUrl}" style="display:flex;gap:6px;align-items:center">
           ${csrfInput}
           ${selectHtml}
           <button type="submit" class="btn btn-sm btn-primary">✓</button>
-        </form>`;
-      paymentCellHtml = `<button onclick="openPaymentModal(${order.order_id}, ${Number(order.total).toFixed(2)}, '${payUrl}', '${escHtml(order.payment_method || 'cash')}', '')" class="btn btn-sm btn-caramel">Pay</button>`;
+        </form>`
+        : `<span class="badge" style="background:#e9ecef;color:#495057;font-size:0.8rem;padding:5px 10px">${escHtml(currentLabel || order.status || '—')}</span>`;
+      paymentCellHtml = '<span class="pay-slot"></span>';
       actionCellHtml = `
         <div style="display:flex;gap:4px;flex-wrap:wrap">
           <a href="${receiptUrl}" class="btn btn-sm btn-outline" target="_blank"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
-          <button onclick="quickAdvance('${advanceUrl}')" class="btn btn-sm btn-caramel" title="Advance to Preparing"><i data-lucide="chevron-right" class="btn-icon" aria-hidden="true"></i> Preparing</button>
+          <span class="advance-slot"></span>
         </div>`;
     }
 
@@ -803,6 +893,28 @@ RealtimeConnection.on('new_order', function(order) {
       <td>${paymentCellHtml}</td>
       <td style="font-size:0.8rem;color:#aaa;white-space:nowrap">Just now</td>
       <td>${actionCellHtml}</td>`;
+
+    const paySlot = row.querySelector('.pay-slot');
+    if (paySlot) {
+      paySlot.replaceWith(createPayButton(
+        order.order_id,
+        Number(order.total).toFixed(2),
+        payUrl,
+        order.payment_method || 'cash',
+        isAwaitingPayment
+      ));
+    }
+
+    const advanceSlot = row.querySelector('.advance-slot');
+    if (advanceSlot) {
+      // This path historically called quickAdvance(url) without the button,
+      // so keep passButton=false to preserve that behaviour exactly.
+      const advanceBtn = createAdvanceButton(
+        advanceUrl, 'Preparing', null, null, false
+      );
+      advanceBtn.title = 'Advance to Preparing';
+      advanceSlot.replaceWith(advanceBtn);
+    }
 
     tbody.prepend(row);
     setTimeout(() => row.classList.remove('new-order-highlight'), 3000);
@@ -835,6 +947,10 @@ RealtimeConnection.on('status_changed', function(data) {
   // ── 1. Status column — plain badge, no dropdown ───────────────────────
   const statusCell = row.cells[5]; // STATUS column index
   if (statusCell) {
+    // C11: explicit status→CSS mapping. Never interpolate newStatus into a
+    // class name: awaiting_payment's underscore does not match the CSS
+    // (handled by inline style), and an unknown status falls back to a
+    // neutral badge with no status-specific class.
     let badgeClass, badgeStyle;
     if (newStatus === 'completed') {
       badgeClass = 'badge badge-ready';
@@ -845,9 +961,15 @@ RealtimeConnection.on('status_changed', function(data) {
     } else if (newStatus === 'awaiting_payment') {
       badgeClass = 'badge';
       badgeStyle = 'background:#fff3cd;color:#856404;font-size:0.8rem;padding:5px 10px';
-    } else {
-      badgeClass = `badge badge-${newStatus}`;
+    } else if (newStatus === 'preparing') {
+      badgeClass = 'badge badge-preparing';
       badgeStyle = 'font-size:0.8rem;padding:5px 10px';
+    } else if (newStatus === 'ready') {
+      badgeClass = 'badge badge-ready';
+      badgeStyle = 'font-size:0.8rem;padding:5px 10px';
+    } else {
+      badgeClass = 'badge';
+      badgeStyle = 'background:#e9ecef;color:#495057;font-size:0.8rem;padding:5px 10px';
     }
     statusCell.innerHTML = `<span class="${badgeClass}" style="${badgeStyle}">${escHtml(data.new_status_display)}</span>`;
   }
@@ -860,7 +982,12 @@ RealtimeConnection.on('status_changed', function(data) {
     const totalRaw  = row.dataset.totalRaw  || '0';
 
     if (newStatus === 'awaiting_payment' && !isPaid) {
-      payCell.innerHTML = `<button onclick="openPaymentModal(${orderId}, ${parseFloat(totalRaw).toFixed(2)}, '${payUrl}', '${escHtml(row.dataset.paymentMethod || 'cash')}', '')" class="btn btn-sm btn-caramel"><i data-lucide="credit-card" class="btn-icon" aria-hidden="true"></i> Pay</button>`;
+      payCell.replaceChildren(createPayButton(
+        orderId,
+        parseFloat(totalRaw).toFixed(2),
+        payUrl,
+        row.dataset.paymentMethod || 'cash'
+      ));
     } else if (newStatus === 'cancelled') {
       payCell.innerHTML = '';
     } else if (isPaid) {
@@ -871,7 +998,7 @@ RealtimeConnection.on('status_changed', function(data) {
   // ── 3. Quick-advance button ──────────────────────────────────────────
   const forwardFlow = { preparing: 'ready', ready: 'completed' };
   const nextStatus  = forwardFlow[newStatus];
-  const advanceBtn  = row.querySelector('.btn-caramel[onclick*="quickAdvance"]');
+  const advanceBtn  = row.querySelector('.js-advance');
 
   if (advanceBtn) {
     if (nextStatus) {
@@ -907,7 +1034,8 @@ RealtimeConnection.on('status_changed', function(data) {
   // ("marked Ready!") from the fetch response, so there is no duplication.
   if (newStatus === 'ready') {
     if (typeof showToast === 'function') {
-      showToast('🍳 Order #' + escHtml(data.order_number) + ' is Ready', 'success', 5000);
+      // showToast() renders textContent, so the server value is passed raw.
+      showToast('🍳 Order #' + (data.order_number || '') + ' is Ready', 'success', 5000);
     }
     if (typeof playNotificationSound === 'function') {
       playNotificationSound();
@@ -952,7 +1080,12 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     if (!row.dataset.gcashRejectUrl) {
       row.dataset.gcashRejectUrl = `{% url 'orders:reject_gcash_payment' 0 %}`.replace('/0/', `/${data.order_id}/`);
     }
-    payCell.innerHTML = `<button onclick="openGcashVerifyModal(${data.order_id}, '${escHtml(row.dataset.gcashDetailUrl)}', '${escHtml(row.dataset.gcashVerifyUrl)}', '${escHtml(row.dataset.gcashRejectUrl)}')" class="btn btn-sm btn-primary"><i data-lucide="badge-check" class="btn-icon" aria-hidden="true"></i> Verify GCash</button>`;
+    payCell.replaceChildren(createGcashVerifyButton(
+      data.order_id,
+      row.dataset.gcashDetailUrl,
+      row.dataset.gcashVerifyUrl,
+      row.dataset.gcashRejectUrl
+    ));
   }
 
   // 4. Rebuild the mobile card so it reflects the new state.
@@ -1029,29 +1162,38 @@ RealtimeConnection.on('gcash_submitted', function(data) {
 
     // ── Payment section ──
     let payHtml;
+    let payButton = null;
+    let advanceButton = null;
     if (status === 'awaiting_payment' && !isPaid) {
       const gcashStatus = d.gcashStatus || 'none';
       const payMethod   = d.paymentMethod || 'cash';
 
       if (payMethod === 'gcash' && gcashStatus === 'pending') {
         // Customer has submitted a GCash reference — show Verify button (opens modal)
-        payHtml = `<button onclick="openGcashVerifyModal(${escHtml(d.orderId)}, '${escHtml(d.gcashDetailUrl||'')}', '${escHtml(d.gcashVerifyUrl||'')}', '${escHtml(d.gcashRejectUrl||'')}')" class="btn btn-sm btn-primary"><i data-lucide="badge-check" class="btn-icon" aria-hidden="true"></i> Verify GCash</button>`;
+        payButton = createGcashVerifyButton(
+          d.orderId, d.gcashDetailUrl, d.gcashVerifyUrl, d.gcashRejectUrl
+        );
+        payHtml = '<span class="pay-slot"></span>';
       } else if (payMethod === 'gcash' && gcashStatus === 'rejected') {
         payHtml = `<span style="font-size:0.75rem;color:#991b1b">❌ Rejected</span>`;
       } else {
-        payHtml = `<button onclick="openPaymentModal(${escHtml(d.orderId)}, ${escHtml(d.totalRaw || '0')}, '${escHtml(d.payUrl || '')}', '${escHtml(payMethod)}', '')"
-                           class="btn btn-sm btn-caramel"><i data-lucide="credit-card" class="btn-icon" aria-hidden="true"></i> Pay</button>`;
+        payButton = createPayButton(d.orderId, d.totalRaw || '0', d.payUrl || '', payMethod);
+        payHtml = '<span class="pay-slot"></span>';
       }
     } else if (isPaid) {
       payHtml = `<span class="badge badge-paid" style="font-size:0.72rem">● Paid</span>`;
     } else if (status !== 'cancelled') {
-      payHtml = `<button onclick="openPaymentModal(${escHtml(d.orderId)}, ${escHtml(d.totalRaw || '0')}, '${escHtml(d.payUrl || '')}', '${escHtml(d.paymentMethod || 'cash')}', '')"
-                         class="btn btn-sm btn-caramel">Pay</button>`;
+      payButton = createPayButton(
+        d.orderId, d.totalRaw || '0', d.payUrl || '', d.paymentMethod || 'cash', false
+      );
+      payHtml = '<span class="pay-slot"></span>';
     } else {
       payHtml = `<span style="font-size:0.75rem;color:#aaa">—</span>`;
     }
 
     // ── Status section — plain badge, no dropdown ────────────────────────
+    // C11: explicit status→CSS mapping (same contract as the desktop
+    // handler). Unknown statuses render a neutral badge.
     let statusHtml;
     if (status === 'completed') {
       statusHtml = `<span class="badge badge-ready">${dot(status)}${escHtml(d.statusDisplay || '')}</span>`;
@@ -1059,8 +1201,12 @@ RealtimeConnection.on('gcash_submitted', function(data) {
       statusHtml = `<span class="badge badge-cancelled">${dot(status)}${escHtml(d.statusDisplay || '')}</span>`;
     } else if (status === 'awaiting_payment') {
       statusHtml = `<span class="badge" style="background:#fff3cd;color:#856404">${dot(status)}${escHtml(d.statusDisplay || '')}</span>`;
+    } else if (status === 'preparing') {
+      statusHtml = `<span class="badge badge-preparing">${dot(status)}${escHtml(d.statusDisplay || '')}</span>`;
+    } else if (status === 'ready') {
+      statusHtml = `<span class="badge badge-ready">${dot(status)}${escHtml(d.statusDisplay || '')}</span>`;
     } else {
-      statusHtml = `<span class="badge badge-${status}">${dot(status)}${escHtml(d.statusDisplay || '')}</span>`;
+      statusHtml = `<span class="badge" style="background:#e9ecef;color:#495057">${dot(status)}${escHtml(d.statusDisplay || '')}</span>`;
     }
 
     // ── Payment + Status two-col row ──
@@ -1089,12 +1235,10 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     let advanceBtn   = '';
     if (nextStatus && !isTerminal) {
       const nextLabel = (window.STATUS_LABELS && window.STATUS_LABELS[nextStatus]) || nextStatus;
-      advanceBtn = `<button onclick="quickAdvance('${escHtml(d.advanceUrl || '')}', this)"
-                            class="btn btn-sm btn-caramel"
-                            data-next-status="${escHtml(nextStatus)}"
-                            data-is-paid="${isPaid ? 'true' : 'false'}">
-                      <i data-lucide="chevron-right" class="btn-icon" aria-hidden="true"></i> ${escHtml(nextLabel)}
-                    </button>`;
+      advanceButton = createAdvanceButton(
+        d.advanceUrl || '', nextLabel, nextStatus, isPaid, true
+      );
+      advanceBtn = '<span class="advance-slot"></span>';
     }
     const actionCount = advanceBtn ? 2 : 1;
     const actionsHtml = `
@@ -1104,6 +1248,13 @@ RealtimeConnection.on('gcash_submitted', function(data) {
       </div>`;
 
     card.innerHTML = topHtml + metaHtml + paySecHtml + dateHtml + `<div class="om-divider"></div>` + actionsHtml;
+
+    const paySlot = card.querySelector('.pay-slot');
+    if (paySlot && payButton) paySlot.replaceWith(payButton);
+
+    const advanceSlot = card.querySelector('.advance-slot');
+    if (advanceSlot && advanceButton) advanceSlot.replaceWith(advanceButton);
+
     return card;
   }
 
@@ -1474,8 +1625,59 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     });
   });
 
-  // Expose for inline onclick handlers in the template
+  // Exposed for the delegated action-button handler below.
   window.openGcashVerifyModal = openGcashVerifyModal;
+}());
+
+// ── Delegated action buttons ─────────────────────────────────────────────
+// Pay, GCash verify, and quick-advance buttons use data attributes only;
+// one listener covers server-rendered rows, SSE-updated rows, and mobile
+// cards, including cards rebuilt after resize or new-order insertion.
+(function () {
+  if (window.__kdmOrderListActionDelegatesBound) return;
+  window.__kdmOrderListActionDelegatesBound = true;
+
+  document.addEventListener('click', function (e) {
+    if (!(e.target instanceof Element)) return;
+
+    const payBtn = e.target.closest('.js-pay');
+    if (payBtn) {
+      e.preventDefault();
+      openPaymentModal(
+        payBtn.dataset.orderId,
+        parseFloat(payBtn.dataset.total || '0'),
+        payBtn.dataset.payUrl || '',
+        payBtn.dataset.paymentMethod || 'cash',
+        ''
+      );
+      return;
+    }
+
+    const gcashBtn = e.target.closest('.js-gcash-verify');
+    if (gcashBtn) {
+      e.preventDefault();
+      // openGcashVerifyModal() records document.activeElement so focus can
+      // return to the trigger when the modal closes.
+      gcashBtn.focus();
+      openGcashVerifyModal(
+        gcashBtn.dataset.orderId,
+        gcashBtn.dataset.detailUrl || '',
+        gcashBtn.dataset.verifyUrl || '',
+        gcashBtn.dataset.rejectUrl || ''
+      );
+      return;
+    }
+
+    const advanceBtn = e.target.closest('.js-advance');
+    if (advanceBtn) {
+      e.preventDefault();
+      const useButton = advanceBtn.dataset.passButton !== 'false';
+      quickAdvance(
+        advanceBtn.dataset.advanceUrl || '',
+        useButton ? advanceBtn : undefined
+      );
+    }
+  });
 }());
 
 // ── Post-verify row update ────────────────────────────────────────────────
@@ -1509,11 +1711,26 @@ function updateRowAfterGcashVerify(orderId, data) {
   if (actionsCell) {
     const advanceUrl = row.dataset.advanceUrl || '';
     const receiptUrl = row.dataset.receiptUrl || '';
-    actionsCell.innerHTML = `<div style="display:flex;gap:4px;flex-wrap:wrap">
-      <a href="${escHtml(receiptUrl)}" class="btn btn-sm btn-outline" target="_blank"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
-      <button onclick="quickAdvance('${escHtml(advanceUrl)}', this)" class="btn btn-sm btn-caramel"
-              data-next-status="ready" data-is-paid="true">&#9654; Ready</button>
-    </div>`;
+
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap';
+
+    const receipt = document.createElement('a');
+    receipt.href = receiptUrl;
+    receipt.className = 'btn btn-sm btn-outline';
+    receipt.target = '_blank';
+    const receiptIcon = document.createElement('i');
+    receiptIcon.className = 'btn-icon';
+    receiptIcon.setAttribute('aria-hidden', 'true');
+    receiptIcon.dataset.lucide = 'printer';
+    receipt.appendChild(receiptIcon);
+
+    const advance = createAdvanceButton(advanceUrl, 'Ready', 'ready', true, true);
+    advance.textContent = '▶ Ready';
+
+    wrap.appendChild(receipt);
+    wrap.appendChild(advance);
+    actionsCell.replaceChildren(wrap);
   }
 
   window.initResponsiveTables && window.initResponsiveTables();
@@ -1541,7 +1758,7 @@ function updateRowAfterGcashReject(orderId) {
     const payUrl     = row.dataset.payUrl      || '';
     const total      = parseFloat(row.dataset.totalRaw || '0').toFixed(2);
     const payMethod  = row.dataset.paymentMethod || 'gcash';
-    payCell.innerHTML = `<button onclick="openPaymentModal(${orderId}, ${total}, '${escHtml(payUrl)}', '${escHtml(payMethod)}', '')" class="btn btn-sm btn-caramel"><i data-lucide="credit-card" class="btn-icon" aria-hidden="true"></i> Pay</button>`;
+    payCell.replaceChildren(createPayButton(orderId, total, payUrl, payMethod));
   }
 
   window.initResponsiveTables && window.initResponsiveTables();

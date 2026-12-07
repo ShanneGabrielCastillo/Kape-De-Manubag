@@ -1,8 +1,11 @@
 /* =====================================================
    ORDER TRACKER — Kape De Manubag
-   Primary:  Server-Sent Events (SSE) push updates.
-   Fallback: HTTP polling every 5 s when SSE is not
-             available or while SSE is reconnecting.
+   Short-lived HTTP polling (Stage 2 — replaces SSE).
+
+   Visible tab: every 10 s. Hidden tab: every 60 s. Offline: paused.
+   Failures back off 5 → 10 → 20 → 30 s. One request in flight at a time.
+   The server payload is authoritative for status, queue position, wait
+   time, payment state and receipt availability.
    ===================================================== */
 
 (function () {
@@ -12,16 +15,13 @@
   // Steps: Preparing (index 0) → Ready (index 1) → Complete (index 2)
   const STATUS_ORDER = ['preparing', 'ready', 'completed'];
 
-  let previousStatus  = config.initialStatus;
-  let pollTimer       = null;
-  let isPolling       = false;
-  let sseSource       = null;
-  let sseConnected    = false;
-  // Backing-off poll interval while SSE is healthy (slower fallback),
-  // or fast (5 s) when SSE is unavailable.
-  const POLL_FAST_MS  = config.pollInterval || 5000;  // SSE unavailable
-  const POLL_SLOW_MS  = 30000;                        // SSE connected (safety net)
-  let currentPollMs   = POLL_FAST_MS;
+  const POLL_VISIBLE_MS = config.pollInterval || 10000;
+  const POLL_HIDDEN_MS  = 60000;
+
+  let previousStatus = config.initialStatus;
+  let poller         = null;
+  let consecutivePollFailures = 0;
+  const POLL_FAILURE_HINT_THRESHOLD = 3;
 
   // ── DOM refs ──────────────────────────────────────────────────────────────
   const heroEl        = document.getElementById('tracker-hero');
@@ -90,6 +90,8 @@
 
   // ── Apply a full data payload from the poll API ───────────────────────────
   function applyData(data) {
+    if (!data) return;
+
     if (emojiEl) emojiEl.textContent = data.status_emoji;
     if (labelEl) labelEl.textContent = data.status_display;
     updateHeroClass(data.status);
@@ -104,132 +106,31 @@
     }
     previousStatus = data.status;
 
-    // Update receipt section visibility when payment is confirmed.
     updateReceiptSection(data.is_paid);
 
     if (data.is_final) stopAll();
   }
 
   // ── Receipt section visibility ─────────────────────────────────────────────
-  // Shows View/Download Receipt buttons when isPaid becomes true.
-  // Idempotent: safe to call multiple times with the same value.
   function updateReceiptSection(isPaid) {
-    const unavailableMsg  = document.getElementById('receipt-unavailable-msg');
-    const btnView         = document.getElementById('btn-view-receipt');
-    const btnDownload     = document.getElementById('btn-download-receipt');
+    const unavailableMsg = document.getElementById('receipt-unavailable-msg');
+    const btnView        = document.getElementById('btn-view-receipt');
+    const btnDownload    = document.getElementById('btn-download-receipt');
 
-    if (!unavailableMsg && !btnView) return; // elements not present (different page)
+    if (!unavailableMsg && !btnView) return;
 
     if (isPaid) {
       if (unavailableMsg) unavailableMsg.style.display = 'none';
       if (btnView)     { btnView.style.display = 'flex'; }
       if (btnDownload) { btnDownload.style.display = 'flex'; }
     }
-    // Never hide the buttons once shown — if they were already visible (server-
-    // rendered for a paid order), don't hide them even if isPaid arrives false
-    // due to a stale intermediate poll during the payment transition.
+    // Never hide the buttons once shown — a stale intermediate poll must not
+    // remove access to a receipt the server has already rendered.
   }
 
-  // ── Stop everything once the order reaches a terminal state ──────────────
   function stopAll() {
-    stopPolling();
-    closeSse();
+    if (poller) { poller.stop(); poller = null; }
     setHint('✓ Live updates stopped — order is complete.');
-  }
-
-  // ── Polling ───────────────────────────────────────────────────────────────
-  function stopPolling() {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-  }
-
-  function startPolling(intervalMs) {
-    stopPolling();
-    currentPollMs = intervalMs;
-    pollTimer = setInterval(poll, intervalMs);
-  }
-
-  // Count consecutive poll failures so we can show a hint after a sustained
-  // connection problem rather than leaving the customer with a frozen display.
-  let consecutivePollFailures = 0;
-  const POLL_FAILURE_HINT_THRESHOLD = 3; // show hint after 3 consecutive failures
-
-  async function poll() {
-    if (isPolling) return;
-    isPolling = true;
-    try {
-      const res  = await fetch(config.apiUrl);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const data = await res.json();
-      consecutivePollFailures = 0;
-      // Clear any connection-problem hint now that we have a good response.
-      if (!sseConnected) {
-        setHint('Reconnecting… auto-refreshing every 5 seconds');
-      }
-      applyData(data);
-    } catch (err) {
-      consecutivePollFailures++;
-      console.warn('[Tracker] Poll error:', err);
-      // After a few consecutive failures, tell the customer so they know
-      // the display may be stale — don't leave them in the dark.
-      if (consecutivePollFailures >= POLL_FAILURE_HINT_THRESHOLD) {
-        setHint('Connection issue — retrying… your order status may be delayed');
-      }
-    } finally {
-      isPolling = false;
-    }
-  }
-
-  // ── SSE ───────────────────────────────────────────────────────────────────
-  function closeSse() {
-    if (sseSource) { sseSource.close(); sseSource = null; }
-    sseConnected = false;
-  }
-
-  function openSse() {
-    if (!config.sseUrl || !window.EventSource) {
-      // Browser does not support SSE — stay on fast polling.
-      setHint('Auto-refreshes every 5 seconds');
-      return;
-    }
-
-    sseSource = new EventSource(config.sseUrl);
-
-    sseSource.onopen = function () {
-      sseConnected = true;
-      // SSE is live — slow the polling down to a safety-net rate.
-      startPolling(POLL_SLOW_MS);
-      setHint('Live — updates as they happen');
-    };
-
-    sseSource.onerror = function () {
-      // EventSource auto-reconnects; switch back to fast polling while it
-      // does so the tracker does not go stale during the reconnection window.
-      sseConnected = false;
-      startPolling(POLL_FAST_MS);
-      setHint('Reconnecting… auto-refreshing every 5 seconds');
-    };
-
-    sseSource.addEventListener('status_changed', function (e) {
-      try {
-        const data = JSON.parse(e.data);
-        // The server already filters by order_number, but double-check
-        // client-side to guard against any proxy that might fan out events.
-        if (data.order_number !== config.orderNumber) return;
-        // De-duplicate: ignore if we already reflect this status.
-        if (data.new_status === previousStatus) return;
-
-        // Fetch the full API payload (queue position, estimated wait, etc.)
-        // rather than applying a partial SSE payload — the SSE event only
-        // carries the status change itself for minimal payload size.
-        poll();
-      } catch (err) {
-        console.warn('[Tracker] SSE parse error:', err);
-      }
-    });
-
-    sseSource.addEventListener('heartbeat', function () {
-      // Server is alive; nothing to do.
-    });
   }
 
   // ── Bootstrap ─────────────────────────────────────────────────────────────
@@ -240,31 +141,51 @@
     updateHeroClass(config.initialStatus);
     updateProgressSteps(config.initialStatus);
 
-    // Apply the server-rendered initial paid state so receipt buttons appear
-    // immediately on page load when the order is already paid.
     if (config.initialIsPaid) {
       updateReceiptSection(true);
     }
 
     if (isFinal) {
-      // Order is already in a terminal state; show it statically.
       setHint('✓ This order is complete.');
       return;
     }
 
-    // awaiting_payment on the tracker page means the customer may have
-    // navigated directly here rather than to payment_waiting. Still poll
-    // so the page updates when the order is accepted.
-    // Run one immediate poll to get fresh data (queue position, wait time).
-    poll();
+    if (!window.KDMPoll) {
+      setHint('⚠️ Live updates are unavailable — refresh the page for the latest status.');
+      return;
+    }
 
-    // Open SSE for push updates; start fast polling as the fallback.
-    startPolling(POLL_FAST_MS);
-    openSse();
+    setHint('🔄 Checks for updates every 10 seconds');
+
+    poller = window.KDMPoll.create({
+      url: config.apiUrl,
+      interval: POLL_VISIBLE_MS,
+      hiddenInterval: POLL_HIDDEN_MS,
+      onData: function (data) {
+        consecutivePollFailures = 0;
+        applyData(data);
+      },
+      onStateChange: function (state) {
+        if (state === 'offline') {
+          setHint('📴 You are offline — updates resume when the connection returns.');
+        } else if (state === 'hidden') {
+          setHint('⏸ Paused while this tab is in the background.');
+        } else if (state === 'online') {
+          setHint('🔄 Checks for updates every 10 seconds');
+        } else if (state === 'error') {
+          consecutivePollFailures += 1;
+          if (consecutivePollFailures >= POLL_FAILURE_HINT_THRESHOLD) {
+            setHint('Connection issue — retrying… your order status may be delayed');
+          }
+        } else if (state === 'gave_up') {
+          setHint('⚠️ Updates stopped. Refresh the page for the latest status.');
+        }
+      },
+    });
+    poller.start();
   });
 
-  // Cleanly close the SSE connection when the customer navigates away.
-  window.addEventListener('pagehide', closeSse);
-  window.addEventListener('beforeunload', closeSse);
-
+  window.addEventListener('beforeunload', function () {
+    if (poller) poller.stop();
+  });
 })();

@@ -10,7 +10,8 @@
 #   * db.sqlite3, media/ and logs/ stay on the host — the existing database
 #     and uploaded files are never copied into the image, migrated or reset
 #   * .env is injected via env_file and additionally re-read by
-#     kape_de_manubag/settings.py (load_dotenv with override=True)
+#     kape_de_manubag/settings.py (load_dotenv with override=False, so
+#     Compose/shell values win and .env only fills in what is unset)
 
 services:
   web:

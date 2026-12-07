@@ -109,7 +109,12 @@ def admin_cancel_order(request, pk):
                 order.status = 'cancelled'
                 if not order.cancelled_at:
                     order.cancelled_at = timezone.now()
-                order.save(update_fields=['status', 'cancelled_at'])
+                # updated_at is explicit because auto_now only runs for
+                # fields named in update_fields. The polling feed discovers
+                # this cancellation through (updated_at, pk).
+                order.save(update_fields=[
+                    'status', 'cancelled_at', 'updated_at',
+                ])
                 log_action(
                     request.user, 'order.cancel', order,
                     detail=f'Cancelled — was {previous_status} (via admin cancellation page)',

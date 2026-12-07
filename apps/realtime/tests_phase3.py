@@ -151,7 +151,8 @@ class ProductSavePayloadTests(BrokerCaptureTestCase):
         self._drain()   # drop creation-era events (none expected)
 
         product.is_available = False
-        product.save(update_fields=['is_available'])
+        with self.captureOnCommitCallbacks(execute=True):
+            product.save(update_fields=['is_available'])
 
         payloads = self._by_product('inventory_changed', product.pk)
         self.assertEqual(len(payloads), 1)
@@ -170,7 +171,8 @@ class ProductSavePayloadTests(BrokerCaptureTestCase):
         self._drain()
 
         product.stock_quantity = 3
-        product.save(update_fields=['stock_quantity'])
+        with self.captureOnCommitCallbacks(execute=True):
+            product.save(update_fields=['stock_quantity'])
 
         events = self._drain()
         self.assertEqual(
@@ -184,8 +186,11 @@ class ProductSavePayloadTests(BrokerCaptureTestCase):
 
     def test_no_inventory_low_producer_or_consumer_remains(self):
         """Phase 7C-2: the event was retired end-to-end — no server
-        publisher, no client dispatch, no dashboard listener — while the
-        replacement ``ingredient_low`` channel stays wired to the browser."""
+        publisher, no client dispatch, no dashboard listener.
+
+        Stage 2 replaced the browser's SSE transport with HTTP polling, so
+        the low-stock surface is now the dashboard summary diff rather than
+        a stream listener; the transport must not creep back in."""
         root = Path(settings.BASE_DIR)
         signals_src = (root / 'apps' / 'realtime' / 'signals.py').read_text(
             encoding='utf-8')
@@ -199,11 +204,11 @@ class ProductSavePayloadTests(BrokerCaptureTestCase):
         self.assertNotIn('inventory_low', realtime_js)
         self.assertNotIn('inventory_low', dashboard_html)
 
-        # The surviving low-stock channel must reach dashboard listeners.
-        self.assertIn(
-            "eventSource.addEventListener('ingredient_low'", realtime_js)
-        self.assertIn(
-            "RealtimeConnection.on('ingredient_low'", dashboard_html)
+        # Stage 2: no browser-side EventSource may remain, and low-stock
+        # announcements come from the polled summary snapshot.
+        self.assertNotIn('new EventSource', realtime_js)
+        self.assertNotIn('new EventSource', dashboard_html)
+        self.assertIn('announceNewLowStock', dashboard_html)
 
     def test_ingredient_save_never_broadcasts_frozen_stock(self):
         product = _product('P3 Ingr', mode='ingredient', stock=92)
@@ -215,7 +220,8 @@ class ProductSavePayloadTests(BrokerCaptureTestCase):
         self._drain()
 
         product.name = 'P3 Ingr Renamed'
-        product.save(update_fields=['name'])
+        with self.captureOnCommitCallbacks(execute=True):
+            product.save(update_fields=['name'])
 
         events = self._drain()
         payloads = [e['data'] for e in events
@@ -254,7 +260,8 @@ class ProductSavePayloadTests(BrokerCaptureTestCase):
         _configure_ingredient(product, ingredient, qty='10.000')
         self._drain()
 
-        product.save(update_fields=['name'])
+        with self.captureOnCommitCallbacks(execute=True):
+            product.save(update_fields=['name'])
 
         p = self._by_product('inventory_changed', product.pk)[0]
         self.assertEqual(p['inventory_tracking_mode'], 'ingredient')
@@ -405,7 +412,8 @@ class ContractRegressionTests(BrokerCaptureTestCase):
         the server."""
         product = _product('P3 Keys', mode='legacy', stock=30)
         self._drain()
-        product.save(update_fields=['name'])
+        with self.captureOnCommitCallbacks(execute=True):
+            product.save(update_fields=['name'])
         p = self._by_product('inventory_changed', product.pk)[0]
         self.assertEqual(set(p.keys()), {
             'product_id', 'product_name', 'inventory_tracking_mode',

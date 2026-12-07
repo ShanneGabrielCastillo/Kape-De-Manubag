@@ -1,11 +1,17 @@
 # Dockerfile — Kape De Manubag Food Ordering & Management System
-# Local development image: Django development server on port 8000.
 #
-# Runtime data (db.sqlite3, media/, logs/, staticfiles/) is intentionally
-# NOT baked into the image. It is provided at runtime by the bind mount in
-# compose.yaml, so the existing database and uploaded files are always
-# preserved on the host. Secrets (.env) are also excluded from the build
-# context via .dockerignore and injected through compose env_file.
+# One image is used by both Compose stacks. The default CMD below is intended
+# for LOCAL DEVELOPMENT (Django runserver on port 8000) and is overridden by:
+#   * compose.yaml             — runserver over the bind-mounted source tree
+#   * compose.production.yaml  — collectstatic + Gunicorn
+#
+# Runtime data (db.sqlite3, media/, logs/, staticfiles/) and secrets (.env)
+# are intentionally NOT baked into the image. Development bind-mounts the
+# project directory; production mounts only media/ and runtime/staticfiles/
+# (see compose.production.yaml). Secrets are excluded from the build context
+# via .dockerignore and injected at runtime through Compose env_file.
+#
+# Deployment documentation: docs/deployment/office-ubuntu.md
 
 FROM python:3.11.9-slim-bookworm
 
@@ -29,10 +35,12 @@ COPY . .
 
 EXPOSE 8000
 
-# Development server for the initial local development configuration. With
-# DEBUG=True (from .env) it serves /static/ and /media/ automatically and
-# auto-reloads on code changes. runserver never applies migrations.
+# Default command: local development only. With DEBUG=True it serves /static/
+# and /media/ automatically and auto-reloads on code changes. runserver never
+# applies migrations. Both Compose files override this command.
 #
-# For a production-style launch later, switch the command to Gunicorn:
-#   gunicorn --config gunicorn.conf.py kape_de_manubag.wsgi:application
+# For a direct production-style launch of this image, bind explicitly because
+# gunicorn.conf.py falls back to PORT=10000 when PORT is unset:
+#   gunicorn --config gunicorn.conf.py --bind 0.0.0.0:8000 \
+#     kape_de_manubag.wsgi:application
 CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]

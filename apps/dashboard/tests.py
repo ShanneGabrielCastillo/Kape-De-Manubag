@@ -1709,3 +1709,91 @@ class Phase73RecentActivityTests(Phase73MovementWidgetTestBase):
         self.assertIn('recent_ingredient_activity', page.context['widget_errors'])
         self.assertIsNone(summary.json()['recent_ingredient_activity'])
         self.assertIsNotNone(summary.json()['ingredient_movement_summary'])
+
+
+# ── C11: status badge CSS class validation ────────────────────────────────
+
+
+class DashboardStatusBadgeCSSTests(TestCase):
+    """C11: server-rendered status badges must use the correct CSS suffix.
+
+    The Order model uses underscore in its status values (awaiting_payment)
+    but the CSS uses hyphens (badge-awaiting-payment). These tests verify
+    the template maps every status value to its correct CSS class and never
+    produces badge-awaiting_payment (the old broken form).
+    """
+
+    def setUp(self):
+        self.admin = _create_user('c11_admin', 'admin')
+        self.client.force_login(self.admin)
+
+    def _recent_orders_html(self):
+        response = self.client.get(DASHBOARD_URL)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_awaiting_payment_uses_hyphenated_badge_class(self):
+        Order.objects.create(
+            customer_name='C11 Test',
+            order_type='dine_in',
+            status='awaiting_payment',
+            subtotal='10.00', total='10.00',
+        )
+        content = self._recent_orders_html()
+        self.assertIn('badge-awaiting-payment', content,
+                      'server-rendered badge must use the hyphenated class')
+        self.assertNotIn('badge-awaiting_payment', content,
+                         'underscore form must never appear in the rendered output')
+
+    def test_preparing_badge_class(self):
+        Order.objects.create(
+            customer_name='C11 Test',
+            order_type='dine_in',
+            status='preparing',
+            subtotal='10.00', total='10.00',
+        )
+        content = self._recent_orders_html()
+        self.assertIn('badge-preparing', content)
+        self.assertNotIn('badge-preparing_', content)
+
+    def test_ready_badge_class(self):
+        Order.objects.create(
+            customer_name='C11 Test',
+            order_type='dine_in',
+            status='ready',
+            subtotal='10.00', total='10.00',
+        )
+        content = self._recent_orders_html()
+        self.assertIn('badge-ready', content)
+
+    def test_completed_badge_class(self):
+        Order.objects.create(
+            customer_name='C11 Test',
+            order_type='dine_in',
+            status='completed',
+            is_paid=True,
+            subtotal='10.00', total='10.00',
+        )
+        content = self._recent_orders_html()
+        self.assertIn('badge-completed', content)
+
+    def test_cancelled_badge_class(self):
+        Order.objects.create(
+            customer_name='C11 Test',
+            order_type='dine_in',
+            status='cancelled',
+            subtotal='10.00', total='10.00',
+        )
+        content = self._recent_orders_html()
+        self.assertIn('badge-cancelled', content)
+
+    def test_dot_classes_use_hyphens_for_awaiting_payment(self):
+        Order.objects.create(
+            customer_name='C11 Dot Test',
+            order_type='dine_in',
+            status='awaiting_payment',
+            subtotal='10.00', total='10.00',
+        )
+        content = self._recent_orders_html()
+        self.assertIn('dot-awaiting-payment', content)
+        self.assertNotIn('dot-awaiting_payment', content)

@@ -5,6 +5,7 @@ import json
 import logging
 import secrets
 import time
+from datetime import timedelta
 
 from django.conf import settings
 from django.shortcuts import render, redirect, get_object_or_404
@@ -15,13 +16,33 @@ from django.http import Http404, JsonResponse
 from django.views.decorators.http import require_POST, require_GET
 from django.utils import timezone
 from django.db import transaction, IntegrityError
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Max
 from django.core.paginator import Paginator
 from decimal import Decimal
 from .models import Order, OrderItem, Cart, CartItem
 from .forms import CheckoutForm
 from apps.menu.models import Category, Product
-from apps.accounts.decorators import cashier_or_admin_required, admin_required
+from apps.accounts.decorators import (
+    cashier_or_admin_required,
+    admin_required,
+    poll_staff_required,
+)
+from .polling import (
+    BATCH_SIZE,
+    CursorError,
+    KIND_PAGE,
+    KIND_WATERMARK,
+    MAX_BATCHES,
+    OVERLAP_SECONDS,
+    PAGE_RENDER_WINDOW_SECONDS,
+    advance_watermark,
+    decode_cursor,
+    encode_page_cursor,
+    encode_watermark,
+    fetch_batch,
+    parse_page_timestamp,
+    serialize_row,
+)
 from apps.orders.services import (
     validate_status_transition,
     calculate_packaging_fee,
@@ -703,16 +724,22 @@ def payment_waiting(request, tracking_token):
       - After payment confirmed: "Order Received" overlay
 
     Access is gated by the cryptographically random tracking_token.
+
+    The URL carries that bearer token, so the page is marked no-store: no
+    browser, proxy, or CDN may retain a customer's order or GCash details.
     """
-    order = get_object_or_404(
-        Order.objects.only(
-            'order_number', 'queue_number', 'customer_name',
-            'order_type', 'table_number', 'total', 'subtotal',
-            'packaging_fee', 'status', 'is_paid', 'tracking_token',
-            'payment_method', 'gcash_status', 'created_at',
-        ),
-        tracking_token=tracking_token,
-    )
+    try:
+        order = get_object_or_404(
+            Order.objects.only(
+                'order_number', 'queue_number', 'customer_name',
+                'order_type', 'table_number', 'total', 'subtotal',
+                'packaging_fee', 'status', 'is_paid', 'tracking_token',
+                'payment_method', 'gcash_status', 'created_at',
+            ),
+            tracking_token=tracking_token,
+        )
+    except Http404:
+        return _token_not_found(request)
     items = order.items.only(
         'product_name', 'size', 'quantity', 'unit_price', 'subtotal',
     )
@@ -725,12 +752,12 @@ def payment_waiting(request, tracking_token):
         and not order.is_paid
         and order.status == 'awaiting_payment'
     ) else None
-    return render(request, 'orders/payment_waiting.html', {
+    return _no_store(render(request, 'orders/payment_waiting.html', {
         'order': order,
         'items': items,
         'gcash_settings': gcash_settings,
         'gcash_form': gcash_form,
-    })
+    }))
 
 
 def api_payment_waiting_status(request, tracking_token):
@@ -741,15 +768,27 @@ def api_payment_waiting_status(request, tracking_token):
     by the waiting page are returned — no payment amounts or cashier info.
     """
     try:
-        order = Order.objects.only(
+        order = Order.objects        .only(
             'order_number', 'queue_number', 'customer_name',
             'order_type', 'status', 'is_paid', 'tracking_token',
-            'payment_method', 'gcash_status',
+            'payment_method', 'gcash_status', 'gcash_notes',
         ).get(tracking_token=tracking_token)
     except Order.DoesNotExist:
-        return JsonResponse({'error': 'Order not found'}, status=404)
+        return _poll_json({'error': 'Order not found'}, status=404)
 
-    return JsonResponse({
+    # gcash_notes is written only by the staff rejection flow and is already
+    # rendered to the customer on the waiting page. Expose it only for a
+    # rejected GCash payment so an unrelated note can never leak, and never
+    # for a paid order.
+    gcash_rejection_note = ''
+    if (
+        order.payment_method == 'gcash'
+        and order.gcash_status == 'rejected'
+        and not order.is_paid
+    ):
+        gcash_rejection_note = order.gcash_notes or ''
+
+    return _poll_json({
         'order_number':      order.order_number,
         'queue_number':      order.queue_number,
         'status':            order.status,
@@ -757,6 +796,8 @@ def api_payment_waiting_status(request, tracking_token):
         'is_paid':           order.is_paid,
         'payment_method':    order.payment_method,
         'gcash_status':      order.gcash_status,
+        # Customer-visible rejection reason (empty unless rejected).
+        'gcash_notes':       gcash_rejection_note,
         # True once the cashier has confirmed payment (order moved to
         # preparing or beyond). The waiting page uses this to show the
         # "Order Received" overlay and redirect to the tracker.
@@ -767,6 +808,26 @@ def api_payment_waiting_status(request, tracking_token):
 
 
 # ── GCash customer submission ─────────────────────────────────────────────────
+
+def _gcash_submission_unavailable_reason(order):
+    """Reason a locked order can no longer accept a GCash submission.
+
+    Called under ``select_for_update()`` so a cancellation, payment, or
+    payment-method change that happened while the request waited for the lock
+    is rejected instead of writing a submission onto a stale order. Returns
+    ``None`` when the submission may proceed.
+    """
+    if order.is_paid:
+        return 'This order has already been paid.'
+    if order.payment_method != 'gcash':
+        return 'This order is not a GCash order.'
+    if order.status != 'awaiting_payment':
+        return (
+            'Cannot submit payment: this order is '
+            f'{order.get_status_display().lower()}.'
+        )
+    return None
+
 
 @require_POST
 def submit_gcash_payment(request, tracking_token):
@@ -830,8 +891,19 @@ def submit_gcash_payment(request, tracking_token):
         # where two concurrent submissions arrive simultaneously.
         order = get_object_or_404(Order.objects.select_for_update(), pk=order.pk)
 
-        # Re-check inside the lock (state may have changed since the read above).
-        if order.is_paid or order.gcash_status not in ('none', 'rejected'):
+        # Re-check inside the lock: status, payment method and payment state
+        # may have changed while this request waited for the row lock (e.g.
+        # staff cancelled the order or switched it to cash). Reject rather
+        # than writing a submission onto a stale order.
+        unavailable = _gcash_submission_unavailable_reason(order)
+        if unavailable is not None:
+            return JsonResponse(
+                {'success': False, 'error': unavailable}, status=400,
+            )
+
+        # Existing submission-state rule: a concurrent duplicate submission
+        # is idempotent and reports success without rewriting the proof.
+        if order.gcash_status not in ('none', 'rejected'):
             return JsonResponse({
                 'success': True,
                 'already_submitted': True,
@@ -842,8 +914,11 @@ def submit_gcash_payment(request, tracking_token):
         order.gcash_status = 'pending'
         order.gcash_submitted_at = timezone.now()
         order.gcash_proof = proof_file
+        # updated_at must be written explicitly: auto_now only runs for
+        # fields included in update_fields, and the polling feed discovers
+        # GCash submissions through (updated_at, pk).
         order.save(update_fields=[
-            'gcash_status', 'gcash_submitted_at', 'gcash_proof',
+            'gcash_status', 'gcash_submitted_at', 'gcash_proof', 'updated_at',
         ])
 
         log_action(
@@ -911,9 +986,32 @@ def order_list(request):
 
     paginator = Paginator(orders, 10)
     page = request.GET.get('page', 1)
-    orders_page = paginator.get_page(page)
 
-    pending_count = Order.objects.filter(status='awaiting_payment').count()
+    # Polling boundary. Computed BEFORE the page query so it reflects the
+    # committed state at the moment the page starts to render.
+    #
+    # The browser classifies a row as a new order with
+    # ``order_id > baseline_max_order_id`` (never with created_at). An order
+    # committed after this aggregate has a larger id, so it is classified as
+    # new even though its created_at may predate the baseline response.
+    #
+    # This is NOT a guarantee that every rendered id is <= the boundary: an
+    # order can commit between this aggregate and paginator.get_page() below,
+    # and because the list is newest-first it can then be rendered on page 1
+    # with an id above the boundary. The frontend must therefore upsert rows
+    # by order_id and only announce an order whose id is not already in the
+    # DOM (the same rule that makes the feed's overlap re-reads idempotent).
+    # The boundary is one aggregate query, replacing the previous standalone
+    # pending-count query, so the page's query count is unchanged.
+    counts = Order.objects.aggregate(
+        pending=Count('id', filter=Q(status='awaiting_payment')),
+        max_id=Max('pk'),
+    )
+    pending_count = counts['pending'] or 0
+    page_max_order_id = counts['max_id'] or 0
+    page_rendered_at = timezone.now()
+
+    orders_page = paginator.get_page(page)
 
     # Serialize VALID_TRANSITIONS and STATUS_LABELS as JSON for the template's
     # real-time JS handlers.  Injecting from Python keeps the JS literals in
@@ -929,8 +1027,268 @@ def order_list(request):
         'search': search,
         'status_choices': Order.STATUS_CHOICES,
         'pending_count': pending_count,
+        'page_max_order_id': page_max_order_id,
+        'page_rendered_at': page_rendered_at,
         'valid_transitions_json': valid_transitions_json,
         'status_labels_json': status_labels_json,
+    })
+
+
+# ── Order polling API ────────────────────────────────────────────────────────
+# Read-only endpoints used by the browser polling client (see
+# apps/orders/polling.py for the cursor protocol). They are staff-only and
+# marked-request-aware: a poll whose session/MFA/role check fails receives
+# JSON instead of the HTML redirect used by normal navigation.
+
+def _non_negative_int(raw):
+    """Parse a non-negative integer query parameter, or return None."""
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def _poll_json(payload, *, status=200):
+    """JSON response for the polling API — never stored by a proxy/browser.
+
+    Used for successes and errors alike so an error can never be served from
+    a cache after the session/position that produced it has changed.
+    """
+    response = JsonResponse(payload, status=status)
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+def _no_store(response):
+    """Mark a token-bearing page or JSON response uncacheable.
+
+    Tracker and receipt URLs carry a customer's bearer tracking token, so no
+    browser, proxy, or CDN may retain the response body.
+    """
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+def _token_not_found(request):
+    """Project 404 response for an unknown tracking token, marked no-store.
+
+    ``get_object_or_404`` raises, so the response is produced by Django's
+    error handler, which has no way to add the header on these token URLs.
+    Using the default handler keeps the response body/behaviour unchanged.
+    """
+    from django.views.defaults import page_not_found
+    return _no_store(page_not_found(request, Http404()))
+
+
+def _invalid_cursor_response():
+    return _poll_json({
+        'error': 'invalid_cursor',
+        'message': 'The live-update position is no longer valid. '
+                   'Refresh the page to resume.',
+    }, status=400)
+
+
+def _invalid_parameter_response(name):
+    return _poll_json({
+        'error': 'invalid_parameter',
+        'message': f'Invalid {name} parameter.',
+    }, status=400)
+
+
+@require_GET
+@poll_staff_required
+def order_live_baseline(request):
+    """Return the polling baseline for a staff page.
+
+    ``watermark`` is the newest committed ``(updated_at, pk)`` pair; it is
+    the position the first feed cycle starts from (minus the overlap).
+
+    ``baseline_max_order_id`` is the page-render boundary supplied by the
+    page, clamped to ids that actually exist. The browser must classify a
+    row as a new order with ``order_id > baseline_max_order_id`` — never
+    with ``created_at``, which is assigned before the insert commits and is
+    therefore invisible to a baseline taken during that transaction.
+
+    ``min()`` matters here: a stale boundary above the current maximum would
+    classify every order as an update, and a boundary below it is exactly
+    what lets an order committed during page load (before the baseline)
+    still be recognised as new.
+    """
+    counts = Order.objects.aggregate(
+        pending=Count('id', filter=Q(status='awaiting_payment')),
+        preparing=Count('id', filter=Q(status='preparing')),
+        max_id=Max('pk'),
+    )
+    endpoint_max = counts['max_id'] or 0
+
+    # C8: The watermark's (updated_at, pk) must come from the SAME row —
+    # the one with the greatest (updated_at, pk) pair — so the cursor is
+    # always a real position in the keyset order. MAX(updated_at) and
+    # MAX(pk) computed independently can belong to different orders,
+    # producing a pair that exists on no row and (because the pk then
+    # exceeds every row sharing the watermark's timestamp) freezes the
+    # watermark advance on a quiet system.
+    anchor = (
+        Order.objects
+        .order_by('-updated_at', '-pk')
+        .values('pk', 'updated_at')
+        .first()
+    )
+
+    # 0 is a real boundary — the page rendered an empty order list — so only
+    # an absent/unparsable parameter falls back to the endpoint's max id.
+    page_max = _non_negative_int(request.GET.get('page_max_order_id'))
+    baseline_max_order_id = (
+        endpoint_max if page_max is None else min(page_max, endpoint_max)
+    )
+
+    now = timezone.now()
+    page_ts = parse_page_timestamp(request.GET.get('page_rendered_at'))
+    if page_ts is None:
+        baseline_ts = now
+    else:
+        earliest = now - timedelta(seconds=PAGE_RENDER_WINDOW_SECONDS)
+        baseline_ts = min(max(page_ts, earliest), now)
+
+    if anchor is not None:
+        watermark = encode_watermark(anchor['updated_at'], anchor['pk'])
+    else:
+        # No committed orders yet. Start one overlap window back so the
+        # first cycle cannot skip an order that commits immediately after
+        # this response.
+        watermark = encode_watermark(
+            now - timedelta(seconds=OVERLAP_SECONDS), 0,
+        )
+
+    return _poll_json({
+        'watermark': watermark,
+        'baseline_ts': baseline_ts.timestamp(),
+        'baseline_max_order_id': baseline_max_order_id,
+        'sections': {
+            'orders': {
+                'pending': counts['pending'] or 0,
+                'preparing': counts['preparing'] or 0,
+            },
+        },
+    })
+
+
+@require_GET
+@poll_staff_required
+def order_live_feed(request):
+    """Return one bounded batch of order changes for a polling cycle.
+
+    First request of a cycle: pass only ``watermark``; the server scans from
+    ``watermark - OVERLAP_SECONDS``.
+    Continuation: pass ``cursor`` (the previous response's ``next_cursor``)
+    and the same ``watermark``; pagination resumes strictly after the cursor
+    with no overlap.
+
+    The watermark is advanced only on the final batch of a cycle, so a
+    failed/abandoned cycle can simply be retried from the persisted value.
+    """
+    watermark_token = request.GET.get('watermark', '')
+    if not watermark_token:
+        return _poll_json({
+            'error': 'watermark_required',
+            'message': 'A watermark from the baseline is required.',
+        }, status=400)
+    try:
+        watermark_updated_at, watermark_pk = decode_cursor(
+            watermark_token, KIND_WATERMARK,
+        )
+    except CursorError:
+        return _invalid_cursor_response()
+
+    try:
+        batch = int(str(request.GET.get('batch', '1')).strip())
+    except (TypeError, ValueError):
+        return _invalid_parameter_response('batch')
+    if batch < 1:
+        return _invalid_parameter_response('batch')
+    if batch > MAX_BATCHES:
+        # The client exhausted its cycle budget without catching up. Stop
+        # paging and let it reload rather than chase a feed that may be
+        # growing faster than it can be consumed.
+        return _poll_json({
+            'orders': [],
+            'has_more': False,
+            'next_cursor': None,
+            'watermark': watermark_token,
+            'batch': batch,
+            'resync_required': True,
+        })
+
+    raw_limit = request.GET.get('limit')
+    if raw_limit is None:
+        limit = BATCH_SIZE
+    else:
+        try:
+            limit = int(str(raw_limit).strip())
+        except (TypeError, ValueError):
+            return _invalid_parameter_response('limit')
+        limit = max(1, min(limit, BATCH_SIZE))
+
+    cursor_token = request.GET.get('cursor')
+    if cursor_token:
+        # Continuation: resume strictly after the last returned row. The
+        # overlap must NOT be applied here or every page would re-read the
+        # tail of the previous one.
+        try:
+            start_updated_at, start_pk = decode_cursor(cursor_token, KIND_PAGE)
+        except CursorError:
+            return _invalid_cursor_response()
+    else:
+        # First request of a cycle: scan back OVERLAP_SECONDS from the
+        # watermark to catch updates that committed while the previous cycle
+        # was running.
+        #
+        # Gap fix: if the client supplies page_rendered_at, also scan back
+        # to that timestamp (clamped to the same PAGE_RENDER_WINDOW_SECONDS
+        # policy the baseline applies, so a client-controlled timestamp can
+        # never force an arbitrarily large historical scan).  An order
+        # updated after the page rendered but before the baseline would
+        # otherwise be missed when the overlap floor — anchored to the
+        # watermark, not to the page render — has moved past it.  min()
+        # keeps the normal overlap as the safety floor: the scan start is
+        # the OLDER of the two, never later than the overlap alone.
+        overlap_start = watermark_updated_at - timedelta(seconds=OVERLAP_SECONDS)
+        page_ts = parse_page_timestamp(request.GET.get('page_rendered_at'))
+        if page_ts is not None:
+            page_floor = timezone.now() - timedelta(
+                seconds=PAGE_RENDER_WINDOW_SECONDS,
+            )
+            page_ts = max(page_ts, page_floor)
+            start_updated_at = min(overlap_start, page_ts)
+        else:
+            start_updated_at = overlap_start
+        start_pk = 0
+
+    rows = fetch_batch(start_updated_at, start_pk, limit)
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+
+    if has_more:
+        next_cursor = encode_page_cursor(rows[-1]['updated_at'], rows[-1]['pk'])
+        next_watermark = watermark_token   # never advanced mid-cycle
+    else:
+        next_cursor = None
+        next_updated_at, next_pk = advance_watermark(
+            watermark_updated_at, watermark_pk,
+            rows[-1] if rows else None,
+        )
+        next_watermark = encode_watermark(next_updated_at, next_pk)
+
+    return _poll_json({
+        'orders': [serialize_row(row) for row in rows],
+        'has_more': has_more,
+        'next_cursor': next_cursor,
+        'watermark': next_watermark,
+        'batch': batch,
+        'resync_required': False,
     })
 
 
@@ -1577,8 +1935,11 @@ def reject_gcash_payment(request, pk):
         order.gcash_verified_at = now
         order.gcash_verified_by = request.user
         order.gcash_notes = rejection_note
+        # See submit_gcash_payment: the polling feed uses updated_at to find
+        # the rejection, so it must be part of this partial save.
         order.save(update_fields=[
-            'gcash_status', 'gcash_verified_at', 'gcash_verified_by', 'gcash_notes',
+            'gcash_status', 'gcash_verified_at', 'gcash_verified_by',
+            'gcash_notes', 'updated_at',
         ])
 
         log_action(
@@ -1694,6 +2055,12 @@ def print_receipt(request, pk):
 @cashier_or_admin_required
 def cashier_pos(request):
     """POS interface for cashier to create orders directly"""
+    # Polling boundary: the POS exposes the same render-time position as the
+    # order list and dashboard, so an order committed between this render and
+    # the polling baseline is still classified as new by the POS client.
+    page_max_order_id = Order.objects.aggregate(max_id=Max('pk'))['max_id'] or 0
+    page_rendered_at = timezone.now()
+
     # Only sellable products (Product.objects.sellable()) are offered on the
     # POS; deactivated products stay hidden and keep their order history.
     # Category.objects.with_sellable_products() prefetches them in one query.
@@ -1723,7 +2090,102 @@ def cashier_pos(request):
             product.ingredient_sellable = (
                 configuration_complete and max_units > 0)
 
-    return render(request, 'orders/pos.html', {'categories': categories})
+    return render(request, 'orders/pos.html', {
+        'categories': categories,
+        'page_max_order_id': page_max_order_id,
+        'page_rendered_at': page_rendered_at,
+    })
+
+
+def _invalid_pos_payload(message):
+    """Consistent HTTP 400 JSON error for a malformed POS payload.
+
+    The message is fixed text chosen by this module — never an exception or
+    raw payload value — so Python internals are never exposed to the client.
+    """
+    return JsonResponse({'success': False, 'error': message}, status=400)
+
+
+def _parse_pos_json(request):
+    """Parse the POS JSON body into a dict, or return a 400 response."""
+    try:
+        data = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
+        return None, _invalid_pos_payload('Invalid JSON payload.')
+    if not isinstance(data, dict):
+        return None, _invalid_pos_payload(
+            'Order payload must be a JSON object.'
+        )
+    return data, None
+
+
+def _validate_pos_items(items_data):
+    """Validate every POS order line, or return a 400 response.
+
+    Each line must be a JSON object with an integer ``product_id``, an integer
+    ``quantity >= 1`` and a string ``size`` (default ``'none'``). Validation is
+    intentionally strict (no numeric strings, no booleans, no arrays/objects)
+    so the view can use the values directly. There is no product lookup here:
+    the configured size set is checked against the product below. Messages are
+    fixed text: no exception or raw payload value reaches the client.
+    """
+    items = []
+    for index, item_data in enumerate(items_data):
+        if not isinstance(item_data, dict):
+            return None, _invalid_pos_payload(
+                f'Order line {index + 1} must be a JSON object.'
+            )
+        product_id = item_data.get('product_id')
+        quantity = item_data.get('quantity')
+        size = item_data.get('size', 'none')
+        if isinstance(product_id, bool) or not isinstance(product_id, int):
+            return None, _invalid_pos_payload(
+                f'Order line {index + 1} has an invalid product_id.'
+            )
+        if (
+            isinstance(quantity, bool)
+            or not isinstance(quantity, int)
+            or quantity < 1
+        ):
+            return None, _invalid_pos_payload(
+                f'Order line {index + 1} has an invalid quantity.'
+            )
+        # Reject lists, dicts, numbers and other non-string size values before
+        # any product/price lookup can raise on an unhashable value.
+        if not isinstance(size, str):
+            return None, _invalid_pos_payload(
+                f'Order line {index + 1} has an invalid size.'
+            )
+        items.append({
+            'product_id': product_id,
+            'size': size,
+            'quantity': quantity,
+        })
+    return items, None
+
+
+def _validate_pos_customer_name(data):
+    """Return ``(customer_name, error_response)`` for a POS payload.
+
+    The model stores ``customer_name`` as a 200-character CharField. A missing
+    field keeps the existing default; an explicit value must be a string (no
+    null/array/object/number) and must fit the column. A blank string is
+    intentionally accepted: POS treats the name as optional and blank has
+    always been stored as blank rather than being replaced or truncated.
+    """
+    if 'customer_name' not in data:
+        return 'Walk-in Customer', None
+    customer_name = data.get('customer_name')
+    if not isinstance(customer_name, str):
+        return None, _invalid_pos_payload('Customer name must be a string.')
+    # Order.customer_name.max_length — read from the model rather than
+    # duplicating the number in a second place that can drift.
+    max_length = Order._meta.get_field('customer_name').max_length
+    if len(customer_name) > max_length:
+        return None, _invalid_pos_payload(
+            f'Customer name must be {max_length} characters or fewer.'
+        )
+    return customer_name, None
 
 
 @login_required
@@ -1733,10 +2195,13 @@ def create_pos_order(request):
     if request.method != 'POST':
         return JsonResponse({'success': False})
 
-    data = json.loads(request.body)
-    items_data = data.get('items', [])
-    if not items_data:
-        return JsonResponse({'success': False, 'error': 'No items in order'})
+    data, payload_error = _parse_pos_json(request)
+    if payload_error is not None:
+        return payload_error
+
+    items_data = data.get('items')
+    if not isinstance(items_data, list) or not items_data:
+        return _invalid_pos_payload('No items in order')
 
     # Duplicate-order protection: the POS client sends a request_token with
     # every submission. Replaying the same token -- a double-click, a retry
@@ -1752,6 +2217,44 @@ def create_pos_order(request):
                 'order_number': existing.order_number,
                 'duplicate': True,
             })
+
+    # Line-level validation runs after the idempotency lookup, matching the
+    # previous replay behaviour: a replayed token returns the original order
+    # without requiring the client's line data to be re-validated.
+    items_data, payload_error = _validate_pos_items(items_data)
+    if payload_error is not None:
+        return payload_error
+
+    customer_name, payload_error = _validate_pos_customer_name(data)
+    if payload_error is not None:
+        return payload_error
+
+    # Fetch every product for the order in one batched query before opening
+    # the transaction. This lets size validation run against the product's
+    # actual configured sizes and still return a controlled 400 without any
+    # order having been written. The products are reused inside the
+    # transaction, so this does not add a second query.
+    from apps.menu.views import configured_sizes_for_product  # noqa: E402
+
+    products = {
+        p.pk: p for p in Product.objects.select_related('category').filter(
+            pk__in=[item_data['product_id'] for item_data in items_data],
+        )
+    }
+    for index, item_data in enumerate(items_data):
+        product = products.get(item_data['product_id'])
+        if product is None:
+            return _invalid_pos_payload(
+                f'Order line {index + 1} has an unknown product_id.'
+            )
+        # A size the product does not configure must never reach
+        # create_order_item: get_price_for_size() would silently fall back
+        # to the base price and the line would be stored with a size the
+        # cashier never offered.
+        if item_data['size'] not in configured_sizes_for_product(product):
+            return _invalid_pos_payload(
+                f'Order line {index + 1} has an unsupported size.'
+            )
 
     # Build the order, its items, the totals and the stock deduction in
     # ONE transaction: any failure (missing/inactive product, insufficient
@@ -1786,7 +2289,7 @@ def create_pos_order(request):
                 raw_payment_method = 'cash'
 
             order = Order.objects.create(
-                customer_name=data.get('customer_name', 'Walk-in Customer'),
+                customer_name=customer_name,
                 table_number=data.get('table_number', ''),
                 order_type=raw_order_type,
                 notes=data.get('notes', ''),
@@ -1799,16 +2302,6 @@ def create_pos_order(request):
                 # modal and finance queries have it immediately.
                 payment_method=raw_payment_method,
             )
-
-            # Fetch every product for the order in one batched query
-            # instead of one lookup per line item. category is prefetched
-            # here so the packaging_eligible snapshot can be set without
-            # an extra query per item.
-            products = {
-                p.pk: p for p in Product.objects.select_related('category').filter(
-                    pk__in=[item_data['product_id'] for item_data in items_data],
-                )
-            }
 
             # Consolidate the payload before inserting: a buggy or malicious
             # client could send the same (product_id, size) pair in multiple
@@ -1830,12 +2323,12 @@ def create_pos_order(request):
                 size = item_data.get('size', 'none')
                 key = (product.pk, size)
                 if key in consolidated:
-                    consolidated[key]['quantity'] += int(item_data['quantity'])
+                    consolidated[key]['quantity'] += item_data['quantity']
                 else:
                     consolidated[key] = {
                         'product': product,
                         'size': size,
-                        'quantity': int(item_data['quantity']),
+                        'quantity': item_data['quantity'],
                     }
 
             for entry in consolidated.values():
@@ -1958,16 +2451,28 @@ def packaging_fee_preview(request):
     except (json.JSONDecodeError, ValueError):
         return JsonResponse({'error': 'Invalid items parameter'}, status=400)
 
+    # Validate the decoded structure before iterating: json.loads also accepts
+    # strings, numbers, objects, and null, and iterating those would either
+    # raise TypeError or walk a dict's keys. Only a JSON array is meaningful.
+    if not isinstance(items_data, list):
+        return JsonResponse(
+            {'error': 'Invalid items parameter: expected a JSON array'},
+            status=400,
+        )
+
     # Collect valid (product_id, quantity) pairs, then resolve every product
     # in a single batched query instead of one lookup per item.
     pairs = []
     for item_data in items_data:
+        # A non-object entry (string, number, null, array) has no fields.
+        if not isinstance(item_data, dict):
+            continue
         try:
             pairs.append((
                 int(item_data['product_id']),
                 int(item_data.get('quantity', 1)),
             ))
-        except (KeyError, ValueError):
+        except (KeyError, TypeError, ValueError):
             continue
 
     products_by_id = {
@@ -1992,8 +2497,6 @@ def packaging_fee_preview(request):
 
 # ========== QUEUE / TRACKER VIEWS ==========
 
-# ========== QUEUE / TRACKER VIEWS ==========
-
 def order_tracker(request, tracking_token):
     """Customer-facing live order tracker. No login required.
 
@@ -2003,23 +2506,38 @@ def order_tracker(request, tracking_token):
     order_number is still displayed on the page and used for the queue board
     and staff workflows — it is just not the access key for this endpoint.
     """
-    order = get_object_or_404(
-        Order.objects.only(
-            'order_number', 'queue_number', 'status',
-            'customer_name', 'order_type', 'table_number',
-            'packaging_fee', 'total', 'created_at', 'tracking_token',
-            'is_paid',
-        ),
-        tracking_token=tracking_token,
-    )
+    try:
+        order = get_object_or_404(
+            Order.objects.only(
+                'order_number', 'queue_number', 'status',
+                'customer_name', 'order_type', 'table_number',
+                'packaging_fee', 'total', 'created_at', 'tracking_token',
+                'is_paid',
+            ),
+            tracking_token=tracking_token,
+        )
+    except Http404:
+        return _token_not_found(request)
     items = order.items.only(
         'product_name', 'size', 'quantity', 'subtotal',
     )
-    return render(request, 'orders/order_tracker.html', {
+    return _no_store(render(request, 'orders/order_tracker.html', {
         'order': order,
         'items': items,
         'queue_position': order.get_queue_position(),
-    })
+    }))
+
+
+# The public queue board is visible to anyone in the store. Customer names are
+# shown as a short display label (the board's own 12-character convention), so
+# the full name is never sent to a public page or API response.
+QUEUE_DISPLAY_NAME_LIMIT = 12
+
+
+def _queue_display_name(name):
+    """Return the display-safe customer label used on the public board."""
+    value = name if isinstance(name, str) else ''
+    return value[:QUEUE_DISPLAY_NAME_LIMIT]
 
 
 def queue_board(request):
@@ -2027,18 +2545,23 @@ def queue_board(request):
     today = timezone.localdate()
     # only() limits each row to the three fields the template renders.
     _board_fields = ('queue_number', 'customer_name', 'order_type')
-    preparing_orders = (
+    preparing_orders = list(
         Order.objects
         .filter(status='preparing', created_at__date=today)
         .only(*_board_fields)
         .order_by('created_at')[:20]
     )
-    ready_orders = (
+    ready_orders = list(
         Order.objects
         .filter(status='ready', created_at__date=today)
         .only(*_board_fields)
         .order_by('created_at')[:20]
     )
+    # Replace the name in memory only (never saved): the server-rendered board
+    # must not expose a full name either. The template still reads the same
+    # attribute, so its markup is unchanged.
+    for order in preparing_orders + ready_orders:
+        order.customer_name = _queue_display_name(order.customer_name)
     return render(request, 'orders/queue_board.html', {
         'preparing_orders': preparing_orders,
         'ready_orders': ready_orders,
@@ -2062,7 +2585,7 @@ def api_track_order(request, tracking_token):
             'created_at', 'queued_at', 'ready_at',
         ).get(tracking_token=tracking_token)
     except Order.DoesNotExist:
-        return JsonResponse({'error': 'Order not found'}, status=404)
+        return _poll_json({'error': 'Order not found'}, status=404)
 
     queue_position = order.get_queue_position()
 
@@ -2073,7 +2596,7 @@ def api_track_order(request, tracking_token):
     else:
         estimated_minutes = None
 
-    return JsonResponse({
+    return _poll_json({
         'order_number':       order.order_number,
         'queue_number':       order.queue_number,
         'customer_name':      order.customer_name,
@@ -2093,7 +2616,13 @@ def api_track_order(request, tracking_token):
 
 
 def api_queue_board(request):
-    """AJAX polling endpoint for queue board. No login required."""
+    """AJAX polling endpoint for queue board. No login required.
+
+    Customer names are reduced to the board's short display label before they
+    are serialized, so the public response never contains a full name. The
+    response is marked no-store: a cached board snapshot could keep showing
+    orders that have already left the queue.
+    """
     today = timezone.localdate()
 
     preparing = list(
@@ -2110,13 +2639,15 @@ def api_queue_board(request):
         status__in=['awaiting_payment', 'preparing'], created_at__date=today
     ).count()
 
-    # Serialize datetime fields
+    # Serialize datetime fields and replace the name with its display label.
     for item in preparing:
         item['created_at'] = item['created_at'].isoformat() if item['created_at'] else None
+        item['customer_name'] = _queue_display_name(item['customer_name'])
     for item in ready:
         item['ready_at'] = item['ready_at'].isoformat() if item['ready_at'] else None
+        item['customer_name'] = _queue_display_name(item['customer_name'])
 
-    return JsonResponse({
+    return _poll_json({
         'preparing':     preparing,
         'ready':         ready,
         'waiting_count': queued_count,
@@ -2199,19 +2730,29 @@ def quick_status_advance(request, pk):
 
 # ── Mobile badge: awaiting-payment count ──────────────────────────────────────
 
-@login_required
-@cashier_or_admin_required
 @require_GET
+@poll_staff_required
 def api_awaiting_payment_count(request):
-    """Return the current number of orders in `awaiting_payment` status.
+    """Return the awaiting-payment orders as a count plus their primary keys.
 
-    Used exclusively by the mobile top-bar notification badge.  The response
-    is minimal by design — no order details, no customer information, no PII.
+    Used exclusively by the staff notification badge.  The response is minimal
+    by design — primary keys only, no order numbers, customer information,
+    payment details, or tracking tokens.
 
-    A single COUNT query is used so no order rows are loaded into Python.
+    The ids make the badge reconcilable: the client replaces its membership
+    set with this snapshot and replays the local events it saw while the
+    request was in flight, instead of trusting an increment/decrement counter.
+    One query returns both values, so ``count`` can never disagree with
+    ``ids`` (two queries could straddle a commit).
     """
-    count = Order.objects.filter(status='awaiting_payment').count()
-    return JsonResponse({'count': count})
+    ids = list(
+        Order.objects.filter(status='awaiting_payment')
+        .order_by('pk')
+        .values_list('pk', flat=True)
+    )
+    # Same no-store policy as the other polling responses (_poll_json): a
+    # cached badge count would show a stale number after the badge moved.
+    return _poll_json({'count': len(ids), 'ids': ids})
 
 
 # ── Customer digital receipts ──────────────────────────────────────────────────
@@ -2227,26 +2768,32 @@ def customer_receipt(request, tracking_token):
 
     Access is gated by the cryptographically random tracking_token — the same
     mechanism used by order_tracker and all other customer-facing views.
+
+    The URL carries that bearer token, so the response is marked no-store and
+    must never be cached by a browser, proxy, or CDN.
     """
-    order = get_object_or_404(
-        Order.objects.only(
-            'order_number', 'customer_name', 'order_type', 'table_number',
-            'status', 'is_paid', 'payment_method', 'amount_paid',
-            'change_amount', 'subtotal', 'discount', 'packaging_fee',
-            'total', 'created_at', 'gcash_status', 'gcash_reference',
-            'gcash_verified_at', 'paid_at', 'tracking_token',
-        ),
-        tracking_token=tracking_token,
-    )
+    try:
+        order = get_object_or_404(
+            Order.objects.only(
+                'order_number', 'customer_name', 'order_type', 'table_number',
+                'status', 'is_paid', 'payment_method', 'amount_paid',
+                'change_amount', 'subtotal', 'discount', 'packaging_fee',
+                'total', 'created_at', 'gcash_status', 'gcash_reference',
+                'gcash_verified_at', 'paid_at', 'tracking_token',
+            ),
+            tracking_token=tracking_token,
+        )
+    except Http404:
+        return _token_not_found(request)
 
     # Server-side payment gate — NOT just a hidden button.
     if not order.is_paid:
-        return render(
+        return _no_store(render(
             request,
             'orders/customer_receipt_unavailable.html',
             {'order': order},
             status=403,
-        )
+        ))
 
     items = order.items.only(
         'product_name', 'size', 'quantity', 'unit_price', 'subtotal',
@@ -2254,11 +2801,11 @@ def customer_receipt(request, tracking_token):
 
     pdf_url = reverse('orders:customer_receipt_pdf', args=[tracking_token])
 
-    return render(request, 'orders/customer_receipt.html', {
+    return _no_store(render(request, 'orders/customer_receipt.html', {
         'order': order,
         'items': items,
         'pdf_url': pdf_url,
-    })
+    }))
 
 
 def customer_receipt_pdf(request, tracking_token):
@@ -2268,31 +2815,36 @@ def customer_receipt_pdf(request, tracking_token):
     file to .pdf.  Read-only: this view never modifies any order, payment,
     or inventory record.
 
-    Same token validation and payment gate as customer_receipt.
+    Same token validation and payment gate as customer_receipt.  The URL
+    carries the bearer token, so every response path (success, 403, 500, 404)
+    is marked no-store.
     """
     from io import BytesIO
     from django.template.loader import render_to_string
     from xhtml2pdf import pisa
 
-    order = get_object_or_404(
-        Order.objects.only(
-            'order_number', 'customer_name', 'order_type', 'table_number',
-            'status', 'is_paid', 'payment_method', 'amount_paid',
-            'change_amount', 'subtotal', 'discount', 'packaging_fee',
-            'total', 'created_at', 'gcash_status', 'gcash_reference',
-            'gcash_verified_at', 'paid_at', 'tracking_token',
-        ),
-        tracking_token=tracking_token,
-    )
+    try:
+        order = get_object_or_404(
+            Order.objects.only(
+                'order_number', 'customer_name', 'order_type', 'table_number',
+                'status', 'is_paid', 'payment_method', 'amount_paid',
+                'change_amount', 'subtotal', 'discount', 'packaging_fee',
+                'total', 'created_at', 'gcash_status', 'gcash_reference',
+                'gcash_verified_at', 'paid_at', 'tracking_token',
+            ),
+            tracking_token=tracking_token,
+        )
+    except Http404:
+        return _token_not_found(request)
 
     # Server-side payment gate — same as the HTML receipt view.
     if not order.is_paid:
-        return render(
+        return _no_store(render(
             request,
             'orders/customer_receipt_unavailable.html',
             {'order': order},
             status=403,
-        )
+        ))
 
     items = order.items.only(
         'product_name', 'size', 'quantity', 'unit_price', 'subtotal',
@@ -2312,15 +2864,17 @@ def customer_receipt_pdf(request, tracking_token):
     result = pisa.CreatePDF(html_string, dest=buffer)
 
     if result.err:
+        # Never log tracking_token: it is the bearer credential for this
+        # order's tracker/receipt. The PK and order number are safe ids.
         logger.error(
-            'xhtml2pdf failed for order %s (tracking_token=%s): err=%s',
-            order.order_number, tracking_token, result.err,
+            'xhtml2pdf failed for order pk=%s number=%s: err=%s',
+            order.pk, order.order_number, result.err,
         )
         from django.http import HttpResponse
-        return HttpResponse(
+        return _no_store(HttpResponse(
             'PDF could not be generated. Please try the HTML receipt instead.',
             status=500,
-        )
+        ))
 
     pdf_bytes = buffer.getvalue()
     buffer.close()
@@ -2331,4 +2885,4 @@ def customer_receipt_pdf(request, tracking_token):
     from django.http import HttpResponse
     response = HttpResponse(pdf_bytes, content_type='application/pdf')
     response['Content-Disposition'] = f'attachment; filename="{filename}"'
-    return response
+    return _no_store(response)

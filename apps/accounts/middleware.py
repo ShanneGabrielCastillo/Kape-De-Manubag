@@ -18,6 +18,7 @@ from django.shortcuts import redirect
 from django.urls import reverse
 
 from . import mfa
+from .polling import is_poll_request, poll_json_error, poll_return_url
 
 
 class ActiveUserMiddleware:
@@ -48,6 +49,16 @@ class ActiveUserMiddleware:
                 'Your account has been deactivated. '
                 'Please contact an administrator.',
             )
+            # A polling client cannot follow a redirect to the login page —
+            # it would receive HTML where it expects JSON. The session is
+            # still logged out above; only the failure representation changes.
+            response = poll_json_error(
+                request, 'auth_required',
+                'Your account is no longer active. Sign in again to continue.',
+                status=401, redirect_to=reverse('accounts:login'),
+            )
+            if response is not None:
+                return response
             return redirect('accounts:login')
         return self.get_response(request)
 
@@ -107,12 +118,36 @@ class MFAEnforcementMiddleware:
                         request,
                         'Set up two-factor authentication before using the admin site.',
                     )
+                    response = poll_json_error(
+                        request, 'mfa_setup_required',
+                        'Two-factor authentication setup is required.',
+                        status=403, redirect_to=reverse('accounts:mfa_setup'),
+                    )
+                    if response is not None:
+                        return response
                     return redirect('accounts:mfa_setup')
             elif not mfa.session_is_verified(request):
+                # A marked poll is issued by a page, so sending the user back
+                # to the polling URL after verification would show raw JSON.
+                # Ordinary navigation keeps its exact-path redirect.
+                next_url = (
+                    poll_return_url(request)
+                    if is_poll_request(request)
+                    else request.get_full_path()
+                )
                 target = (
                     f"{reverse('accounts:mfa_challenge')}"
-                    f"?next={quote(request.get_full_path())}"
+                    f"?next={quote(next_url)}"
                 )
+                # Never bypass the check: the poll is refused, with the
+                # challenge URL in the body so the client can navigate there.
+                response = poll_json_error(
+                    request, 'mfa_required',
+                    'Two-factor verification is required.',
+                    status=403, redirect_to=target,
+                )
+                if response is not None:
+                    return response
                 return redirect(target)
         return self.get_response(request)
 
@@ -167,7 +202,21 @@ class SessionIdleTimeoutMiddleware:
                 'Please log in again.',
             )
             request.session[LAST_ACTIVITY_KEY] = now  # fresh session timestamp
+            response = poll_json_error(
+                request, 'session_expired',
+                'Your session expired due to inactivity. Sign in again.',
+                status=401, redirect_to=reverse('accounts:login'),
+            )
+            if response is not None:
+                return response
             return redirect('accounts:login')
+
+        # Polling requests are background traffic: they must NOT slide the
+        # idle timer, otherwise an unattended page would keep its session
+        # alive indefinitely. The expiry check above still applies, so a
+        # poll can never outlive the idle window.
+        if is_poll_request(request):
+            return None
 
         # Slide the timer, but only write to the session store at most once
         # per step (avoids a DB/session write on every single request).

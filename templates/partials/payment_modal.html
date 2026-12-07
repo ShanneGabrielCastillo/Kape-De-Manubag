@@ -68,8 +68,8 @@ gcashRef (optional): submitted GCash reference number to display for reference.
       </form>
     </div>
     <div class="modal-footer">
-      <button onclick="document.getElementById('payment-modal').style.display='none'" class="btn btn-outline">Cancel</button>
-      <button onclick="document.getElementById('payment-form').dispatchEvent(new Event('submit'))" class="btn btn-primary"><i data-lucide="circle-check" class="btn-icon" aria-hidden="true"></i> Confirm Payment</button>
+      <button type="button" onclick="document.getElementById('payment-modal').style.display='none'" class="btn btn-outline">Cancel</button>
+      <button type="button" id="payment-confirm-btn" onclick="document.getElementById('payment-form').dispatchEvent(new Event('submit'))" class="btn btn-primary"><i data-lucide="circle-check" class="btn-icon" aria-hidden="true"></i> Confirm Payment</button>
     </div>
   </div>
 </div>

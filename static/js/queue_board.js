@@ -26,14 +26,30 @@
   updateClock();
 
   // ── Build a tile element ──
+  // Customer names are customer-supplied text. Every dynamic value is written
+  // with textContent so markup can never become a tile element, and no HTML
+  // string is assembled from the API response.
   function makeTile(item, tileClass, isNew) {
     const div = document.createElement('div');
     div.className = 'order-tile ' + tileClass + (isNew ? ' tile-new-ready' : '');
-    div.innerHTML = `
-      <div class="tile-number">#${item.queue_number}</div>
-      <div class="tile-name">${(item.customer_name || '').substring(0, 12)}</div>
-      <div class="tile-type">${item.order_type === 'dine_in' ? 'Dine-In' : 'Take-Out'}</div>
-    `;
+
+    const numberEl = document.createElement('div');
+    numberEl.className = 'tile-number';
+    numberEl.textContent = '#' + (item.queue_number === null || item.queue_number === undefined
+      ? '' : item.queue_number);
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'tile-name';
+    nameEl.textContent = (item.customer_name || '').substring(0, 12);
+
+    const typeEl = document.createElement('div');
+    typeEl.className = 'tile-type';
+    typeEl.textContent = item.order_type === 'dine_in' ? 'Dine-In' : 'Take-Out';
+
+    div.appendChild(numberEl);
+    div.appendChild(nameEl);
+    div.appendChild(typeEl);
+
     if (isNew) {
       setTimeout(() => div.classList.remove('tile-new-ready'), 4000);
     }

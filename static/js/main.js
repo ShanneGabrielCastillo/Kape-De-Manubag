@@ -33,22 +33,10 @@ function getCookie(name) {
 const CSRF_TOKEN = getCookie('csrftoken');
 
 // ── Toast Notifications ──
-const toastContainer = document.createElement('div');
-toastContainer.className = 'toast-container';
-document.body.appendChild(toastContainer);
-
-function showToast(message, type = 'info', duration = 3500) {
-  const icons = { success: '✓', error: '✕', info: 'ℹ', warning: '⚠' };
-  const toast = document.createElement('div');
-  toast.className = `toast ${type}`;
-  toast.innerHTML = `
-    <span>${icons[type] || 'ℹ'}</span>
-    <span>${message}</span>
-    <button class="toast-close" onclick="this.parentElement.remove()">×</button>
-  `;
-  toastContainer.appendChild(toast);
-  setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 300); }, duration);
-}
+// Implemented in js/toast.js (loaded before this file) so the message is
+// rendered with textContent and can never be parsed as HTML: toast text
+// includes customer-supplied names. showToast(message, type, duration) is
+// exposed there as a global; no implementation lives here.
 
 // Auto-dismiss Django messages
 document.querySelectorAll('.alert').forEach(alert => {
@@ -586,8 +574,34 @@ if (amountInput) {
 
 const paymentForm = document.getElementById('payment-form');
 if (paymentForm) {
+  // In-flight submission guard: the confirm button, Enter-key submission and
+  // repeated clicks all run through this single form listener. Only one POST
+  // may be pending; the button is disabled (with a busy label) until a
+  // definitive failure restores it. A success keeps it disabled because the
+  // page reloads, so a second payment cannot be started from the same modal.
+  let paymentSubmitting = false;
+  const paymentConfirmBtn = document.getElementById('payment-confirm-btn');
+  const paymentConfirmLabel = paymentConfirmBtn ? paymentConfirmBtn.innerHTML : '';
+
+  function setPaymentSubmitting(flag) {
+    paymentSubmitting = flag;
+    if (!paymentConfirmBtn) return;
+    paymentConfirmBtn.disabled = flag;
+    if (flag) {
+      paymentConfirmBtn.setAttribute('aria-busy', 'true');
+      paymentConfirmBtn.textContent = 'Processing…';
+    } else {
+      paymentConfirmBtn.removeAttribute('aria-busy');
+      paymentConfirmBtn.innerHTML = paymentConfirmLabel;
+      if (typeof window.reinitLucide === 'function') window.reinitLucide();
+    }
+  }
+
   paymentForm.addEventListener('submit', async function(e) {
     e.preventDefault();
+    if (paymentSubmitting) return;
+    setPaymentSubmitting(true);
+
     const orderId = document.getElementById('payment-order-id').value;
     const formData = new FormData(this);
     const url = this.dataset.url || `/orders/manage/${orderId}/payment/`;
@@ -613,9 +627,12 @@ if (paymentForm) {
         showToast(msg, 'success');
         setTimeout(() => location.reload(), 1500);
       } else {
+        // Definitive rejection: allow the cashier to correct and retry.
+        setPaymentSubmitting(false);
         showToast(data.error || 'Payment failed', 'error');
       }
     } catch (err) {
+      setPaymentSubmitting(false);
       showToast('Error processing payment', 'error');
     }
   });
@@ -1074,13 +1091,8 @@ window.POS = {
         if (orderable) delete el.dataset.out;
         else el.dataset.out = '1';
         this._renderStockBadge(el, data);
-        // Rewire the click target: out-of-stock cards toast, in-stock cards add.
-        const name = el.querySelector('.item-name')
-          ? el.querySelector('.item-name').textContent
-          : data.product_name;
-        el.setAttribute('onclick', orderable
-          ? `handlePosAdd(${id}, ${JSON.stringify(name)}, ${el.dataset.basePrice}, this)`
-          : `showToast(${JSON.stringify(`${name} is out of stock`)}, 'error')`);
+        // The card's click listener reads dataset.out / data-stock at click
+        // time, so no inline handler needs to be (re)built from the name.
       });
 
       // Reconcile the current order: drop items that can no longer be ordered,
@@ -1215,21 +1227,74 @@ window.POS = {
     if (this.items.length === 0) {
       container.innerHTML = this._EMPTY_STATE_HTML;
     } else {
-      container.innerHTML = this.items.map(item => `
-        <div class="pos-order-item" style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--cream)">
-          <div class="pos-item-name" style="flex:1;min-width:0">
-            <div style="font-weight:600;font-size:0.85rem">${item.name}</div>
-            ${item.size !== 'none' ? `<div style="font-size:0.75rem;color:#aaa">${item.size}</div>` : ''}
-          </div>
-          <div class="pos-item-qty" style="display:flex;align-items:center;gap:4px">
-            <button onclick="POS.changeQty('${item.key}',-1)" class="qty-btn" aria-label="Decrease quantity">-</button>
-            <span style="min-width:24px;text-align:center;font-weight:700">${item.qty}</span>
-            <button onclick="POS.changeQty('${item.key}',1)" class="qty-btn" aria-label="Increase quantity">+</button>
-          </div>
-          <div class="pos-item-price" style="font-weight:700;color:var(--caramel);min-width:60px;text-align:right">${formatPeso(item.price * item.qty)}</div>
-          <button onclick="POS.removeItem('${item.key}')" class="pos-item-remove" aria-label="Remove item" style="color:var(--red-accent);background:none;border:none;cursor:pointer;font-size:1rem">×</button>
-        </div>
-      `).join('');
+      // Product names are user/product data. Build the cart rows with DOM
+      // methods and textContent (and listeners instead of inline handlers) so
+      // a name containing HTML or quotes is always displayed literally.
+      container.textContent = '';
+
+      this.items.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'pos-order-item';
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--cream)';
+
+        const nameWrap = document.createElement('div');
+        nameWrap.className = 'pos-item-name';
+        nameWrap.style.cssText = 'flex:1;min-width:0';
+
+        const nameEl = document.createElement('div');
+        nameEl.style.cssText = 'font-weight:600;font-size:0.85rem';
+        nameEl.textContent = item.name;
+        nameWrap.appendChild(nameEl);
+
+        if (item.size !== 'none') {
+          const sizeEl = document.createElement('div');
+          sizeEl.style.cssText = 'font-size:0.75rem;color:#aaa';
+          sizeEl.textContent = item.size;
+          nameWrap.appendChild(sizeEl);
+        }
+        row.appendChild(nameWrap);
+
+        const qtyWrap = document.createElement('div');
+        qtyWrap.className = 'pos-item-qty';
+        qtyWrap.style.cssText = 'display:flex;align-items:center;gap:4px';
+
+        const decBtn = document.createElement('button');
+        decBtn.className = 'qty-btn';
+        decBtn.setAttribute('aria-label', 'Decrease quantity');
+        decBtn.textContent = '-';
+        decBtn.addEventListener('click', () => this.changeQty(item.key, -1));
+
+        const qtyEl = document.createElement('span');
+        qtyEl.style.cssText = 'min-width:24px;text-align:center;font-weight:700';
+        qtyEl.textContent = item.qty;
+
+        const incBtn = document.createElement('button');
+        incBtn.className = 'qty-btn';
+        incBtn.setAttribute('aria-label', 'Increase quantity');
+        incBtn.textContent = '+';
+        incBtn.addEventListener('click', () => this.changeQty(item.key, 1));
+
+        qtyWrap.appendChild(decBtn);
+        qtyWrap.appendChild(qtyEl);
+        qtyWrap.appendChild(incBtn);
+        row.appendChild(qtyWrap);
+
+        const priceEl = document.createElement('div');
+        priceEl.className = 'pos-item-price';
+        priceEl.style.cssText = 'font-weight:700;color:var(--caramel);min-width:60px;text-align:right';
+        priceEl.textContent = formatPeso(item.price * item.qty);
+        row.appendChild(priceEl);
+
+        const removeBtn = document.createElement('button');
+        removeBtn.className = 'pos-item-remove';
+        removeBtn.setAttribute('aria-label', 'Remove item');
+        removeBtn.style.cssText = 'color:var(--red-accent);background:none;border:none;cursor:pointer;font-size:1rem';
+        removeBtn.textContent = '×';
+        removeBtn.addEventListener('click', () => this.removeItem(item.key));
+        row.appendChild(removeBtn);
+
+        container.appendChild(row);
+      });
     }
 
     const total = this.getTotal();
@@ -1277,6 +1342,19 @@ window.POS = {
 
     this.submitting = true;
     this._setSubmitting(true);
+
+    // Bound the request so a dropped connection cannot leave the cashier on a
+    // permanent "Placing Order…" screen. The draft and the idempotency token
+    // are deliberately kept on a timeout: the request may have reached the
+    // server, so the safe recovery is to retry the SAME token, never to mint
+    // a new one automatically. The server turns that replay into the original
+    // order instead of a duplicate.
+    const POS_SUBMIT_TIMEOUT_MS = 30000;
+    const submitController = (typeof AbortController !== 'undefined')
+      ? new AbortController() : null;
+    const submitTimeout = submitController
+      ? setTimeout(() => submitController.abort(), POS_SUBMIT_TIMEOUT_MS)
+      : null;
     // Every unexpected outcome keeps the order fully recoverable:
     //   - the DRAFT still holds the items + customer info (refresh-safe, and
     //     the server guards every submission regardless);
@@ -1303,12 +1381,18 @@ window.POS = {
             notes: (document.getElementById('pos-notes')?.value || '').trim(),
             items: this.items.map(i => ({ product_id: i.id, size: i.size, quantity: i.qty })),
           }),
+          signal: submitController ? submitController.signal : undefined,
         });
       } catch (err) {
-        // The request never produced a response (connection dropped, server
-        // unreachable). It may still have reached the server, so keep the
-        // token -- a retry replays it safely.
-        failure = { message: 'Network error — your order was kept. Check the connection and try again.' };
+        // The request never produced a usable response. It may still have
+        // reached the server, so keep the token -- a retry replays it safely.
+        if (err && err.name === 'AbortError') {
+          failure = {
+            message: 'Request timed out — your order was kept. Check the connection and tap Place Order again; the same order will not be duplicated.',
+          };
+        } else {
+          failure = { message: 'Network error — your order was kept. Check the connection and try again.' };
+        }
       }
 
       if (!failure) {
@@ -1382,6 +1466,7 @@ window.POS = {
         showToast(failure.message, failure.kind === 'session' ? 'warning' : 'error', 6000);
       }
     } finally {
+      if (submitTimeout !== null) clearTimeout(submitTimeout);
       this.submitting = false;
       this._setSubmitting(false);
     }

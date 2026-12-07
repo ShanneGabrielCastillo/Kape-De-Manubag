@@ -42,11 +42,22 @@ from django.dispatch import receiver
 
 from apps.orders.models import Order
 from apps.menu.models import Product
-from apps.realtime.broker import publish
+from apps.realtime.broker import publish, subscriber_count
+
+
+# Stage 2 correction: polling is the production delivery path and no runtime
+# consumer subscribes to the in-memory broker any more (only tests do). Every
+# receiver below therefore returns before doing any work when there is no
+# subscriber, which skips the payload queries (notably the per-product
+# availability lookups) instead of computing events nobody receives. If a
+# subscriber is present the previous behaviour is unchanged.
 
 
 @receiver(post_save, sender=Order)
 def order_saved(sender, instance, created, **kwargs):
+    if subscriber_count() == 0:
+        return
+
     order = instance
     if created:
         # new_order is NOT published here because total=0 at creation time.
@@ -56,20 +67,36 @@ def order_saved(sender, instance, created, **kwargs):
         # new_order explicitly once the transaction commits and totals are set.
         pass
     else:
-        # Allow callers to suppress the automatic in-transaction broadcast
-        # (e.g. mark_order_ready sets order._skip_realtime = True and then
-        # registers its own transaction.on_commit callback so the event fires
-        # only after the DB commit succeeds).
+        # Allow callers to suppress the automatic broadcast entirely; the
+        # kitchen view sets this flag and registers its own on_commit callback
+        # (unchanged behaviour — the flag still works as before).
         if getattr(order, '_skip_realtime', False):
             return
-        publish('status_changed', {
-            'order_id':           order.pk,
-            'order_number':       order.order_number,
-            'queue_number':       order.queue_number,
-            'new_status':         order.status,
-            'new_status_display': order.get_status_display(),
-            'is_paid':            order.is_paid,
-        })
+
+        # C-fix: capture payload values now (inside the signal, where the
+        # instance fields are set) but publish only after the transaction
+        # commits.  If the transaction rolls back, on_commit never fires and
+        # no event is sent.  This mirrors the kitchen/views.py pattern and
+        # fixes the pre-commit broadcast that the original direct publish()
+        # call could trigger.
+        _order_id    = order.pk
+        _order_num   = order.order_number
+        _queue_num   = order.queue_number
+        _new_status  = order.status
+        _status_disp = order.get_status_display()
+        _is_paid     = order.is_paid
+
+        def _broadcast():
+            publish('status_changed', {
+                'order_id':           _order_id,
+                'order_number':       _order_num,
+                'queue_number':       _queue_num,
+                'new_status':         _new_status,
+                'new_status_display': _status_disp,
+                'is_paid':            _is_paid,
+            })
+
+        transaction.on_commit(_broadcast)
 
 
 def _ingredient_availability_aggregate(product):
@@ -131,19 +158,32 @@ def _inventory_changed_payload(product):
 def product_saved(sender, instance, created, **kwargs):
     if created:
         return
-    # reduce_stock()/restore_stock() set stock_quantity to an F() expression
-    # in memory before saving, so post_save sees a CombinedExpression instead
-    # of an int. Re-read the committed value before building the payload.
-    instance.refresh_from_db(fields=[
-        'stock_quantity', 'low_stock_threshold', 'is_available', 'is_active',
-    ])
-    # Live availability snapshot for every open POS terminal: when the
-    # last unit of a product is sold (or it is restocked / marked
-    # unavailable), the client updates the product card and reconciles
-    # the current order without a page reload.  The payload is
-    # mode-aware (see module docstring); frozen legacy stock is never
-    # broadcast as an ingredient product's availability.
-    publish('inventory_changed', _inventory_changed_payload(instance))
+    # Skip the refresh and availability computation when nobody is listening.
+    if subscriber_count() == 0:
+        return
+
+    product_pk = instance.pk
+
+    def _broadcast():
+        # Read the committed row in the callback: reduce_stock()/restore_stock()
+        # may hold an F() expression in the saved instance, and the row must be
+        # visible to other connections before the availability snapshot is
+        # built. If the product was deleted in the meantime, there is nothing
+        # to announce.
+        product = Product.objects.filter(pk=product_pk).first()
+        if product is None:
+            return
+        # Live availability snapshot for every open POS terminal: when the
+        # last unit of a product is sold (or it is restocked / marked
+        # unavailable), the client updates the product card and reconciles
+        # the current order without a page reload. The payload is mode-aware
+        # (see module docstring); frozen legacy stock is never broadcast as an
+        # ingredient product's availability.
+        publish('inventory_changed', _inventory_changed_payload(product))
+
+    # Publish only after a successful commit. A rollback discards the callback,
+    # so clients never receive an event for a change that never persisted.
+    transaction.on_commit(_broadcast)
 
     # Finished-product low-stock alerting is retired (Phase 7C-2). Ingredient
     # products are monitored from the ingredient movement ledger
@@ -188,6 +228,11 @@ def ingredient_movement_logged(sender, instance, created, **kwargs):
     """
     if not created:
         return  # the ledger is append-only; updates are not expected
+
+    # No subscriber means no event to deliver; skip the affected-product
+    # lookups and availability aggregate entirely.
+    if subscriber_count() == 0:
+        return
 
     item_id = instance.inventory_item_id
 
