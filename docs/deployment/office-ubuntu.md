@@ -3,8 +3,10 @@
 **Status:** authoritative deployment procedure for the existing office Ubuntu
 Docker server.
 
-**Repository configuration reviewed:** 2026-12-04. The service definitions in
-`compose.production.yaml` are the source of truth for the stack described here.
+**Repository configuration reviewed:** 2026-12-07 against release commit
+`71340ac` (`Implement Stage 2 polling and production hardening`). The service
+definitions in `compose.production.yaml` are the source of truth for the stack
+described here.
 
 **Scope:** this guide covers the office Ubuntu server only. It does not cover
 local development, Render, Railway, or PythonAnywhere.
@@ -13,6 +15,11 @@ local development, Render, Railway, or PythonAnywhere.
 - Render: `render.yaml` and `build.sh`
 - PythonAnywhere: `DEPLOY_PYTHONANYWHERE.md` (historical/legacy, not applicable)
 - Environment variable reference: `.env.example`
+
+`<PUBLIC_ORIGIN>` in this guide is a placeholder for the operator-confirmed
+public origin (scheme, host and port, such as `https://<host>:<port>`). It is
+never assumed: confirm it on the server, record it in the deployment log, and
+use the confirmed value in every smoke test.
 
 ---
 
@@ -25,32 +32,36 @@ Nothing in this section is a claim about the live server. Items marked
 
 | Fact | Source |
 |---|---|
-| Compose project name is `kape-de-manubag` | `compose.production.yaml:20` |
-| Web image is built from the repository `Dockerfile`, tagged `kape-de-manubag:prod` | `compose.production.yaml:24-27` |
-| Web container is named `kape-de-manubag-web` | `compose.production.yaml:28` |
-| Database container is named `kape-de-manubag-db`, image `postgres:16-alpine` | `compose.production.yaml:86-88` |
-| App is published on the host loopback address only: `127.0.0.1:7061` → container port `8000` | `compose.production.yaml:63-64` |
-| Web waits for a healthy database before starting | `compose.production.yaml:66-68` |
-| Startup command runs `collectstatic --noinput`, then `exec gunicorn --config gunicorn.conf.py kape_de_manubag.wsgi:application` | `compose.production.yaml:55-57` |
-| Startup does **not** run migrations | `compose.production.yaml:14` |
-| Gunicorn uses `gthread`, 4 threads, `WEB_CONCURRENCY` workers (compose sets `1`), timeout 120s, and binds `0.0.0.0:${PORT}` (compose sets `PORT=8000`) | `gunicorn.conf.py:20-43`; `compose.production.yaml:38-41` |
-| Persistent binds: `./media` → `/app/media`, `./runtime/staticfiles` → `/app/runtime/staticfiles` | `compose.production.yaml:59-61` |
-| PostgreSQL data bind: `./postgres_data` → `/var/lib/postgresql/data` | `compose.production.yaml:95-96` |
-| Database publishes no host ports | `compose.production.yaml:98-99` |
-| Dedicated bridge network `kape-de-manubag-prod` | `compose.production.yaml:115-122` |
-| Healthcheck calls `http://127.0.0.1:8000/health/` with a 45s start period | `compose.production.yaml:70-79` |
-| `/health/` is public, checks the database and collected static files, and returns 503 when degraded | `kape_de_manubag/urls.py:16`; `kape_de_manubag/health.py:20-90` |
-| Production settings require `SECRET_KEY`, `ALLOWED_HOSTS`, and a deliberate database choice when `DEBUG=False` | `kape_de_manubag/settings.py:75-96`, `:161-206` |
-| Production system check `accounts.E001` requires `MFA_ENCRYPTION_KEY` | `apps/accounts/checks.py:27-36` |
-| Stage 2 migrations `accounts/0008_alter_customuser_role.py`, `orders/0026_order_updated_id_index.py`, and `orders/0027_alter_orderingredientreservation_order_and_more.py` must be present in the deployed revision (§6.6) | `git status` / deployed checkout |
+| Compose project name is `kape-de-manubag` | `compose.production.yaml` (`name:`) |
+| Web image is built from the repository `Dockerfile`, tagged `kape-de-manubag:prod` | `compose.production.yaml` (`services.web.build`, `services.web.image`) |
+| Web container is named `kape-de-manubag-web` | `compose.production.yaml` (`services.web.container_name`) |
+| Database container is named `kape-de-manubag-db`, image `postgres:16-alpine` | `compose.production.yaml` (`services.db`) |
+| App is published on the host loopback address only: `127.0.0.1:7061` → container port `8000` | `compose.production.yaml` (`services.web.ports`) |
+| Web waits for a healthy database before starting | `compose.production.yaml` (`services.web.depends_on.db`) |
+| Startup command runs `collectstatic --noinput`, then `exec gunicorn --config gunicorn.conf.py kape_de_manubag.wsgi:application` | `compose.production.yaml` (`services.web.command`) |
+| Startup does **not** run migrations | `compose.production.yaml` header comment and `services.web.command` |
+| Gunicorn uses `gthread`, 4 threads, `WEB_CONCURRENCY` workers (compose sets `1`), timeout 120s, and binds `0.0.0.0:${PORT}` (compose sets `PORT=8000`) | `gunicorn.conf.py`; `compose.production.yaml` (`services.web.environment`) |
+| Persistent binds: `./media` → `/app/media`, `./runtime/staticfiles` → `/app/runtime/staticfiles` | `compose.production.yaml` (`services.web.volumes`) |
+| PostgreSQL data bind: `./postgres_data` → `/var/lib/postgresql/data` | `compose.production.yaml` (`services.db.volumes`) |
+| Database publishes no host ports | `compose.production.yaml` (`services.db` has no `ports:`) |
+| Dedicated bridge network `kape-de-manubag-prod` | `compose.production.yaml` (`networks.appnet`) |
+| Healthcheck calls `http://127.0.0.1:8000/health/` with a 45s start period | `compose.production.yaml` (`services.web.healthcheck`) |
+| `/health/` is public, checks the database and a non-empty `STATIC_ROOT`, and returns 503 when degraded | `kape_de_manubag/urls.py`; `kape_de_manubag/health.py` |
+| `/health/` does **not** prove that the WhiteNoise manifest is complete; only a page render does | `kape_de_manubag/health.py`; `settings.py` `STORAGES` |
+| Production settings require `SECRET_KEY`, `ALLOWED_HOSTS`, and a deliberate database choice when `DEBUG=False` | `kape_de_manubag/settings.py` (Security and Database sections) |
+| Production rejects any `Host` header not listed in `ALLOWED_HOSTS`, including `127.0.0.1` | `kape_de_manubag/settings.py`; Django host validation |
+| Production system check `accounts.E001` requires a valid `MFA_ENCRYPTION_KEY` | `apps/accounts/checks.py` |
+| Cloudinary media requires all three variables or none; partial configuration fails production settings | `kape_de_manubag/settings.py` (media storage section) |
+| `RENDER=true` without Cloudinary fails production settings; the office server must leave it unset/false | `kape_de_manubag/settings.py` |
+| Stage 2 migrations `accounts/0008_alter_customuser_role.py`, `orders/0026_order_updated_id_index.py`, and `orders/0027_alter_orderingredientreservation_order_and_more.py` are committed in release commit `71340ac` and must be present in the deployed revision (§6.6) | release commit `71340ac` |
 
 ### Unverified server details — **VERIFY before use**
 
 | Detail | Where it appears | What to verify |
 |---|---|---|
-| Project directory `/home/publicusr/shanne/Kape-De-Manubag` | `compose.production.yaml:3` | Actual clone/copy path, ownership, available disk space |
-| Caddy proxy and TLS | `compose.production.yaml:17-18` | Caddyfile location, proxy target `127.0.0.1:7061`, TLS certificate, firewall |
-| Public URL `https://103.68.157.45:7060/` | deployment context, not in repo | DNS/host, certificate, proxy hop, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS` |
+| Project directory; the deployment context records `/home/publicusr/shanne/Kape-De-Manubag` | deployment context, not in repo | Confirm the actual clone path, ownership, and available disk space; do not assume the recorded path |
+| Caddy proxy and TLS | `compose.production.yaml` header comment (not in repo) | Caddyfile location, proxy target `127.0.0.1:7061`, TLS certificate, firewall |
+| Public origin; the deployment context currently records `https://103.68.157.45:7060/` | deployment context, not in repo | Confirm the actual origin, DNS/host, certificate, proxy hop, `ALLOWED_HOSTS`, and `CSRF_TRUSTED_ORIGINS`; do not treat the recorded value as verified |
 | Docker / Compose versions | not in repo | `docker --version`, `docker compose version`; top-level `name:` and `depends_on.condition` require a current Compose v2 |
 | Contents of the server `.env` | not in repo | Presence (never print values) of every variable in §3 |
 | Directory permissions for `media/`, `runtime/staticfiles/`, `postgres_data/` | not in repo | Ownership/writability by the container (the image runs as root by default) |
@@ -99,16 +110,18 @@ interchangeable:
 directory (the directory containing `compose.production.yaml`) to substitute
 `${VARIABLE}` references such as `DATABASE_URL`. Variables already set in the
 invoking shell environment take precedence over values from this file.
-- **Container environment.** `env_file: .env` (`compose.production.yaml:47`)
-injects the file's variables into the web container, where Django reads them.
-`env_file` does not by itself supply values for Compose `${...}`
-interpolation.
+- **Container environment.** `env_file: .env` (`compose.production.yaml`,
+`services.web.env_file`) injects the file's variables into the web container,
+where Django reads them. `env_file` does not by itself supply values for
+Compose `${...}` interpolation.
 
-The explicit `environment:` values (`:49-65`) are applied on top of `env_file`
-and win over the same names.
+The explicit `environment:` values (`compose.production.yaml`,
+`services.web.environment`) are applied on top of `env_file` and win over the
+same names.
 
-Use `.env.example` as the variable reference. Never commit `.env` and never
-print its values in logs or tickets.
+Use `.env.example` as the variable reference. It contains commented
+placeholders only, never real credentials. Never commit `.env` and never print
+its values in logs or tickets.
 
 ### Set by Compose (do not override casually)
 
@@ -127,13 +140,52 @@ print its values in logs or tickets.
 | Variable | Why |
 |---|---|
 | `SECRET_KEY` | Startup fails when `DEBUG=False` and it is missing |
-| `ALLOWED_HOSTS` | Startup fails if missing or set to `*` |
-| `CSRF_TRUSTED_ORIGINS` | Required for HTTPS staff logins/forms through the public origin |
-| `MFA_ENCRYPTION_KEY` | Production system check `accounts.E001` fails startup/migrate if missing or malformed |
-| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Used to build `DATABASE_URL`; must match the existing database |
+| `ALLOWED_HOSTS` | Startup fails if missing or set to `*`. It must list the real public hostname/IP **and** `127.0.0.1` (see below). |
+| `CSRF_TRUSTED_ORIGINS` | Required for HTTPS staff logins/forms through the public origin. Each entry must match the confirmed `<PUBLIC_ORIGIN>` exactly, including scheme and any non-standard port. |
+| `MFA_ENCRYPTION_KEY` | Missing or malformed values fail production system checks (`accounts.E001`/`E002`), which blocks `manage.py check`, `migrate`, and therefore the preflight/migration commands. Gunicorn itself does not run system checks. |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Used by Compose to build `DATABASE_URL`; `docker compose up` fails if any is missing. They must match the existing database. |
 
 Optional/occasionally relevant: `GUNICORN_TIMEOUT`, mail, Cloudinary, Resend,
 Gemini, and SMS variables documented in `.env.example`.
+
+**`ALLOWED_HOSTS` must include `127.0.0.1`.** The Compose healthcheck calls
+`http://127.0.0.1:8000/health/`, and the guide's local checks call
+`http://127.0.0.1:7061/health/`. Both send a `Host: 127.0.0.1` header. Django
+rejects hosts that are not listed with HTTP 400 (`DisallowedHost`), so a value
+that contains only the public hostname/IP marks the container unhealthy even
+when the application itself is fine. Never use `*` to work around this.
+
+After the image is built, verify the list without printing secret values:
+
+```bash
+docker compose -f compose.production.yaml run --rm --no-deps -T web \
+  python -c "from django.conf import settings; print('127.0.0.1 in ALLOWED_HOSTS:', '127.0.0.1' in settings.ALLOWED_HOSTS)"
+```
+
+Expected: `127.0.0.1 in ALLOWED_HOSTS: True`.
+
+**Cloudinary media storage is all-or-none.** Set all three of
+`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`, or
+set none of them. With `DEBUG=False`, a partial configuration raises
+`ImproperlyConfigured` during settings import, so the container cannot start.
+The office Docker deployment can run with none configured (local media on the
+persistent `./media` bind mount); Cloudinary is not required there.
+
+**`RENDER` must be unset or false on the office server.** `RENDER=true` is a
+Render-only marker and makes production settings require Cloudinary. On the
+office server, `RENDER=true` without all three Cloudinary variables raises
+`ImproperlyConfigured` and prevents startup.
+
+Verify both without printing values:
+
+```bash
+docker compose -f compose.production.yaml run --rm --no-deps -T web \
+  python -c "import os; print('RENDER set:', bool(os.environ.get('RENDER'))); print('cloudinary vars set:', sum(bool(os.environ.get(k)) for k in ('CLOUDINARY_CLOUD_NAME','CLOUDINARY_API_KEY','CLOUDINARY_API_SECRET')))"
+```
+
+Expected on the office server: `RENDER set: False`, and `cloudinary vars set:`
+either `0` (local media) or `3` (fully configured). A value of `1` or `2` is a
+stop-and-fix condition.
 
 `MFA_ENCRYPTION_KEY` must be a valid Fernet key (32 url-safe base64-encoded
 bytes), not an arbitrary random string; generate one with
@@ -144,28 +196,31 @@ actual PostgreSQL password for the `db` service, and verbatim inside
 `DATABASE_URL`. Compose interpolates it into the URL without encoding, so the
 password must consist of URL-safe characters (letters, digits, `- _ . ~`).
 This configuration therefore does **not** support percent-encoding only one of
-the two uses. Supporting arbitrary passwords would require two variables — a
-raw `POSTGRES_PASSWORD` for the database and a separate URL-encoded value for
+the two uses: percent-encoding the URL copy would change the actual database
+password, because the same value is also passed to PostgreSQL verbatim.
+Supporting arbitrary passwords would require two variables — a raw
+`POSTGRES_PASSWORD` for the database and a separate URL-encoded value for
 `DATABASE_URL` — which is recorded here as a future improvement, not part of
-the current setup (`compose.production.yaml:61-64`).
+the current setup (`compose.production.yaml`, `services.web.environment`).
+The commented placeholders in `.env.example` follow this rule.
 
 **Database selection:** do not set `ALLOW_SQLITE_IN_PRODUCTION` on the office
 server. Production must use the PostgreSQL service; setting a SQLite opt-in
 alongside `DATABASE_URL` makes settings refuse to start
-(`kape_de_manubag/settings.py:182-206`).
+(`kape_de_manubag/settings.py`, Database section).
 
 ---
 
 ## 4. First-time setup (new server or rebuilt host)
 
-All steps require a verified project path. Replace `<project-dir>` only after
+All steps require a verified project path. Replace `<PROJECT_DIR>` only after
 confirming it.
 
 1. **VERIFY host prerequisites**
    ```bash
    docker --version
    docker compose version
-   cd <project-dir>
+   cd <PROJECT_DIR>
    pwd
    df -h .
    ```
@@ -180,8 +235,9 @@ confirming it.
    test -f apps/orders/migrations/0027_alter_orderingredientreservation_order_and_more.py && echo present
    ```
    If the deployment is produced from a Git revision, all three Stage 2
-   migrations must be committed and present in it. A checkout without them
-   cannot apply those migrations (see §5 Step 0 and §6.6).
+   migrations must be committed and present in it. They are committed in
+   release commit `71340ac`; a checkout without them cannot apply those
+   migrations (see §5 Step 0 and §6.6).
 
 3. **VERIFY directories exist and are writable**
    ```bash
@@ -200,6 +256,12 @@ confirming it.
 5. **Build the image without starting anything**
    ```bash
    docker compose -f compose.production.yaml build web
+   ```
+   Then run the configuration preflight in a one-off container (it reads
+   settings, performs system checks, and writes nothing):
+   ```bash
+   docker compose -f compose.production.yaml run --rm --no-deps -T web \
+     python manage.py check
    ```
 
 6. **Start the database and wait for health**
@@ -228,9 +290,14 @@ confirming it.
    docker compose -f compose.production.yaml up -d --no-deps web
    docker compose -f compose.production.yaml ps
    curl -fsS http://127.0.0.1:7061/health/     # VERIFY port on this host
+   docker compose -f compose.production.yaml run --rm --no-deps -T web \
+     ls -l /app/runtime/staticfiles/staticfiles.json
    ```
-   Then verify the public origin and a staff login through the proxy
-   (**VERIFY** proxy/TLS details).
+   The local `curl` uses `Host: 127.0.0.1`, so it requires `127.0.0.1` in
+   `ALLOWED_HOSTS` (§3). The `staticfiles.json` check confirms collectstatic
+   produced the WhiteNoise manifest; `/health/` only checks that the static
+   directory is non-empty. Then verify the confirmed `<PUBLIC_ORIGIN>` and a
+   staff login through the proxy (**VERIFY** proxy/TLS details).
 
 ---
 
@@ -243,7 +310,10 @@ host outside Docker.
 ### Step 0 — Preflight: fetch and check out the approved commit
 
 Deploy an exact commit, not a moving branch tip. Every value in angle
-brackets is **VERIFY** on the server.
+brackets is **VERIFY** on the server. The current approved release is
+`71340ac97d32971da59036c7647b16bfb57036b9` (`71340ac`, `Implement Stage 2
+polling and production hardening`); confirm it with the release owner before
+use.
 
 ```bash
 cd <PROJECT_DIR>                          # VERIFY: deployment checkout path
@@ -277,7 +347,7 @@ echo "Stage 2 migrations present"
 ```
 
 A dirty working tree becomes part of the image if built here, so record the
-state; the four commands above should show a clean checkout of the approved
+state; the commands above should show a clean checkout of the approved
 commit. Then record the running stack:
 
 ```bash
@@ -294,9 +364,19 @@ docker tag kape-de-manubag:prod kape-de-manubag:prod-prev-$(date +%Y%m%d-%H%M)
 If the tag does not exist yet (first deployment), record that there is no
 previous image to roll back to.
 
-### Step 2 — Back up PostgreSQL and media, and verify the backups
+### Step 2 — Back up PostgreSQL and media, verify them, and copy them off-host
 
-See §7. Never skip this step because "the migration is small".
+Check free space first, then follow §7:
+
+```bash
+df -h .
+```
+
+Create and verify both backups (`pg_restore --list` for the database dump; a
+listing test for the media archive), record their SHA-256 hashes, copy them to
+the approved off-host location, and record who owns them and how long they are
+retained. **Do not proceed to Step 5 until the off-host copies are confirmed.**
+Never skip this step because "the migration is small".
 
 ### Step 3 — Build the new image (no runtime change)
 
@@ -307,6 +387,20 @@ docker compose -f compose.production.yaml build web
 Do **not** use `up -d --build` here: it recreates web before migrations are
 reviewed or applied.
 
+Then run the configuration preflight in a one-off container:
+
+```bash
+docker compose -f compose.production.yaml run --rm --no-deps -T web \
+  python manage.py check
+docker compose -f compose.production.yaml run --rm --no-deps -T web \
+  python -c "from django.conf import settings; print('127.0.0.1 in ALLOWED_HOSTS:', '127.0.0.1' in settings.ALLOWED_HOSTS)"
+```
+
+The check must pass, and the second command must print `True` (§3). It catches
+missing `SECRET_KEY`/`ALLOWED_HOSTS`, MFA key errors, database ambiguity,
+Cloudinary partial configuration, and the `RENDER` guard before any runtime
+change.
+
 ### Step 4 — Verify the database service
 
 ```bash
@@ -315,7 +409,7 @@ docker compose -f compose.production.yaml ps db
 docker inspect --format '{{.State.Health.Status}}' kape-de-manubag-db
 ```
 
-### Step 5 — Review migration history and the pending plan
+### Step 5 — Review migration history, index state, and the pending plan
 
 Current database history (authoritative, independent of the image):
 
@@ -324,6 +418,25 @@ docker compose -f compose.production.yaml exec -T db \
   sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   -c "SELECT app, name FROM django_migrations ORDER BY id;"'
 ```
+
+Read-only check for the rows relevant to this release:
+
+```bash
+docker compose -f compose.production.yaml exec -T db \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT app, name FROM django_migrations WHERE app IN ('\''accounts'\'','\''inventory'\'','\''orders'\'') AND (name LIKE '\''0008%'\'' OR name LIKE '\''0009%'\'' OR name LIKE '\''0025%'\'' OR name LIKE '\''0026%'\'' OR name LIKE '\''0027%'\'') ORDER BY app, name;"'
+```
+
+Read-only index and table-size checks:
+
+```bash
+docker compose -f compose.production.yaml exec -T db \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT indexname FROM pg_indexes WHERE tablename = '\''orders_order'\'' AND indexname = '\''idx_order_updated_id'\'';"'
+
+docker compose -f compose.production.yaml exec -T db \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pg_size_pretty(pg_total_relation_size('\''orders_order'\''));"'
+```
+
+Record the results in the deployment log.
 
 Pending plan and graph from the **new** image:
 
@@ -334,12 +447,23 @@ docker compose -f compose.production.yaml run --rm --no-deps -T web \
   python manage.py migrate --plan
 ```
 
-Stop and reconcile if:
+**Stop and reconcile if:**
 
 - a row in `django_migrations` has no matching migration in the new image;
+- `idx_order_updated_id` exists but `orders/0026` has no matching
+  `django_migrations` row — do not let Django attempt to create the index
+  again; reconcile the history with the owner first;
 - the plan is unexpectedly large (this can indicate a stale deployment);
 - any pending migration is in the incompatible list in §6 and the old web
   container is still serving.
+
+**Index build cost.** `orders/0026` uses a normal (non-concurrent)
+`CREATE INDEX`. PostgreSQL blocks `INSERT`, `UPDATE`, and `DELETE` on
+`orders_order` for the duration of the build, so checkouts cannot write while
+it runs. On a small office table this is brief; on a large table it can be a
+visible outage. The table-size query above is the estimate to record. If the
+table is large or its size is not yet known, use the stop-first path (6b) so no
+old-schema writers are active during the build.
 
 ### Step 6 — Apply migrations
 
@@ -354,7 +478,9 @@ docker compose -f compose.production.yaml run --rm --no-deps -T web \
 ```
 
 Use a low-traffic window and consider a session lock timeout so an `ALTER
-TABLE` cannot wait indefinitely behind a long transaction.
+TABLE` cannot wait indefinitely behind a long transaction. Because `0026`
+builds a non-concurrent index, prefer 6b whenever `orders_order` is large or
+its size has not been measured.
 
 **6b. Any incompatible migration pending, or compatibility cannot be proven**
 (conservative default). Stop the old web first:
@@ -391,15 +517,29 @@ docker inspect --format '{{.State.Health.Status}}' kape-de-manubag-web
 curl -fsS http://127.0.0.1:7061/health/          # VERIFY port
 ```
 
-Check `/health/` returns HTTP 200 with `"status": "ok"`.
+Check `/health/` returns HTTP 200 with `"status": "ok"`. The local request
+sends `Host: 127.0.0.1`, so it also fails with HTTP 400 if `127.0.0.1` is
+missing from `ALLOWED_HOSTS` (§3).
 
-**Public HTTPS smoke test.** Use the office-provided public origin recorded in
-§1 (`https://103.68.157.45:7060/`). Host, port and TLS are **VERIFY** items:
-confirm them with the operator before treating a result as meaningful.
+Confirm the WhiteNoise manifest exists (this is stronger than `/health/`, which
+only checks that `STATIC_ROOT` is non-empty):
 
 ```bash
-curl -fsS https://103.68.157.45:7060/health/     # VERIFY host/port/TLS
-curl -sS -o /dev/null -w '%{http_code}\n' https://103.68.157.45:7060/
+docker compose -f compose.production.yaml run --rm --no-deps -T web \
+  ls -l /app/runtime/staticfiles/staticfiles.json
+```
+
+If the file is missing or stale, a page that renders `{% static %}` can fail
+with a missing-manifest-entry error even while `/health/` reports 200.
+
+**Public HTTPS smoke test.** Use the confirmed `<PUBLIC_ORIGIN>` from §1. Host,
+port and TLS are **VERIFY** items: confirm them with the operator before
+treating a result as meaningful. Do not guess the URL or copy an unverified
+value from this document into the deployment log.
+
+```bash
+curl -fsS <PUBLIC_ORIGIN>/health/                # VERIFY host/port/TLS
+curl -sS -o /dev/null -w '%{http_code}\n' <PUBLIC_ORIGIN>/
 ```
 
 A healthy public check returns 200 with `"status": "ok"` over HTTPS (not a
@@ -442,19 +582,25 @@ rather than by handling credentials on the command line.
    summary (`/dashboard/summary/`, cashier/admin).
 
 Then verify: staff login, POS checkout, dashboard, kitchen view, one order
-tracker page, and static assets in a browser. Confirm `migrate --plan` is
-empty afterwards:
+tracker page, and static assets in a browser (these page renders are what
+prove the static manifest is complete). Confirm `migrate --plan` is empty and
+the polling index exists afterwards:
 
 ```bash
 docker compose -f compose.production.yaml run --rm --no-deps -T web \
   python manage.py migrate --plan
+
+docker compose -f compose.production.yaml exec -T db \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT indexname FROM pg_indexes WHERE tablename = '\''orders_order'\'' AND indexname = '\''idx_order_updated_id'\'';"'
 ```
 
 ### Step 9 — Record the deployment
 
-Record revision, image ID, backup filenames/hashes, migrations applied, start
-and end time, operator, and health/smoke results. Retain the previous image
-tag until the next successful deployment.
+Record revision, image ID, the confirmed `<PUBLIC_ORIGIN>`, backup
+filenames/hashes and their off-host location, migrations applied,
+`orders_order` size, migration/index check results, start and end time,
+operator, and health/smoke results. Retain the previous image tag until the
+next successful deployment.
 
 ---
 
@@ -554,8 +700,9 @@ Do not run `migrate --fake` or `migrate --run-syncdb` on production.
 
 ### 6.6 Required: Stage 2 migrations
 
-Three Stage 2 migrations must be committed in the release and present in the
-deployed revision:
+Three Stage 2 migrations are committed in release commit `71340ac`
+(`Implement Stage 2 polling and production hardening`) and must be present in
+the deployed revision:
 
 | Migration | Effect |
 |---|---|
@@ -563,12 +710,12 @@ deployed revision:
 | `apps/orders/migrations/0026_order_updated_id_index.py` | `CREATE INDEX idx_order_updated_id ON orders_order (updated_at, id)` — supports the polling feed and baseline aggregate |
 | `apps/orders/migrations/0027_alter_orderingredientreservation_order_and_more.py` | reservation help_text/related_name metadata only (`(no-op)` SQL) |
 
-These are untracked until the release is committed. A server that deploys
-from a Git revision without them will not have the migrations, regardless of
-its local development state: the polling index would be missing (correct
-results, slower baseline/feed queries) and the reservation metadata would
-stay at its previous state. Step 0 checks the files exist in the checkout;
-verify they also exist in the built image before relying on them:
+These migrations are committed in `71340ac`; they are not untracked local
+files. A server that deploys an earlier Git revision will not have them,
+regardless of its local development state: the polling index would be missing
+(correct results, slower baseline/feed queries) and the reservation metadata
+would stay at its previous state. Step 0 checks the files exist in the
+checkout; verify they also exist in the built image before relying on them:
 
 ```bash
 docker compose -f compose.production.yaml run --rm --no-deps -T web \
@@ -584,6 +731,12 @@ production plan from the new image (§5 Step 5) rather than assuming it.
 ## 7. Backups and restore
 
 ### 7.1 PostgreSQL
+
+Check free space before writing anything (a truncated dump is not a backup):
+
+```bash
+df -h .
+```
 
 Create a backup directory on the host (path requires **VERIFY**):
 
@@ -602,8 +755,13 @@ docker run --rm -v "$PWD/backups:/backups:ro" postgres:16-alpine \
   pg_restore --list "/backups/<file>.dump" | head
 ```
 
-A dump that cannot be listed is not a backup. Ideally perform a test restore
-into a scratch database on a non-production host at least once.
+A dump that cannot be listed is not a backup. Record the filename and SHA-256
+hash, then copy the verified dump to the approved off-host location. Confirm
+the copy is readable there before proceeding. The backup owner and retention
+period must be recorded; a backup that exists only on the same disk as
+`postgres_data` does not protect against disk failure or a botched migration.
+Ideally perform a test restore into a scratch database on a non-production
+host at least once.
 
 ### 7.2 Media
 
@@ -613,9 +771,12 @@ tar -tzf backups/kdm-media-*.tar.gz | head
 sha256sum backups/kdm-media-*.tar.gz
 ```
 
-Media contains uploaded payment proofs and personal data. Store backups with
-restricted permissions, off the project directory, and preferably off-host.
-Never commit them.
+The archive must list successfully and its SHA-256 hash must be recorded. Copy
+it to the approved off-host location and confirm the copy is readable before
+migration. Media contains uploaded payment proofs and personal data. Store
+backups with restricted permissions, off the project directory, and preferably
+on encrypted off-host storage. Record the owner and retention period. Never
+commit them.
 
 ### 7.3 Restore
 
@@ -630,19 +791,26 @@ It is not a routine rollback step. At minimum:
 6. record what was restored and why.
 
 Do not restore a dump from a different PostgreSQL major version without
-verification. The stack pins `postgres:16-alpine`.
+verification. The stack pins `postgres:16-alpine`. Restore commands are
+owner-approved runbook steps; do not improvise them during an incident, and
+never restore without a fresh backup of the current database.
 
 ---
 
 ## 8. Health checks
 
-`/health/` is public and unauthenticated (`kape_de_manubag/urls.py:16`). It
+`/health/` is public and unauthenticated (`kape_de_manubag/urls.py`). It
 performs a `SELECT 1` and checks that collected static files exist. It returns:
 
 - HTTP 200 with `"status": "ok"` when both checks pass;
 - HTTP 503 with `"status": "degraded"` when either fails.
 
-It never returns secrets or stack traces (`kape_de_manubag/health.py:1-90`).
+It never returns secrets or stack traces (`kape_de_manubag/health.py`).
+
+**Limitation:** the static check only proves that `STATIC_ROOT` is non-empty.
+It does not prove that `staticfiles.json` exists or that every `{% static %}`
+reference is present in the WhiteNoise manifest. A page render is the real
+manifest check (see below and §5 Step 8).
 
 Checks:
 
@@ -653,12 +821,20 @@ curl -fsS http://127.0.0.1:7061/health/     # VERIFY port
 ```
 
 The Compose healthcheck probes the same endpoint inside the container
-(`compose.production.yaml:70-79`). A `degraded` response usually means the
-database is unreachable or `collectstatic` did not populate
+(`compose.production.yaml`, `services.web.healthcheck`). A `degraded` response
+usually means the database is unreachable or `collectstatic` did not populate
 `/app/runtime/staticfiles`. Check `docker compose ... logs web`.
 
-The public origin check (`https://<public-host>:7060/health/`) depends on the
-Caddy/TLS setup, which is **not in this repository** and requires verification.
+Confirm the manifest that `/health/` does not validate:
+
+```bash
+docker compose -f compose.production.yaml run --rm --no-deps -T web \
+  ls -l /app/runtime/staticfiles/staticfiles.json
+```
+
+The public origin check (`<PUBLIC_ORIGIN>/health/`) depends on the Caddy/TLS
+setup, which is **not in this repository** and requires verification. Confirm
+the origin rather than assuming any value recorded in this guide.
 
 ---
 
@@ -696,8 +872,13 @@ docker compose -f compose.production.yaml up -d --no-deps web
 ```
 
 This is safe only if the database schema is still compatible with the older
-image. After incompatible migrations, an image rollback alone is not a
-rollback.
+image. The three Stage 2 migrations in isolation (`accounts/0008`,
+`orders/0026`, `orders/0027`) are compatible with an older image: they add an
+index and change model metadata only, and the older code ignores the extra
+index. That does **not** generalize to the dependency cascade. If applying
+`orders/0025` or an older incompatible migration also ran in the same
+deployment, an image rollback alone is not a rollback. Review the full plan
+and the migrations actually applied before relying on this path.
 
 ### 10.2 Schema
 
@@ -705,6 +886,24 @@ Individual migrations may be reversible, but the data migrations in §6.5 are
 not meaningfully reversible, and a partially rolled-back schema can be worse
 than the current state. Prefer fix-forward. Restoring the verified database
 dump is the last resort and requires explicit approval (§7.3).
+
+The three Stage 2 migrations can be reversed at the schema level, but only as
+an explicitly approved rollback procedure — never as a routine deployment
+step. Confirm they were applied, confirm no newer dependent migration is
+recorded, and take and verify a fresh backup first:
+
+```bash
+# APPROVED ROLLBACK ONLY — not a routine deployment command.
+docker compose -f compose.production.yaml run --rm --no-deps -T web \
+  python manage.py migrate orders 0025 --noinput
+docker compose -f compose.production.yaml run --rm --no-deps -T web \
+  python manage.py migrate accounts 0007 --noinput
+```
+
+`migrate orders 0025` reverses `0027` and `0026` (dropping the polling index)
+and leaves the nullable `inventory/0009` change in place, which is safe.
+Do not run these commands to "clean up" after a successful deployment, and do
+not use them when the problem is a data migration from §6.5.
 
 ### 10.3 Media
 
@@ -717,7 +916,10 @@ resurrect files deleted after the snapshot was taken.
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Web container restarts immediately | `SECRET_KEY`, `ALLOWED_HOSTS`, `MFA_ENCRYPTION_KEY`, or `DATABASE_URL` misconfigured | Check `docker compose ... logs web`; fix `.env`; never print values |
+| Web container restarts immediately | `SECRET_KEY`, `ALLOWED_HOSTS`, Cloudinary partial configuration, `RENDER=true`, or `DATABASE_URL` misconfigured | Check `docker compose ... logs web`; fix `.env`; never print values |
+| `manage.py check` or `migrate` fails with `accounts.E001`/`E002` | `MFA_ENCRYPTION_KEY` missing or not a valid Fernet key | Set a valid key in `.env`; do not use the SECRET_KEY fallback in production |
+| `curl http://127.0.0.1:7061/health/` returns 400; container unhealthy | `127.0.0.1` missing from `ALLOWED_HOSTS` (the healthcheck sends that Host) | Add `127.0.0.1` to `ALLOWED_HOSTS`; never use `*` |
+| `/health/` returns 200 but a page fails with a missing staticfiles manifest entry | `staticfiles.json` is missing or incomplete even though `STATIC_ROOT` is non-empty | Check the manifest check in §8, `collectstatic` logs, and rerun the page smoke tests |
 | `collectstatic` errors / container exits | `runtime/staticfiles` missing or not writable | Verify host directory permissions (**VERIFY** ownership); do not delete the directory |
 | `/health/` returns 503 with `database: unavailable` | DB not running, not healthy, or credentials mismatched | Check `ps db`, db health, `POSTGRES_*` consistency |
 | `/health/` returns 503 with `static: unavailable` | `collectstatic` did not run or wrote elsewhere | Check `STATIC_ROOT` and startup logs |
@@ -745,7 +947,13 @@ Do not:
 - commit `.env`, bake secrets into the image, or print secret values;
 - assume production migration state matches local development;
 - claim a server path, port, proxy, permission, or environment value is verified
-  without checking it on the server.
+  without checking it on the server;
+- set `RENDER=true` on the office server (it is a Render-only marker and
+  requires Cloudinary);
+- set only some of the three Cloudinary variables;
+- guess the public origin or `CSRF_TRUSTED_ORIGINS`, or record an unverified
+  URL as fact;
+- run the reverse-migration commands in §10.2 as routine deployment steps.
 
 ---
 
@@ -753,22 +961,32 @@ Do not:
 
 - [ ] Approved remote fetched; exact approved commit checked out (`git rev-parse HEAD` matches).
 - [ ] Branch/commit recorded for the deployment log; working tree clean.
-- [ ] Stage 2 migrations `accounts/0008`, `orders/0026`, `orders/0027` present in the checkout and built image.
+- [ ] Stage 2 migrations `accounts/0008`, `orders/0026`, `orders/0027` present in the checkout and built image (committed in `71340ac`).
 - [ ] Working-tree state recorded (untracked/modified files are part of a local build).
+- [ ] `manage.py check` passes in a one-off container from the new image.
+- [ ] `127.0.0.1 in ALLOWED_HOSTS` prints `True`; the public host is also listed.
+- [ ] Cloudinary is all three variables or none; `RENDER` is unset/false.
 - [ ] Previous image tagged for rollback.
+- [ ] `df -h .` checked before backups; sufficient free space confirmed.
 - [ ] PostgreSQL dump created, hashed, and listed with `pg_restore`.
-- [ ] Media archive created, listed, and stored securely.
+- [ ] Media archive created, listed, and verified.
+- [ ] Verified database and media backups copied off-host; owner and retention recorded.
 - [ ] `docker compose ... config --quiet` succeeds.
 - [ ] Database container healthy.
-- [ ] `django_migrations` exported; pending plan reviewed.
+- [ ] `django_migrations` exported; relevant Stage 2 rows checked; pending plan reviewed.
+- [ ] Index state reconciled: no `idx_order_updated_id` without a matching `orders/0026` history row; if `0026` is pending, the index is absent.
+- [ ] `orders_order` size recorded; online vs stop-first path chosen accordingly.
 - [ ] Pending migrations classified as compatible or incompatible.
 - [ ] Compatibility path chosen: online migration (§6a) or stop-first (§6b).
 - [ ] Migration warnings for irreversible/data migrations acknowledged.
 - [ ] Post-deploy `/health/` returns 200 locally; smoke checks pass.
-- [ ] Public HTTPS `/health/` returns 200 on the operator-confirmed public origin.
+- [ ] `staticfiles.json` exists and staff pages/POS render without static errors.
+- [ ] Public HTTPS `/health/` returns 200 on the confirmed `<PUBLIC_ORIGIN>`.
+- [ ] `CSRF_TRUSTED_ORIGINS` matches the confirmed origin exactly, including scheme and port.
 - [ ] Polling smoke: unauthenticated marked poll gives JSON 401; authenticated baseline/feed return JSON.
 - [ ] `migrate --plan` empty after deploy.
-- [ ] Deployment recorded.
+- [ ] `idx_order_updated_id` exists after deploy.
+- [ ] Deployment recorded, including the confirmed public origin and off-host backup location.
 
 ---
 
@@ -778,3 +996,6 @@ Update this guide when `compose.production.yaml` service definitions, the
 Dockerfile, Gunicorn configuration, or the deployment procedure change. Mark
 server-specific facts with **VERIFY** until an operator confirms them on the
 host, and record the verification date here.
+
+Repository review: 2026-12-07 against release commit `71340ac`. Server-specific
+facts were not verified during that review.
