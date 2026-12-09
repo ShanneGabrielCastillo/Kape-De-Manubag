@@ -1,3 +1,5 @@
+import logging
+
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import (
     login, logout, authenticate,
@@ -23,6 +25,8 @@ from .models import CustomUser
 from .validators import validate_password_strength
 from apps.accounts.decorators import admin_required
 from apps.audit.services import log_action
+
+logger = logging.getLogger(__name__)
 
 
 def _default_login_redirect(user):
@@ -109,23 +113,93 @@ def logout_view(request):
     return redirect('accounts:login')
 
 
+def _destroy_stored_image(storage, name):
+    """Best-effort deletion of a previously stored private image.
+
+    Returns True when the image is definitely gone -- destroyed, or
+    already missing (the Cloudinary backend answers ``not found`` and
+    the filesystem backend raises ``FileNotFoundError``; both mean
+    "no longer there").  Returns False only when the deletion
+    genuinely failed, so the caller can surface a warning instead of
+    silently claiming success.  Never raises.
+    """
+    if not name:
+        return True
+    try:
+        destroyed = storage.delete(name)
+    except FileNotFoundError:
+        return True
+    except Exception as exc:
+        # Storage/network failure (e.g. Cloudinary unreachable).  Only the
+        # exception *class* is logged: storage/transport exception text can
+        # embed signed delivery URLs or credential fragments, and the storage
+        # layer's sanitization must not be relied on for third-party errors.
+        logger.error(
+            'Profile image deletion failed (storage_error=%s)',
+            type(exc).__name__,
+        )
+        return False
+    # FileSystemStorage.delete() returns None on success; the
+    # Cloudinary backend returns an explicit bool.  Only an explicit
+    # falsy (non-None) result is a failure.
+    return True if destroyed is None else bool(destroyed)
+
+
 @login_required
 def profile_view(request):
     if request.method == 'POST':
-        # Remove Photo: clear the image without touching other fields
+        user = request.user
+        # Remove Photo: clear the image without touching other fields.
         if request.POST.get('remove_photo') == '1':
-            user = request.user
             if user.profile_image:
-                user.profile_image.delete(save=False)
+                name = user.profile_image.name
+                storage = user.profile_image.storage
+                # Clear the database reference FIRST: an orphaned file
+                # is recoverable (storage cleanup can be retried), while
+                # a dangling reference would render a broken avatar on
+                # every page until someone notices.
                 user.profile_image = None
                 user.profile_image_filename = ''
                 user.save(update_fields=['profile_image', 'profile_image_filename'])
-            messages.success(request, 'Profile photo removed.')
+                if _destroy_stored_image(storage, name):
+                    messages.success(request, 'Profile photo removed.')
+                else:
+                    messages.warning(
+                        request,
+                        'Your profile photo was removed from your profile, '
+                        'but the stored image could not be deleted from '
+                        'media storage. Please contact an administrator.'
+                    )
+            else:
+                messages.success(request, 'Profile photo removed.')
             return redirect('accounts:profile')
-
+        # Orphan control: capture the OLD image's name and storage
+        # BEFORE the form is constructed.  ModelForm validation
+        # (``_post_clean``) replaces the instance's FileField with the
+        # new upload as soon as ``is_valid()`` runs, so any capture
+        # taken after validation would read the NEW file's name and
+        # delete the wrong asset.
+        old_name = user.profile_image.name if user.profile_image else ''
+        old_storage = user.profile_image.storage if old_name else None
         form = ProfileUpdateForm(request.POST, request.FILES, instance=request.user)
         if form.is_valid():
-            form.save()
+            # The old asset is destroyed only AFTER the new save has
+            # committed -- if form.save() raises, the old image is
+            # never touched.  When no new file was uploaded the stored
+            # name is unchanged and nothing is deleted.  (If the DB
+            # save fails after the new asset was uploaded, the *new*
+            # asset is orphaned; that is unavoidable with any remote
+            # storage and is accepted -- the old one survives.)
+            user = form.save()
+            new_name = user.profile_image.name if user.profile_image else ''
+            if old_name and old_name != new_name:
+                if not _destroy_stored_image(old_storage, old_name):
+                    messages.warning(
+                        request,
+                        'Your new profile photo was saved, but the previous '
+                        'image could not be removed from media storage. '
+                        'Please contact an administrator.'
+                    )
             messages.success(request, 'Profile updated successfully!')
             return redirect('accounts:profile')
     else:

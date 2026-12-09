@@ -512,3 +512,364 @@ class OrderAdminTokenProtectionTests(TestCase):
                 order.refresh_from_db()
                 self.assertEqual(order.tracking_token, original_tracking_token)
                 self.assertEqual(order.request_token, original_request_token)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 5. Task 1 — save_model error-message visibility
+#
+# Before the fix, blocked branches (direct cancellation, invalid transition)
+# set error_message but returned before message_user() was called.  These
+# tests verify the error message is now surfaced in the admin response.
+# ═════════════════════════════════════════════════════════════════════════════
+
+class SaveModelErrorMessagingTests(TestCase):
+    """Admin error messages must appear when status transitions are blocked.
+
+    Django's test client exposes admin messages through response.context or
+    via the follow=True redirect chain.  We follow the redirect so the message
+    store is flushed and verifiable in the final response.
+    """
+
+    def setUp(self):
+        self.root = _superuser('save_model_msg_root')
+        self.client.force_login(self.root)
+        self.category = _category('Save Model Msg Drinks')
+
+    def _change_url(self, order):
+        return reverse('admin:orders_order_change', args=[order.pk])
+
+    def _product(self, name='Msg Latte'):
+        return _product(self.category, name=name)
+
+    # ── Direct cancellation ───────────────────────────────────────────────────
+
+    def test_blocked_cancellation_shows_admin_error_message(self):
+        """Attempting to cancel via the change form must display an error."""
+        order = _order(status='preparing', stock_deducted=True)
+        prod = self._product('Cancel Msg Latte')
+        item = _item(order, prod)
+
+        response = self.client.post(
+            self._change_url(order),
+            _order_payload(order, status='cancelled')
+            | _inline_payload(order, [item]),
+            follow=True,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        messages = list(response.context['messages'])
+        error_texts = [str(m) for m in messages if m.level_tag == 'error']
+        self.assertTrue(
+            any('cancellation' in t.lower() or 'cancel' in t.lower()
+                for t in error_texts),
+            f'Expected a cancellation error message, got: {error_texts}',
+        )
+
+    def test_blocked_cancellation_does_not_persist(self):
+        """Status must remain unchanged when direct cancellation is blocked."""
+        order = _order(status='preparing', stock_deducted=True)
+        prod = self._product('Cancel No Persist Latte')
+        item = _item(order, prod)
+
+        self.client.post(
+            self._change_url(order),
+            _order_payload(order, status='cancelled')
+            | _inline_payload(order, [item]),
+        )
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'preparing')
+
+    # ── Invalid (non-cancel) status transition ────────────────────────────────
+
+    def test_invalid_transition_shows_admin_error_message(self):
+        """An invalid status jump (ready → awaiting_payment) must show an error."""
+        order = _order(status='ready', is_paid=True)
+        prod = self._product('Invalid Trans Latte')
+        item = _item(order, prod)
+
+        response = self.client.post(
+            self._change_url(order),
+            _order_payload(order, status='awaiting_payment')
+            | _inline_payload(order, [item]),
+            follow=True,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        messages = list(response.context['messages'])
+        error_texts = [str(m) for m in messages if m.level_tag == 'error']
+        self.assertTrue(
+            any('status' in t.lower() or 'blocked' in t.lower() or 'transition' in t.lower()
+                for t in error_texts),
+            f'Expected a transition-blocked error message, got: {error_texts}',
+        )
+
+    def test_invalid_transition_does_not_persist(self):
+        """Status must remain unchanged when an invalid transition is blocked."""
+        order = _order(status='ready', is_paid=True)
+        prod = self._product('Invalid Trans No Persist Latte')
+        item = _item(order, prod)
+
+        self.client.post(
+            self._change_url(order),
+            _order_payload(order, status='awaiting_payment')
+            | _inline_payload(order, [item]),
+        )
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'ready')
+
+    # ── Valid transitions still work ──────────────────────────────────────────
+
+    def test_valid_transition_awaiting_to_preparing_succeeds(self):
+        """awaiting_payment → preparing is valid and must save without error."""
+        order = _order(status='awaiting_payment', is_paid=True)
+        prod = self._product('Valid Trans Latte')
+        item = _item(order, prod)
+
+        response = self.client.post(
+            self._change_url(order),
+            _order_payload(order, status='preparing')
+            | _inline_payload(order, [item]),
+            follow=True,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'preparing')
+        messages = list(response.context['messages'])
+        error_texts = [str(m) for m in messages if m.level_tag == 'error']
+        self.assertEqual(error_texts, [],
+                         f'No error expected for valid transition, got: {error_texts}')
+
+    def test_valid_transition_preparing_to_ready_succeeds(self):
+        """preparing → ready is valid and must save without error."""
+        order = _order(status='preparing', is_paid=True)
+        prod = self._product('Valid Trans Ready Latte')
+        item = _item(order, prod)
+
+        response = self.client.post(
+            self._change_url(order),
+            _order_payload(order, status='ready')
+            | _inline_payload(order, [item]),
+            follow=True,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'ready')
+        messages = list(response.context['messages'])
+        error_texts = [str(m) for m in messages if m.level_tag == 'error']
+        self.assertEqual(error_texts, [],
+                         f'No error expected for valid transition, got: {error_texts}')
+
+    # ── Existing inventory behaviour ──────────────────────────────────────────
+
+    def test_stock_deducted_unchanged_after_blocked_cancel(self):
+        """Blocking a cancellation must not alter stock_deducted."""
+        order = _order(status='preparing', stock_deducted=True)
+        prod = self._product('Stock Deducted Latte')
+        item = _item(order, prod)
+
+        self.client.post(
+            self._change_url(order),
+            _order_payload(order, status='cancelled')
+            | _inline_payload(order, [item]),
+        )
+
+        order.refresh_from_db()
+        self.assertTrue(order.stock_deducted)
+
+    def test_stock_deducted_unchanged_after_invalid_transition(self):
+        """Blocking an invalid transition must not alter stock_deducted."""
+        order = _order(status='ready', stock_deducted=True, is_paid=True)
+        prod = self._product('Stock Deducted Invalid Latte')
+        item = _item(order, prod)
+
+        self.client.post(
+            self._change_url(order),
+            _order_payload(order, status='awaiting_payment')
+            | _inline_payload(order, [item]),
+        )
+
+        order.refresh_from_db()
+        self.assertTrue(order.stock_deducted)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 6. Task 2 — Terminal read-only field coverage
+#
+# Every editable Order field must appear in _ORDER_READONLY_TERMINAL so that
+# completed and cancelled orders are fully locked in Django Admin.
+# ═════════════════════════════════════════════════════════════════════════════
+
+class TerminalReadonlyFieldCoverageTests(TestCase):
+    """_ORDER_READONLY_TERMINAL must cover all editable Order model fields.
+
+    This test class verifies:
+    - Completed and cancelled orders expose _ORDER_READONLY_TERMINAL as their
+      readonly_fields list.
+    - Each field that was added in the Task 2 fix (paid_at, gcash_status,
+      gcash_reference, gcash_notes, gcash_submitted_at, gcash_verified_at,
+      gcash_verified_by) is present and read-only on terminal orders.
+    - Active orders are unaffected.
+    - GCash proof remains read-only on all orders.
+    - Existing inline restrictions remain intact.
+    """
+
+    def setUp(self):
+        from django.contrib.admin.sites import AdminSite
+        self.site = AdminSite()
+        self.root = _superuser('terminal_ro_root')
+        self.client.force_login(self.root)
+        self.category = _category('Terminal RO Drinks')
+
+    def _model_admin(self):
+        return OrderAdmin(Order, self.site)
+
+    def _request(self):
+        return _admin_request(self.root)
+
+    # ── New fields are present in _ORDER_READONLY_TERMINAL ────────────────────
+
+    def test_paid_at_in_terminal_readonly(self):
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL
+        self.assertIn('paid_at', _ORDER_READONLY_TERMINAL)
+
+    def test_gcash_status_in_terminal_readonly(self):
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL
+        self.assertIn('gcash_status', _ORDER_READONLY_TERMINAL)
+
+    def test_gcash_reference_in_terminal_readonly(self):
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL
+        self.assertIn('gcash_reference', _ORDER_READONLY_TERMINAL)
+
+    def test_gcash_notes_in_terminal_readonly(self):
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL
+        self.assertIn('gcash_notes', _ORDER_READONLY_TERMINAL)
+
+    def test_gcash_submitted_at_in_terminal_readonly(self):
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL
+        self.assertIn('gcash_submitted_at', _ORDER_READONLY_TERMINAL)
+
+    def test_gcash_verified_at_in_terminal_readonly(self):
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL
+        self.assertIn('gcash_verified_at', _ORDER_READONLY_TERMINAL)
+
+    def test_gcash_verified_by_in_terminal_readonly(self):
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL
+        self.assertIn('gcash_verified_by', _ORDER_READONLY_TERMINAL)
+
+    # ── Completed order: get_readonly_fields returns _ORDER_READONLY_TERMINAL ─
+
+    def test_completed_order_gets_terminal_readonly_list(self):
+        order = _order(status='completed')
+        ma = self._model_admin()
+        req = self._request()
+        readonly = ma.get_readonly_fields(req, order)
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL
+        self.assertEqual(list(readonly), _ORDER_READONLY_TERMINAL)
+
+    def test_completed_order_gcash_fields_are_readonly(self):
+        order = _order(status='completed')
+        ma = self._model_admin()
+        req = self._request()
+        readonly = ma.get_readonly_fields(req, order)
+        for field in ('paid_at', 'gcash_status', 'gcash_reference', 'gcash_notes',
+                      'gcash_submitted_at', 'gcash_verified_at', 'gcash_verified_by'):
+            self.assertIn(field, readonly,
+                          f'Expected {field!r} to be read-only on completed order')
+
+    # ── Cancelled order: get_readonly_fields returns _ORDER_READONLY_TERMINAL ─
+
+    def test_cancelled_order_gets_terminal_readonly_list(self):
+        order = _order(status='cancelled')
+        ma = self._model_admin()
+        req = self._request()
+        readonly = ma.get_readonly_fields(req, order)
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL
+        self.assertEqual(list(readonly), _ORDER_READONLY_TERMINAL)
+
+    def test_cancelled_order_gcash_fields_are_readonly(self):
+        order = _order(status='cancelled')
+        ma = self._model_admin()
+        req = self._request()
+        readonly = ma.get_readonly_fields(req, order)
+        for field in ('paid_at', 'gcash_status', 'gcash_reference', 'gcash_notes',
+                      'gcash_submitted_at', 'gcash_verified_at', 'gcash_verified_by'):
+            self.assertIn(field, readonly,
+                          f'Expected {field!r} to be read-only on cancelled order')
+
+    # ── Active order: not locked down to terminal list ────────────────────────
+
+    def test_active_order_does_not_use_terminal_readonly_list(self):
+        """Preparing orders must not be over-locked — they need editable status."""
+        order = _order(status='preparing')
+        ma = self._model_admin()
+        req = self._request()
+        readonly = ma.get_readonly_fields(req, order)
+        from apps.orders.admin import _ORDER_READONLY_TERMINAL, _ORDER_READONLY_BASE
+        self.assertEqual(list(readonly), _ORDER_READONLY_BASE)
+        self.assertNotEqual(list(readonly), _ORDER_READONLY_TERMINAL)
+
+    # ── GCash proof always read-only ──────────────────────────────────────────
+
+    def test_gcash_proof_read_only_on_active_order(self):
+        order = _order(status='preparing')
+        ma = self._model_admin()
+        req = self._request()
+        self.assertIn('gcash_proof', ma.get_readonly_fields(req, order))
+
+    def test_gcash_proof_read_only_on_terminal_order(self):
+        for status in ('completed', 'cancelled'):
+            with self.subTest(status=status):
+                order = _order(status=status)
+                ma = self._model_admin()
+                req = self._request()
+                self.assertIn('gcash_proof', ma.get_readonly_fields(req, order))
+
+    # ── Crafted POST cannot change GCash fields on a terminal order ───────────
+
+    def test_crafted_post_cannot_change_gcash_status_on_completed_order(self):
+        prod = _product(self.category, name='Terminal GCash Latte')
+        order = _order(status='completed', is_paid=True)
+        item = _item(order, prod)
+        url = reverse('admin:orders_order_change', args=[order.pk])
+
+        self.client.post(
+            url,
+            _order_payload(order, gcash_status='verified')
+            | _inline_payload(order, [item]),
+        )
+
+        order.refresh_from_db()
+        self.assertEqual(order.gcash_status, 'none')
+
+    def test_crafted_post_cannot_change_gcash_reference_on_cancelled_order(self):
+        prod = _product(self.category, name='Terminal GCash Ref Latte')
+        order = _order(status='cancelled')
+        item = _item(order, prod)
+        url = reverse('admin:orders_order_change', args=[order.pk])
+
+        self.client.post(
+            url,
+            _order_payload(order, gcash_reference='FORGED-REF')
+            | _inline_payload(order, [item]),
+        )
+
+        order.refresh_from_db()
+        self.assertEqual(order.gcash_reference, '')
+
+    # ── Existing inline restrictions intact ───────────────────────────────────
+
+    def test_terminal_order_inline_has_no_change_permission(self):
+        order = _order(status='completed')
+        inline = OrderItemInline(Order, self.site)
+        req = self._request()
+        self.assertFalse(inline.has_change_permission(req, order))
+
+    def test_active_order_inline_has_change_permission(self):
+        order = _order(status='preparing')
+        inline = OrderItemInline(Order, self.site)
+        req = self._request()
+        self.assertTrue(inline.has_change_permission(req, order))

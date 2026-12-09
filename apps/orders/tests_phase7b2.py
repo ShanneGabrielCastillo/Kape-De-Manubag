@@ -107,9 +107,14 @@ class POSFrozenStockLeakTests(TestCase):
         card = self._card_fragment(html, product.pk)
         self.assertNotIn('pos-item--out', card)
         self.assertNotIn('data-out="1"', card)
-        self.assertIn('handlePosAdd', card)
         self.assertIn('data-stock="10"', card)   # derived 100/10 = 10, not frozen 0
         self.assertIn('data-tracking-mode="ingredient"', card)
+        # Stage 2 moved click handling out of the card: no inline handler may
+        # appear (XSS safety), the wiring lives once in the page script.
+        self.assertNotIn('onclick=', card)
+        self.assertIn("querySelectorAll('.pos-item[data-product-id]')", html)
+        self.assertIn("el.addEventListener('click'", html)
+        self.assertIn('handlePosAdd(id, name, price, el)', html)
 
     def test_zero_derived_availability_is_unavailable(self):
         # Scenario 2: derived availability 0 (on_hand 5 < qty 10) → out card.
@@ -119,10 +124,13 @@ class POSFrozenStockLeakTests(TestCase):
         card = self._card_fragment(html, product.pk)
         self.assertIn('pos-item--out', card)
         self.assertIn('data-out="1"', card)
-        self.assertIn('showToast', card)
-        self.assertNotIn('handlePosAdd', card)
+        self.assertNotIn('onclick=', card)
         self.assertIn('data-stock="0"', card)   # derived floor(5/10) = 0
-        self.assertIn('data-stock="0"', card)
+        # The card is blocked at page level: the shared listener routes through
+        # handlePosAdd, which calls toastOutOfStock for out-of-stock cards.
+        self.assertIn("el.addEventListener('click'", html)
+        self.assertIn('handlePosAdd(id, name, price, el)', html)
+        self.assertIn('toastOutOfStock(name)', html)
 
     def test_incomplete_configuration_not_sellable(self):
         # Scenario 3: missing takeout rule → configuration incomplete →

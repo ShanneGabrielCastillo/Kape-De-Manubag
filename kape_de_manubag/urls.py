@@ -1,11 +1,12 @@
 """
 URL Configuration for Kape De Manubag System
 """
+import re
+
 from django.contrib import admin
-from django.urls import path, include
+from django.urls import path, include, re_path
 from django.conf import settings
-from django.conf.urls.static import static
-from kape_de_manubag import health
+from kape_de_manubag import health, media_views
 from apps.accounts.admin_login import admin_login
 
 urlpatterns = [
@@ -25,9 +26,39 @@ urlpatterns = [
     path('chatbot/', include('apps.chatbot.urls')),
     path('kitchen/', include('apps.kitchen.urls')),
     path('audit/', include('apps.audit.urls')),
-] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+]
+
+# Media serving.  django.conf.urls.static.static() is deliberately NOT used:
+# it is DEBUG-only and it would expose every subdirectory of MEDIA_ROOT,
+# including GCash payment screenshots and profile images.  The views in
+# media_views.py serve public media from an explicit directory allowlist and
+# private media only after authorization.  Both routes are registered in every
+# environment so behaviour is identical in development and production.
+#
+# NOTE: /private-media/ is the only URL a browser ever sees for private media.
+# media_views.private_media authorizes the request and streams the bytes back
+# from whichever private backend is configured (authenticated Cloudinary or the
+# local filesystem), so no Cloudinary URL -- signed or unsigned -- is ever
+# exposed to the client.
+_MEDIA_PATH_PREFIX = re.escape(settings.MEDIA_URL.lstrip('/'))
+_PRIVATE_MEDIA_PATH_PREFIX = re.escape(settings.PRIVATE_MEDIA_URL.lstrip('/'))
+
+urlpatterns += [
+    re_path(
+        rf'^{_MEDIA_PATH_PREFIX}(?P<path>.*)$',
+        media_views.public_media,
+        name='public_media',
+    ),
+    re_path(
+        rf'^{_PRIVATE_MEDIA_PATH_PREFIX}(?P<path>.*)$',
+        media_views.private_media,
+        name='private_media',
+    ),
+]
+
 # NOTE: /health/ is intentionally public and registered above; it must never
 # require authentication or expose sensitive information (see health.py).
+# /private-media/ is intentionally NOT exempt from MFA enforcement.
 
 # Customize admin site
 admin.site.site_header = "Kape De Manubag Admin"

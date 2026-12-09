@@ -12,6 +12,7 @@ from django.utils import timezone
 from django.conf import settings
 import django
 from apps.menu.models import Product
+from kape_de_manubag.storage import private_storage
 
 # ── Django version compatibility ──────────────────────────────────────────────
 # CheckConstraint used 'check=' before Django 5.1 and 'condition=' from 5.1+.
@@ -139,8 +140,12 @@ class Order(models.Model):
         default='',
         help_text='GCash reference number submitted by the customer.',
     )
+    # Payment screenshots are customer-private: stored on the private
+    # backend (authenticated Cloudinary assets / non-public local files) and
+    # served only to cashiers and administrators.  See kape_de_manubag/storage.py.
     gcash_proof = models.ImageField(
         upload_to='gcash_proofs/',
+        storage=private_storage,
         blank=True,
         null=True,
         help_text='Optional payment screenshot uploaded by the customer.',

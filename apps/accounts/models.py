@@ -11,6 +11,8 @@ from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
 
+from kape_de_manubag.storage import private_storage
+
 
 LAST_ADMIN_ERROR = (
     'Cannot remove the last administrator account. '
@@ -30,7 +32,11 @@ class CustomUser(AbstractUser):
 
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='customer')
     phone = models.CharField(max_length=15, blank=True, null=True)
-    profile_image = models.ImageField(upload_to='profiles/', blank=True, null=True)
+    # Avatars are private: any authenticated user may view them, anonymous
+    # visitors may not.  See kape_de_manubag/storage.py.
+    profile_image = models.ImageField(
+        upload_to='profiles/', storage=private_storage, blank=True, null=True,
+    )
     profile_image_filename = models.CharField(
         max_length=255, blank=True, default='',
         help_text='Original filename of the uploaded profile image (user-facing display only).'

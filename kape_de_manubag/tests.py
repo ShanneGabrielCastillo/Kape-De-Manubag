@@ -8,14 +8,20 @@ test client (``BaseContext.__copy__``), while the live server renders pages
 fine. URL resolution/reversal and the health endpoint (pure JSON, no
 template) are therefore used to prove route integrity.
 """
+from pathlib import Path
 from unittest import mock
 
-from django.test import SimpleTestCase, TestCase
+from django.conf import settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import resolve, reverse
 
 from kape_de_manubag import health
 
 
+# Point STATIC_ROOT at the existing non-empty source static/ directory so the
+# health endpoint's production static check sees assets under the test runner
+# (DiscoverRunner forces DEBUG=False, and staticfiles/ is not collected here).
+@override_settings(STATIC_ROOT=Path(settings.BASE_DIR) / "static")
 class HealthCheckTests(TestCase):
     def test_health_endpoint_returns_ok(self):
         response = self.client.get('/health/')

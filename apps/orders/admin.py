@@ -22,15 +22,22 @@ _TERMINAL_STATUSES = frozenset({'completed', 'cancelled'})
 _ORDER_READONLY_BASE = [
     'order_number', 'created_at', 'cancelled_at', 'stock_deducted',
     'request_token', 'tracking_token',
+    # The GCash screenshot is evidence attached to the payment.  It is
+    # viewable here (the widget renders a link) but never replaceable or
+    # removable through the admin form -- only the customer submission flow
+    # may write it.
+    'gcash_proof',
 ]
 _ORDER_READONLY_TERMINAL = [
     'order_number', 'customer_name', 'customer_phone', 'table_number',
     'order_type', 'status', 'notes',
     'subtotal', 'discount', 'packaging_fee', 'total',
-    'is_paid', 'payment_method', 'amount_paid', 'change_amount',
+    'is_paid', 'paid_at', 'payment_method', 'amount_paid', 'change_amount',
     'stock_deducted', 'request_token', 'tracking_token', 'cashier',
     'created_at', 'updated_at', 'completed_at', 'cancelled_at',
     'queue_number', 'queued_at', 'ready_at',
+    'gcash_proof', 'gcash_status', 'gcash_reference', 'gcash_notes',
+    'gcash_submitted_at', 'gcash_verified_at', 'gcash_verified_by',
 ]
 
 
@@ -177,7 +184,6 @@ class OrderAdmin(admin.ModelAdmin):
             return
 
         new_status = obj.status
-        error_message = None
 
         try:
             with transaction.atomic():
@@ -201,12 +207,14 @@ class OrderAdmin(admin.ModelAdmin):
                     # Revert the in-memory change so super().save_model() below
                     # writes back the original status, not 'cancelled'.
                     obj.status = original_status
-                    error_message = (
+                    super().save_model(request, obj, form, change)
+                    self.message_user(
+                        request,
                         'Direct cancellation is not permitted from the Admin change '
                         'form.  Use the "Cancel Order" button to open the cancellation '
-                        'workflow, which collects the required disposition data.'
+                        'workflow, which collects the required disposition data.',
+                        level='error',
                     )
-                    super().save_model(request, obj, form, change)
                     return
 
                 # ── Validate non-cancel transition ────────────────────────
@@ -214,10 +222,12 @@ class OrderAdmin(admin.ModelAdmin):
                     validate_status_transition(original_status, new_status, order=locked)
                 except ValueError as e:
                     obj.status = original_status
-                    error_message = (
-                        f'Status change blocked: {e} The status was not changed.'
-                    )
                     super().save_model(request, obj, form, change)
+                    self.message_user(
+                        request,
+                        f'Status change blocked: {e} The status was not changed.',
+                        level='error',
+                    )
                     return
 
                 # ── Call coordinator before saving ────────────────────────
@@ -229,13 +239,12 @@ class OrderAdmin(admin.ModelAdmin):
                 super().save_model(request, obj, form, change)
 
         except Exception as e:
-            error_message = (
+            self.message_user(
+                request,
                 f'Status change failed due to an inventory error: {e} '
-                'The status was not changed.'
+                'The status was not changed.',
+                level='error',
             )
-
-        if error_message:
-            self.message_user(request, error_message, level='error')
 
 
 @admin.register(Cart)

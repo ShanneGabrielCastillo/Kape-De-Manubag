@@ -10,6 +10,8 @@ from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
+from kape_de_manubag.media_config import cloudinary_config_present
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Load environment variables from the project's .env file (if present).
@@ -272,7 +274,10 @@ _cloudinary_values = (
     CLOUDINARY_STORAGE['API_KEY'],
     CLOUDINARY_STORAGE['API_SECRET'],
 )
-_cloudinary_configured = all(_cloudinary_values)
+# The all-or-none predicate is shared with kape_de_manubag.storage so the
+# public backend selected here and the private backend selected by the model
+# fields can never disagree about whether Cloudinary is configured.
+_cloudinary_configured = cloudinary_config_present(CLOUDINARY_STORAGE)
 _cloudinary_partially_configured = (
     any(_cloudinary_values) and not _cloudinary_configured
 )
@@ -320,6 +325,15 @@ STORAGES = {
 # ── Media files (uploaded images) ────────────────────────────────────────────
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+
+# Private media (GCash proofs, profile images) uses its own URL prefix so it
+# can never be reached through the public media route.  This is the ONLY URL a
+# browser ever sees for a private image: media_views.private_media authorizes
+# the request and streams the bytes back through Django, so authenticated
+# Cloudinary assets are never delivered to the client directly (no signed or
+# unsigned Cloudinary URL appears in HTML, JSON or headers).
+# Access is enforced by kape_de_manubag/media_views.py, never by this prefix.
+PRIVATE_MEDIA_URL = '/private-media/'
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
