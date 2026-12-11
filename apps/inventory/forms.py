@@ -617,12 +617,70 @@ class RecipeForm(forms.ModelForm):
             Product.objects.filter(is_active=True).order_by('name')
         )
 
+        # Products without size variations (Product.has_sizes=False) only ever
+        # have one recipe: the canonical Regular size (Recipe.SIZE_NONE). The
+        # map below is rendered as JSON so the template's JS can switch the
+        # Size control when the product selection changes.
+        self._product_size_flags = {
+            str(pk): has_sizes
+            for pk, has_sizes in self.fields['product'].queryset.values_list(
+                'pk', 'has_sizes',
+            )
+        }
+        if self.product_has_sizes is False:
+            # No size choice to make: default to Regular and stop requiring it.
+            self.fields['size'].required = False
+            self.fields['size'].initial = _Recipe.SIZE_NONE
+            if not self.is_bound:
+                self.initial.setdefault('size', _Recipe.SIZE_NONE)
+
+    # ── Size-control helpers (used by the template and its JS) ────────────────
+
+    def _selected_product_pk(self):
+        """The currently selected product's pk as a string, or None."""
+        if self.is_bound:
+            raw = self.data.get(self.add_prefix('product'))
+        else:
+            raw = self.initial.get('product')
+            if not raw:
+                raw = getattr(self.instance, 'product_id', None)
+        if raw in (None, ''):
+            return None
+        return str(getattr(raw, 'pk', raw))
+
+    @property
+    def product_has_sizes(self):
+        """True/False for the selected product; None when none is selected."""
+        pk = self._selected_product_pk()
+        if pk is None:
+            return None
+        return self._product_size_flags.get(pk)
+
+    @property
+    def size_is_fixed(self):
+        """True when the size is pinned to Regular (product has no sizes)."""
+        return self.product_has_sizes is False
+
+    @property
+    def product_size_flags(self):
+        """JSON-serialisable {product pk (str): has_sizes} map for the JS."""
+        return dict(self._product_size_flags)
+
     def clean(self):
         cleaned = super().clean()
         product = cleaned.get('product')
         size    = cleaned.get('size')
         scope   = cleaned.get('order_type_scope')
         revision = cleaned.get('revision')
+
+        if product is not None and not product.has_sizes:
+            # Products without size variations must always resolve to the
+            # canonical Regular size, whatever the POST contained (a stale
+            # value left in a hidden select, or a hand-crafted request).
+            size = _Recipe.SIZE_NONE
+            cleaned['size'] = size
+        elif product is not None and not size:
+            self.add_error('size', 'Select a size for this product.')
 
         if product and size and scope and revision:
             # Reject duplicate (product, size, scope, revision).
@@ -919,5 +977,133 @@ class ProductPackagingRuleForm(forms.Form):
         if not no_packaging and not profile_id:
             raise forms.ValidationError(
                 'Either select an approved profile or check "No packaging required".'
+            )
+        return cleaned
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Phase 3-3B — Purchase unit (UnitConversion) management form
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class PurchaseUnitForm(forms.ModelForm):
+    """Create or edit a purchase-unit conversion for an inventory item.
+
+    Eligibility contract mirrored from the purchase flow:
+
+    * the inventory item must be ACTIVE to receive a new conversion — an
+      inactive item is never purchasable, so configuring purchase units for
+      it is deferred until it is reactivated (the item itself stays
+      selectable on EDIT so an existing conversion remains manageable);
+    * ``conversion_factor`` is the quantity of the item's BASE UNIT contained
+      in ONE purchase unit (1 kg = 1000 g → factor 1000). It is positive and
+      server-controlled: the purchase screen never accepts a factor from the
+      client, it always re-resolves this row;
+    * duplicate units for the same item are rejected case-insensitively here
+      so the DB's ``conv_unique_unit_per_item`` constraint surfaces as a form
+      error instead of an IntegrityError page.
+    """
+
+    class Meta:
+        model = _UnitConversion
+        fields = ['inventory_item', 'purchase_unit', 'conversion_factor',
+                  'is_active', 'notes']
+        widgets = {
+            'inventory_item': forms.Select(attrs={'class': 'form-control'}),
+            'purchase_unit': forms.TextInput(attrs={
+                'class': 'form-control',
+                'placeholder': 'e.g. kg, L, box, pack',
+            }),
+            'conversion_factor': forms.NumberInput(attrs={
+                'class': 'form-control',
+                'step': '0.0001',
+                'min': '0.0001',
+                'placeholder': '1000.0000',
+            }),
+            'notes': forms.Textarea(attrs={
+                'class': 'form-control', 'rows': 2,
+                'placeholder': 'Optional note (e.g. supplier pack size).',
+            }),
+        }
+        labels = {
+            'inventory_item': 'Inventory Item',
+            'purchase_unit': 'Purchase Unit',
+            'conversion_factor': 'Conversion Factor',
+            'is_active': 'Active',
+            'notes': 'Notes',
+        }
+        help_texts = {
+            'inventory_item': (
+                'Only active ingredient and packaging items are listed.'
+            ),
+            'purchase_unit': (
+                'Name of the unit the item is bought in (e.g. "kg", "L", '
+                '"box"). Case-insensitively unique per item.'
+            ),
+            'conversion_factor': (
+                'How many of the item\'s BASE UNIT are contained in ONE '
+                'purchase unit. Example: base unit g, purchase unit kg → '
+                'factor 1000, because 1 kg = 1000 g.'
+            ),
+            'is_active': (
+                'Inactive conversions are hidden from the Record Purchase '
+                'screen and from purchase submission.'
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        item_qs = (_InventoryItem.objects
+                   .filter(is_active=True)
+                   .order_by('item_type', 'name'))
+        if self.instance and self.instance.pk:
+            # Editing: keep the bound item selectable even if it has since
+            # been deactivated, so an existing conversion can still be
+            # managed. The item itself is rendered disabled (see below)
+            # because moving a factor between items would silently change
+            # what it means.
+            item_qs = _InventoryItem.objects.filter(
+                Q(is_active=True) | Q(pk=self.instance.inventory_item_id),
+            ).order_by('item_type', 'name')
+            self.fields['inventory_item'].disabled = True
+        self.fields['inventory_item'].queryset = item_qs
+
+    def clean_purchase_unit(self):
+        unit = (self.cleaned_data.get('purchase_unit') or '').strip()
+        if not unit:
+            raise forms.ValidationError('Purchase unit cannot be empty.')
+        return unit
+
+    def clean_conversion_factor(self):
+        from decimal import Decimal
+        factor = self.cleaned_data.get('conversion_factor')
+        if factor is None or factor <= Decimal('0'):
+            raise forms.ValidationError(
+                'Conversion factor must be greater than zero.')
+        return factor
+
+    def clean(self):
+        from django.db.models.functions import Lower
+        cleaned = super().clean()
+        item = cleaned.get('inventory_item')
+        if item is None and self.instance and self.instance.pk:
+            # The item select is disabled on edit; the bound instance keeps
+            # the authoritative pairing.
+            item = self.instance.inventory_item
+            cleaned['inventory_item'] = item
+        unit = cleaned.get('purchase_unit')
+        if item is None or not unit:
+            return cleaned
+        duplicates = _UnitConversion.objects.filter(
+            inventory_item=item,
+        ).annotate(unit_lower=Lower('purchase_unit')).filter(
+            unit_lower=unit.lower(),
+        )
+        if self.instance and self.instance.pk:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise forms.ValidationError(
+                f'A purchase unit "{unit}" is already configured for '
+                f'"{item.name}". Choose a different unit name.'
             )
         return cleaned

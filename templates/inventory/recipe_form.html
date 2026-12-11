@@ -1,4 +1,5 @@
 {% extends "base_admin.html" %}
+{% load static %}
 {% block page_title %}{{ title }}{% endblock %}
 
 {% block content %}
@@ -23,13 +24,28 @@
   <div class="card-body">
     <form method="post" novalidate>
       {% csrf_token %}
+      {{ form.product_size_flags|json_script:"recipe-product-size-flags" }}
       {% for field in form %}
-      <div class="form-group" style="margin-bottom:1rem">
-        <label for="{{ field.id_for_label }}" class="form-label">{{ field.label }}{% if field.field.required %} <span style="color:#e74c3c">*</span>{% endif %}</label>
-        {{ field }}
-        {% if field.help_text %}<div class="form-text text-muted" style="font-size:0.8rem;margin-top:2px">{{ field.help_text }}</div>{% endif %}
-        {% for err in field.errors %}<div class="text-danger" style="font-size:0.82rem;color:#e74c3c">{{ err }}</div>{% endfor %}
-      </div>
+        {% if field.name == 'size' %}
+        <div class="form-group" style="margin-bottom:1rem" id="recipe-size-group">
+          <label for="{{ field.id_for_label }}" class="form-label">{{ field.label }}{% if field.field.required %} <span style="color:#e74c3c">*</span>{% endif %}</label>
+          <div id="recipe-size-select-wrap"{% if form.size_is_fixed %} hidden{% endif %}>
+            {{ field }}
+            {% if field.help_text %}<div class="form-text text-muted" style="font-size:0.8rem;margin-top:2px">{{ field.help_text }}</div>{% endif %}
+          </div>
+          {# Product has no size variations: the size is always Regular. #}
+          <div id="recipe-size-fixed" class="form-control" aria-live="polite"{% if not form.size_is_fixed %} hidden{% endif %}>Regular (Default)</div>
+          <div id="recipe-size-fixed-hint" class="form-text text-muted" style="font-size:0.8rem;margin-top:2px"{% if not form.size_is_fixed %} hidden{% endif %}>This product has no size variations, so its recipe always uses the Regular size.</div>
+          {% for err in field.errors %}<div class="text-danger" style="font-size:0.82rem;color:#e74c3c">{{ err }}</div>{% endfor %}
+        </div>
+        {% else %}
+        <div class="form-group" style="margin-bottom:1rem">
+          <label for="{{ field.id_for_label }}" class="form-label">{{ field.label }}{% if field.field.required %} <span style="color:#e74c3c">*</span>{% endif %}</label>
+          {{ field }}
+          {% if field.help_text %}<div class="form-text text-muted" style="font-size:0.8rem;margin-top:2px">{{ field.help_text }}</div>{% endif %}
+          {% for err in field.errors %}<div class="text-danger" style="font-size:0.82rem;color:#e74c3c">{{ err }}</div>{% endfor %}
+        </div>
+        {% endif %}
       {% endfor %}
       {% if form.non_field_errors %}
       <div class="text-danger" style="margin-bottom:1rem">
@@ -47,4 +63,8 @@
     </form>
   </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'js/recipe-form.js' %}"></script>
 {% endblock %}
