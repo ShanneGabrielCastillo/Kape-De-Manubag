@@ -1358,6 +1358,83 @@ class SidebarJSRegressionTest(TestCase):
         )
 
 
+class SidebarScrollPersistenceTests(TestCase):
+    """Contract tests for sidebar scroll-position persistence.
+
+    The usability bug: every sidebar link is a full page navigation, so the
+    freshly rendered sidebar nav restarted at the top on each page. The fix
+    is a dedicated, dependency-injected module (static/js/sidebar-scroll.js,
+    loaded by templates/base.html) that saves the scroll offset of the
+    sidebar's actual scroll container on pagehide/sidebar-link click and
+    restores it on the next page load. Browser behaviour itself is covered
+    by static/js/tests/sidebar-scroll.test.js (node --test); these tests pin
+    the server-rendered contract and the module's safety rails.
+    """
+
+    def setUp(self):
+        self.admin = _create_user('sidebar_scroll_admin', 'admin')
+        self.client.force_login(self.admin)
+
+    def _project_file(self, *rel):
+        import os
+        path = os.path.join(
+            os.path.dirname(__file__),   # apps/dashboard/
+            '..', '..',                   # project root
+            *rel,
+        )
+        return os.path.normpath(path)
+
+    def _module_source(self):
+        with open(self._project_file('static', 'js', 'sidebar-scroll.js'),
+                  'r', encoding='utf-8') as fh:
+            return fh.read()
+
+    def test_staff_page_loads_the_persistence_script(self):
+        from django.urls import reverse
+        response = self.client.get(reverse('dashboard:index'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'js/sidebar-scroll.js')
+
+    def test_base_template_loads_persistence_after_main_js(self):
+        with open(self._project_file('templates', 'base.html'),
+                  'r', encoding='utf-8') as fh:
+            template = fh.read()
+        main_idx = template.find("static 'js/main.js'")
+        scroll_idx = template.find("static 'js/sidebar-scroll.js'")
+        self.assertNotEqual(main_idx, -1, 'base.html still loads main.js')
+        self.assertNotEqual(scroll_idx, -1,
+                            'base.html loads the sidebar-scroll module')
+        self.assertLess(main_idx, scroll_idx,
+                        'sidebar-scroll.js loads after main.js so the layout '
+                        'and drawer logic settle first')
+
+    def test_module_implements_save_and_restore_contract(self):
+        source = self._module_source()
+        for marker in (
+            'kdm_sidebar_scroll_nav',
+            'kdm_sidebar_scroll_wrapper',
+            "'pagehide'",
+            # The delegated capture-phase click save targets sidebar links
+            # through this constant (the literal closest() call uses it).
+            "LINK_SELECTOR = '.sidebar-link'",
+            'sessionStorage',
+            'capture: true',
+            '.sidebar-nav-wrapper',
+            '.sidebar-nav',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
+
+    def test_module_cannot_touch_drawer_or_main_page_scroll(self):
+        source = self._module_source()
+        # Only scrollTop may be written: no drawer classes, no body scroll
+        # lock, no scripted page scrolling — a saved offset must never force
+        # the mobile drawer open or move the content area.
+        for forbidden in ('classList', 'document.body', 'window.scrollTo'):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, source)
+
+
 class Phase73MovementWidgetTestBase(TestCase):
     """Shared fixtures for the Phase 7.3 movement widgets."""
 
