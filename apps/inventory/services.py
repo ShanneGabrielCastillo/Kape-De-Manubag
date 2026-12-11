@@ -490,6 +490,48 @@ def _compute_base_quantity(purchase_quantity, conversion_factor):
     return (qty * factor).quantize(Decimal('0.001'), rounding=ROUND_HALF_UP)
 
 
+def _lock_unit_conversions(uc_ids):
+    """Lock UnitConversion rows in ascending PK order.
+
+    Lock ordering (Rev 3 §H.1 extension for purchase-unit concurrency):
+      Level 3a — InventoryItem rows, ascending pk (existing, unchanged).
+      Level 3b — UnitConversion rows, ascending pk (new).
+
+    UnitConversion is a child of InventoryItem (FK), so acquiring
+    InventoryItem locks first, then UnitConversion locks, is consistent
+    with the parent-before-child rule and cannot create a cycle.
+
+    The management views (edit, deactivate, delete) acquire UnitConversion
+    locks but NOT InventoryItem locks, so they always wait on an in-progress
+    purchase rather than the other way around — no deadlock is possible.
+
+    On SQLite, select_for_update() is a no-op but the conditional-UPDATE
+    backstop in the write path maintains correctness.
+    """
+    from apps.inventory.models import UnitConversion as _UC
+
+    unique_ids = sorted(set(int(pk) for pk in uc_ids))
+    if not unique_ids:
+        return {}
+
+    rows = (
+        _UC.objects
+        .select_for_update()
+        .filter(pk__in=unique_ids)
+        .order_by('pk')
+    )
+    locked = {uc.pk: uc for uc in rows}
+
+    missing = [pk for pk in unique_ids if pk not in locked]
+    if missing:
+        raise PurchaseLineError(
+            f'UnitConversion pk(s) not found: {missing}. '
+            'The purchase unit may have been deleted since you loaded the form. '
+            'Please reload the Record Purchase page and try again.',
+        )
+    return locked
+
+
 def record_purchase(
     *,
     purchase_date,
@@ -529,10 +571,19 @@ def record_purchase(
         The date the stock was received.
     lines : list[dict]
         Each element must contain:
-          ``inventory_item_id`` : int   — PK of the InventoryItem
-          ``purchase_unit``     : str   — purchase unit name (snapshot)
-          ``purchase_quantity`` : Decimal or str — quantity in purchase_unit
-          ``conversion_factor`` : Decimal or str — factor from UnitConversion
+          ``inventory_item_id``  : int   — PK of the InventoryItem
+          ``purchase_unit``      : str   — purchase unit name (snapshot)
+          ``purchase_quantity``  : Decimal or str — quantity in purchase_unit
+          ``conversion_factor``  : Decimal or str — factor from UnitConversion
+        Required for concurrency-safe operation:
+          ``unit_conversion_id`` : int   — PK of the UnitConversion row.
+              When present, the service re-fetches and re-validates the
+              UnitConversion inside the write transaction (existence, ownership,
+              is_active) and uses its authoritative purchase_unit and
+              conversion_factor rather than trusting the view-layer values.
+              Legacy callers that omit this key continue to work using the
+              view-resolved values, but do not receive the race-condition
+              protection.
         Optional per-line keys:
           ``note``              : str   — staff note on this line
           ``reason_code``       : str   — machine-readable code
@@ -552,9 +603,10 @@ def record_purchase(
     Raises
     ------
     PurchaseLineError
-        A line references an inactive item, yields a non-positive
-        base_quantity, or contains an invalid purchase_quantity /
-        conversion_factor.
+        A line references an inactive item or conversion, yields a non-positive
+        base_quantity, contains an invalid purchase_quantity / conversion_factor,
+        or names a UnitConversion that no longer exists, is deactivated, or
+        belongs to a different inventory item.
     FractionalPcsError
         A 'pcs' item yields a fractional base_quantity after rounding.
     InventoryServiceError
@@ -619,6 +671,13 @@ def record_purchase(
             'base_quantity':     base_qty,
             'note':              line.get('note', ''),
             'reason_code':       line.get('reason_code', ''),
+            # Pass through the UnitConversion PK when the caller (view) supplies
+            # it; None for legacy service-only callers that omit it.
+            'unit_conversion_id': (
+                int(line['unit_conversion_id'])
+                if line.get('unit_conversion_id') is not None
+                else None
+            ),
         })
 
     # ── Atomic write block ────────────────────────────────────────────────────
@@ -642,6 +701,82 @@ def record_purchase(
         # Product locks), so they never invert the hierarchy.
         item_ids = [pl['inventory_item_id'] for pl in prepared_lines]
         locked   = lock_inventory_items(item_ids)
+
+        # ── Lock and re-validate UnitConversion rows (level 3b) ──────────────
+        # Lock conversions in ascending pk order AFTER InventoryItem locks so
+        # the acquisition order is consistent: InventoryItem (parent) always
+        # before UnitConversion (child).  This matches what purchase_unit_edit,
+        # _toggle_active, and _delete do — they lock UnitConversion alone but
+        # never InventoryItem — so purchases always wait on management writes,
+        # never the reverse, eliminating any deadlock opportunity.
+        #
+        # ``unit_conversion_id`` is set by the view when it resolved the
+        # conversion from the form submission.  Legacy callers that omit it
+        # (e.g. direct service tests) fall back to the view-layer factor and
+        # unit name, which is acceptable for those isolated test scenarios but
+        # does not carry the race-condition guarantee.
+        uc_ids = [
+            pl['unit_conversion_id']
+            for pl in prepared_lines
+            if pl.get('unit_conversion_id') is not None
+        ]
+        locked_ucs = _lock_unit_conversions(uc_ids) if uc_ids else {}
+
+        # For every line that supplied a unit_conversion_id, replace the
+        # view-resolved purchase_unit and conversion_factor with the
+        # authoritative values read under lock, and validate that the
+        # conversion still exists, belongs to the stated item, and is active.
+        for idx, pl in enumerate(prepared_lines):
+            uc_id = pl.get('unit_conversion_id')
+            if uc_id is None:
+                continue
+            uc = locked_ucs.get(uc_id)
+            # _lock_unit_conversions raises if the pk is missing, but guard
+            # defensively in case a caller passes a mixture.
+            if uc is None:
+                raise PurchaseLineError(
+                    f'Line {idx}: purchase unit (id={uc_id}) was not found. '
+                    'It may have been deleted since you loaded the form. '
+                    'Please reload the Record Purchase page and try again.',
+                    line_index=idx,
+                )
+            if uc.inventory_item_id != pl['inventory_item_id']:
+                raise PurchaseLineError(
+                    f'Line {idx}: purchase unit "{uc.purchase_unit}" does not '
+                    f'belong to the submitted inventory item. '
+                    'The form submission may have been tampered with.',
+                    line_index=idx,
+                )
+            if not uc.is_active:
+                raise PurchaseLineError(
+                    f'Line {idx}: purchase unit "{uc.purchase_unit}" for '
+                    f'"{locked[pl["inventory_item_id"]].name}" has been '
+                    'deactivated since you loaded the form. '
+                    'Please reload the Record Purchase page and try again.',
+                    line_index=idx,
+                )
+            # Overwrite view-layer values with the authoritative locked row.
+            # This is the key step: even if the admin edited the factor
+            # between resolve_conversion() and now, the purchase uses the
+            # value that was current when this transaction committed.
+            pl['purchase_unit']     = uc.purchase_unit
+            pl['conversion_factor'] = uc.conversion_factor
+            # Re-compute base_quantity with the authoritative factor so the
+            # StockPurchaseItem snapshot and stock increment are always
+            # consistent with the locked configuration.
+            new_base_qty = _compute_base_quantity(
+                pl['purchase_quantity'], pl['conversion_factor'])
+            if new_base_qty <= Decimal('0'):
+                raise PurchaseLineError(
+                    f'Line {idx}: authoritative base_quantity is '
+                    f'{new_base_qty}, which is not positive.',
+                    line_index=idx,
+                )
+            item = locked[pl['inventory_item_id']]
+            if item.base_unit == InventoryItem.BASE_UNIT_PCS:
+                if new_base_qty % Decimal('1') != Decimal('0'):
+                    raise FractionalPcsError(item, new_base_qty)
+            pl['base_quantity'] = new_base_qty
 
         # ── Validate items under lock ─────────────────────────────────────────
         for idx, pl in enumerate(prepared_lines):

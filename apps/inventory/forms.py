@@ -574,6 +574,7 @@ from .models import (
     RecipeItem as _RecipeItem,
     PackagingProfileItem as _PackagingProfileItem,
     ProductPackagingRule as _ProductPackagingRule,
+    UnitConversion as _UnitConversion,
 )
 
 

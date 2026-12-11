@@ -1,0 +1,233 @@
+{% extends "base_admin.html" %}
+{% block page_title %}Purchase Units{% endblock %}
+
+{% block content %}
+
+{# ── Page header ──────────────────────────────────────────────────────────── #}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Purchase Units</h1>
+    <p class="page-subtitle">
+      Configure how each ingredient and packaging item is bought. A purchase unit
+      defines how many of the item&rsquo;s base unit ONE purchased unit contains
+      (e.g. 1&nbsp;kg&nbsp;=&nbsp;1000&nbsp;g).
+    </p>
+  </div>
+  <a href="{% url 'inventory:purchase_unit_create' %}" class="btn btn-primary">
+    <i data-lucide="plus" class="btn-icon" aria-hidden="true"></i>
+    Add Purchase Unit
+  </a>
+</div>
+
+{% if messages %}
+  {% for message in messages %}
+  <div class="alert {% if message.tags == 'error' %}alert-danger{% elif message.tags == 'success' %}alert-success{% else %}alert-warning{% endif %}" role="alert" style="margin-bottom:1rem">{{ message }}</div>
+  {% endfor %}
+{% endif %}
+
+{# ── Summary cards ────────────────────────────────────────────────────────── #}
+<div class="stats-grid">
+  <div class="stat-card">
+    <div class="stat-label">Configured Units</div>
+    <div class="stat-value">{{ conversions_total }}</div>
+    <div class="stat-sub">{{ conversions_active }} active</div>
+    <div class="stat-icon"><i data-lucide="ruler"></i></div>
+  </div>
+  <div class="stat-card {% if missing_count %}red{% endif %}">
+    <div class="stat-label">Items Missing a Purchase Unit</div>
+    <div class="stat-value">{{ missing_count }}</div>
+    <div class="stat-sub">Active items not yet purchasable</div>
+    <div class="stat-icon"><i data-lucide="triangle-alert"></i></div>
+  </div>
+</div>
+
+{# ── Configured purchase units ─────────────────────────────────────────────── #}
+<div class="card" style="margin-bottom:1.5rem">
+  <div class="table-wrapper">
+    <table class="table-purchase-units" data-mobile-cards="true">
+      <thead>
+        <tr>
+          <th data-role="primary">Inventory Item</th>
+          <th data-role="secondary">Type</th>
+          <th data-role="secondary">Base Unit</th>
+          <th data-role="secondary">Purchase Unit</th>
+          <th data-role="secondary">Conversion</th>
+          <th data-role="status">Status</th>
+          <th data-role="actions">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in conversions %}
+        <tr{% if not c.is_active %} style="opacity:0.55"{% endif %}>
+          <td style="font-weight:600">
+            {{ c.inventory_item.name }}
+            {% if c.notes %}
+              <div style="font-weight:400;font-size:0.78rem;color:#aaa;margin-top:2px">{{ c.notes|truncatechars:60 }}</div>
+            {% endif %}
+          </td>
+          <td>
+            {% if c.inventory_item.item_type == 'packaging' %}
+              <span class="badge badge-muted">Packaging</span>
+            {% else %}
+              <span class="badge badge-preparing">Ingredient</span>
+            {% endif %}
+          </td>
+          <td style="color:#666">{{ c.inventory_item.get_base_unit_display }}</td>
+          <td style="font-weight:600">{{ c.purchase_unit }}</td>
+          <td style="font-size:0.9rem;color:#666">
+            1 {{ c.purchase_unit }} = {{ c.conversion_factor }} {{ c.inventory_item.base_unit }}
+          </td>
+          <td>
+            {% if c.is_active %}
+              <span class="badge badge-ready">Active</span>
+            {% else %}
+              <span class="badge badge-cancelled">Inactive</span>
+            {% endif %}
+          </td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <a href="{% url 'inventory:purchase_unit_edit' c.pk %}" class="btn btn-sm btn-outline">Edit</a>
+              <button class="btn btn-sm btn-outline js-unit-toggle"
+                      data-url="{% url 'inventory:purchase_unit_toggle_active' c.pk %}"
+                      data-unit="{{ c.purchase_unit|escape }}"
+                      data-item="{{ c.inventory_item.name|escape }}"
+                      data-is-active="{{ c.is_active|yesno:'true,false' }}">
+                {% if c.is_active %}Deactivate{% else %}Reactivate{% endif %}
+              </button>
+              <button class="btn btn-sm js-unit-delete"
+                      data-url="{% url 'inventory:purchase_unit_delete' c.pk %}"
+                      data-unit="{{ c.purchase_unit|escape }}"
+                      data-item="{{ c.inventory_item.name|escape }}"
+                      style="background:transparent;border:2px solid var(--red-accent);color:var(--red-accent)">
+                Delete
+              </button>
+            </div>
+          </td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7" style="text-align:center;padding:48px 32px">
+            <i data-lucide="ruler" style="width:48px;height:48px;color:#ddd;display:block;margin:0 auto 12px" aria-hidden="true"></i>
+            <div style="font-weight:600;font-size:1rem;margin-bottom:8px">No purchase units configured yet</div>
+            <div style="color:#aaa;font-size:0.9rem;margin-bottom:20px">
+              Until a purchase unit exists for an item, that item cannot be
+              added to a recorded purchase.
+            </div>
+            <a href="{% url 'inventory:purchase_unit_create' %}" class="btn btn-primary">
+              <i data-lucide="plus" class="btn-icon" aria-hidden="true"></i>
+              Configure the first purchase unit
+            </a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{# ── Items still missing an active purchase unit ────────────────────────────── #}
+{% if missing_items %}
+<div class="card">
+  <div class="table-wrapper">
+    <table class="table-missing-units" data-mobile-cards="true">
+      <thead>
+        <tr>
+          <th data-role="primary">Inventory Item</th>
+          <th data-role="secondary">Type</th>
+          <th data-role="secondary">Base Unit</th>
+          <th data-role="actions">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in missing_items %}
+        <tr>
+          <td style="font-weight:600">{{ item.name }}</td>
+          <td>
+            {% if item.item_type == 'packaging' %}
+              <span class="badge badge-muted">Packaging</span>
+            {% else %}
+              <span class="badge badge-preparing">Ingredient</span>
+            {% endif %}
+          </td>
+          <td style="color:#666">{{ item.get_base_unit_display }}</td>
+          <td>
+            <a href="{% url 'inventory:purchase_unit_create' %}?item={{ item.pk }}" class="btn btn-sm btn-outline">
+              Configure purchase unit
+            </a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  'use strict';
+
+  function postUnit(url) {
+    return fetch(url, {
+      method: 'POST',
+      headers: {
+        'X-CSRFToken': '{{ csrf_token }}',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+    }).then(function (r) { return r.json().then(function (d) { return d; }); });
+  }
+
+  document.addEventListener('click', function (e) {
+    var toggle = e.target.closest('.js-unit-toggle');
+    if (toggle) {
+      var willDeactivate = toggle.dataset.isActive === 'true';
+      var unit = toggle.dataset.unit, item = toggle.dataset.item;
+      var msg = willDeactivate
+        ? `Purchase unit "${unit}" for "${item}" will stop appearing on the Record Purchase screen. Existing purchase history keeps its own snapshot.`
+        : `Purchase unit "${unit}" for "${item}" will become selectable on the Record Purchase screen again.`;
+      kdmConfirm(msg, {
+        title: willDeactivate ? `Deactivate "${unit}"?` : `Reactivate "${unit}"?`,
+        icon: willDeactivate ? '🚫' : '✅',
+        variant: willDeactivate ? 'danger' : 'default',
+        confirmLabel: willDeactivate ? 'Deactivate' : 'Reactivate',
+      }).then(function (ok) {
+        if (!ok) return;
+        postUnit(toggle.dataset.url).then(function (d) {
+          if (d.success) {
+            showToast(willDeactivate ? 'Purchase unit deactivated' : 'Purchase unit reactivated', 'success');
+            setTimeout(function () { location.reload(); }, 800);
+          } else {
+            showToast(d.message || d.error || 'Action failed', 'error', 7000);
+          }
+        }).catch(function () { showToast('Network error. Try again.', 'error'); });
+      });
+      return;
+    }
+
+    var del = e.target.closest('.js-unit-delete');
+    if (del) {
+      var unit2 = del.dataset.unit, item2 = del.dataset.item;
+      kdmConfirm(`Purchase unit "${unit2}" for "${item2}" will be permanently removed. Purchase history is not affected, but the unit cannot be selected for future purchases.`, {
+        title: `Delete "${unit2}"?`,
+        icon: '🗑️',
+        variant: 'danger',
+        confirmLabel: 'Delete',
+      }).then(function (ok) {
+        if (!ok) return;
+        postUnit(del.dataset.url).then(function (d) {
+          if (d.success) {
+            showToast('Purchase unit deleted', 'success');
+            setTimeout(function () { location.reload(); }, 800);
+          } else {
+            showToast(d.message || d.error || 'Action failed', 'error', 7000);
+          }
+        }).catch(function () { showToast('Network error. Try again.', 'error'); });
+      });
+    }
+  });
+})();
+</script>
+{% endblock extra_js %}

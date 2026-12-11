@@ -1,0 +1,154 @@
+{% extends "base_admin.html" %}
+{% block page_title %}{{ title }}{% endblock %}
+
+{% block content %}
+
+{# ── Page header ──────────────────────────────────────────────────────────── #}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ title }}</h1>
+    <p class="page-subtitle">
+      {% if conversion %}
+        Managing purchase unit "{{ conversion.purchase_unit }}" for
+        "{{ conversion.inventory_item.name }}".
+      {% else %}
+        Define how an ingredient or packaging item is bought and how its
+        purchase quantity converts into base units.
+      {% endif %}
+    </p>
+  </div>
+  <a href="{% url 'inventory:purchase_unit_list' %}" class="btn btn-outline">
+    <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
+    Back to Purchase Units
+  </a>
+</div>
+
+{% if messages %}
+  {% for message in messages %}
+  <div class="alert {% if message.tags == 'error' %}alert-danger{% elif message.tags == 'success' %}alert-success{% else %}alert-warning{% endif %}" role="alert" style="margin-bottom:1rem">{{ message }}</div>
+  {% endfor %}
+{% endif %}
+
+{% if form.non_field_errors %}
+<div class="alert alert-danger" role="alert" style="margin-bottom:24px">
+  {% for error in form.non_field_errors %}<span>{{ error }}</span>{% endfor %}
+</div>
+{% endif %}
+
+<form method="post" novalidate aria-label="Purchase unit form">
+  {% csrf_token %}
+
+  <div class="card" style="max-width:700px">
+    <div class="card-body">
+
+      {# Inventory item ─────────────────────────────────────────────────── #}
+      <div class="form-group{% if form.inventory_item.errors %} has-error{% endif %}">
+        <label class="form-label" for="{{ form.inventory_item.id_for_label }}">
+          {{ form.inventory_item.label }}
+          <span style="color:var(--red-accent)" aria-hidden="true">*</span>
+        </label>
+        {{ form.inventory_item }}
+        {% if form.inventory_item.errors %}
+          <p class="pf-field-error" role="alert">{{ form.inventory_item.errors.0 }}</p>
+        {% else %}
+          <p class="pf-help-text">{{ form.inventory_item.help_text }}</p>
+        {% endif %}
+        {% if conversion %}
+          <p class="pf-help-text">
+            The inventory item cannot be changed on an existing purchase unit —
+            a conversion factor is only meaningful for the item it was defined
+            against.
+          </p>
+        {% endif %}
+      </div>
+
+      {# Purchase unit + conversion factor — side by side ─────────────────── #}
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
+
+        <div class="form-group{% if form.purchase_unit.errors %} has-error{% endif %}">
+          <label class="form-label" for="{{ form.purchase_unit.id_for_label }}">
+            {{ form.purchase_unit.label }}
+            <span style="color:var(--red-accent)" aria-hidden="true">*</span>
+          </label>
+          {{ form.purchase_unit }}
+          {% if form.purchase_unit.errors %}
+            <p class="pf-field-error" role="alert">{{ form.purchase_unit.errors.0 }}</p>
+          {% else %}
+            <p class="pf-help-text">{{ form.purchase_unit.help_text }}</p>
+          {% endif %}
+        </div>
+
+        <div class="form-group{% if form.conversion_factor.errors %} has-error{% endif %}">
+          <label class="form-label" for="{{ form.conversion_factor.id_for_label }}">
+            {{ form.conversion_factor.label }}
+            <span style="color:var(--red-accent)" aria-hidden="true">*</span>
+          </label>
+          {{ form.conversion_factor }}
+          {% if form.conversion_factor.errors %}
+            <p class="pf-field-error" role="alert">{{ form.conversion_factor.errors.0 }}</p>
+          {% else %}
+            <p class="pf-help-text">{{ form.conversion_factor.help_text }}</p>
+          {% endif %}
+        </div>
+
+      </div>
+
+      {# Factor semantics explainer ────────────────────────────────────────── #}
+      <div class="alert alert-warning" role="note" style="margin-bottom:1rem;font-size:0.88rem">
+        The conversion factor is the number of the item&rsquo;s <strong>base unit</strong>
+        contained in <strong>one</strong> purchase unit. Example: base unit g, purchase
+        unit kg, factor 1000 — because one kg contains 1000 g. The factor is used by
+        the server when recording purchases; it is never taken from the browser.
+      </div>
+
+      {# Notes ────────────────────────────────────────────────────────────── #}
+      <div class="form-group{% if form.notes.errors %} has-error{% endif %}">
+        <label class="form-label" for="{{ form.notes.id_for_label }}">{{ form.notes.label }}</label>
+        {{ form.notes }}
+        {% if form.notes.errors %}
+          <p class="pf-field-error" role="alert">{{ form.notes.errors.0 }}</p>
+        {% endif %}
+      </div>
+
+      {# Active checkbox ────────────────────────────────────────────────────── #}
+      <div class="form-group" style="display:flex;align-items:center;gap:.5rem">
+        {{ form.is_active }}
+        <label for="{{ form.is_active.id_for_label }}" style="margin:0;cursor:pointer">
+          {{ form.is_active.label }}
+        </label>
+        {% if form.is_active.errors %}
+          <p class="pf-field-error" role="alert">{{ form.is_active.errors.0 }}</p>
+        {% endif %}
+      </div>
+      <p class="pf-help-text" style="margin-top:-8px">{{ form.is_active.help_text }}</p>
+
+      {# Submit row ────────────────────────────────────────────────────────── #}
+      <div style="display:flex;gap:.75rem;margin-top:24px;flex-wrap:wrap">
+        <button type="submit" class="btn btn-primary">
+          <i data-lucide="save" class="btn-icon" aria-hidden="true"></i>
+          Save Purchase Unit
+        </button>
+        <a href="{% url 'inventory:purchase_unit_list' %}" class="btn btn-outline">Cancel</a>
+      </div>
+
+    </div>{# /.card-body #}
+  </div>{# /.card #}
+
+</form>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+/* Responsive: collapse the side-by-side grid to a single column below 480px. */
+(function () {
+  var grid = document.querySelector('[style*="grid-template-columns:1fr 1fr"]');
+  function adjust() {
+    if (!grid) return;
+    grid.style.gridTemplateColumns =
+      window.innerWidth < 480 ? '1fr' : '1fr 1fr';
+  }
+  adjust();
+  window.addEventListener('resize', adjust);
+})();
+</script>
+{% endblock extra_js %}

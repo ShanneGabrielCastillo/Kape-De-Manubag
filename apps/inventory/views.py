@@ -20,6 +20,7 @@ from .forms import (
     PackagingItemForm,
     PurchaseHeaderForm,
     PurchaseLineForm,
+    PurchaseUnitForm,
 )
 from .services import (
     record_adjustment,
@@ -761,6 +762,11 @@ def purchase_create(request):
                         'purchase_unit':     uc.purchase_unit,
                         'purchase_quantity': lf.cleaned_data['purchase_quantity'],
                         'conversion_factor': uc.conversion_factor,
+                        # Pass the PK so record_purchase() can re-lock and
+                        # re-validate the conversion inside its write transaction,
+                        # catching races where an admin deletes or deactivates
+                        # the conversion after the view resolved it.
+                        'unit_conversion_id': uc.pk,
                         'note':              lf.cleaned_data.get('note', ''),
                     })
                 except Exception as exc:
@@ -890,6 +896,13 @@ def _render_purchase_create(request, header_form, line_forms, idempotency_key):
         'idempotency_key':   idempotency_key,
         'items_data':        items_data,
         'line_initial':      line_initial,
+        # Empty-state explanation: when no item is purchase-eligible the
+        # Item dropdown would otherwise render silently empty. The payload
+        # is the same eligibility source the JS builds options from, so
+        # this flag can never disagree with what the user sees.
+        'has_eligible_items': bool(items_data),
+        'can_manage_purchase_units': getattr(
+            request.user, 'is_admin_user', False),
     })
 
 
@@ -1675,3 +1688,267 @@ def recipe_config_status(request, product_pk):
         'matrix':  matrix,
         'order_types': order_types,
     })
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Purchase unit (UnitConversion) management UI
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purchase units are the configuration rows that make an inventory item
+# purchasable: an item appears in the Record Purchase Item dropdown only when
+# it is active AND has at least one active UnitConversion, and each submitted
+# purchase line is validated against the same row server-side (the conversion
+# factor is never accepted from the client). Until this section existed there
+# was no interface at all for creating these rows, which is why the dropdown
+# was empty even with a fully populated inventory.
+#
+# Permissions: configuration is admin-only (@admin_required). Cashiers keep
+# their existing read/use access to purchases but cannot change purchase
+# units, matching the admin-only treatment of other system configuration.
+
+
+@login_required
+@admin_required
+def purchase_unit_list(request):
+    """All configured purchase units, plus items still missing one.
+
+    Two tables:
+    - every UnitConversion with its item, type, base unit, factor and status;
+    - active inventory items with NO active purchase unit, so the gaps that
+      keep items out of the purchase dropdown are visible at a glance.
+    """
+    conversions = (
+        UnitConversion.objects
+        .select_related('inventory_item')
+        .order_by('inventory_item__item_type',
+                  'inventory_item__name', 'purchase_unit')
+    )
+    missing_items = (
+        InventoryItem.objects
+        .filter(is_active=True)
+        .annotate(active_units=Count(
+            'unit_conversions', filter=Q(unit_conversions__is_active=True)))
+        .filter(active_units=0)
+        .order_by('item_type', 'name')
+    )
+    conversions_total = conversions.count()
+    conversions_active = UnitConversion.objects.filter(is_active=True).count()
+    return render(request, 'inventory/purchase_unit_list.html', {
+        'conversions': conversions,
+        'missing_items': missing_items,
+        'conversions_total': conversions_total,
+        'conversions_active': conversions_active,
+        'missing_count': missing_items.count(),
+    })
+
+
+@login_required
+@admin_required
+def purchase_unit_create(request):
+    """Configure a purchase unit for an active inventory item.
+
+    GET accepts ``?item=<pk>`` to preselect the inventory item (the "items
+    missing a purchase unit" table links here with it). POST validates via
+    PurchaseUnitForm — positivity, case-insensitive uniqueness per item and
+    the active-item restriction are all enforced there, with the model's DB
+    constraint as the final race-condition backstop.
+    """
+    initial = {}
+    preselect = request.GET.get('item') if request.method == 'GET' else None
+    if preselect:
+        try:
+            item = InventoryItem.objects.get(pk=int(preselect), is_active=True)
+            initial['inventory_item'] = item
+        except (ValueError, InventoryItem.DoesNotExist):
+            pass
+
+    if request.method == 'POST':
+        form = PurchaseUnitForm(request.POST)
+        if form.is_valid():
+            try:
+                with transaction.atomic():
+                    conversion = form.save()
+                    log_action(
+                        request.user,
+                        'inventory.purchase_unit_create',
+                        conversion.inventory_item,
+                        detail=(
+                            f'purchase unit "{conversion.purchase_unit}" '
+                            f'(1 {conversion.purchase_unit} = '
+                            f'{conversion.conversion_factor} '
+                            f'{conversion.inventory_item.base_unit})'
+                        ),
+                    )
+            except IntegrityError:
+                messages.error(
+                    request,
+                    'Could not save the purchase unit due to a database '
+                    'conflict — this unit may already be configured for the '
+                    'item. Please check and try again.',
+                )
+                return render(request, 'inventory/purchase_unit_form.html', {
+                    'form': form,
+                    'title': 'Add Purchase Unit',
+                })
+            messages.success(
+                request,
+                f'Purchase unit "{conversion.purchase_unit}" configured for '
+                f'"{conversion.inventory_item.name}".',
+            )
+            return redirect('inventory:purchase_unit_list')
+    else:
+        form = PurchaseUnitForm(initial=initial)
+
+    return render(request, 'inventory/purchase_unit_form.html', {
+        'form': form,
+        'title': 'Add Purchase Unit',
+    })
+
+
+@login_required
+@admin_required
+def purchase_unit_edit(request, pk):
+    """Edit an existing purchase-unit conversion.
+
+    The inventory item itself is immutable here (the form renders it
+    disabled): a factor is only meaningful for the item and base unit it was
+    defined against, and re-pointing it would silently change purchase
+    receiving for a different item. Unit name, factor, status and notes stay
+    editable; historical purchases keep their own snapshots regardless.
+    """
+    conversion = get_object_or_404(
+        UnitConversion.objects.select_related('inventory_item'), pk=pk)
+
+    if request.method == 'POST':
+        form = PurchaseUnitForm(request.POST, instance=conversion)
+        if form.is_valid():
+            try:
+                with transaction.atomic():
+                    # Acquire the row lock before saving so a concurrent
+                    # purchase that holds this conversion's lock waits until
+                    # the edit commits (or vice versa).  Lock order:
+                    # UnitConversion only — no InventoryItem lock is taken
+                    # here — so this cannot deadlock with the purchase
+                    # service's item-then-conversion acquisition order.
+                    UnitConversion.objects.select_for_update().filter(
+                        pk=pk).get()
+                    conversion = form.save()
+                    log_action(
+                        request.user,
+                        'inventory.purchase_unit_update',
+                        conversion.inventory_item,
+                        detail=(
+                            f'purchase unit "{conversion.purchase_unit}" → '
+                            f'1 {conversion.purchase_unit} = '
+                            f'{conversion.conversion_factor} '
+                            f'{conversion.inventory_item.base_unit}'
+                        ),
+                    )
+            except IntegrityError:
+                messages.error(
+                    request,
+                    'Could not save the purchase unit due to a database '
+                    'conflict — this unit may already be configured for the '
+                    'item. Please check and try again.',
+                )
+                return render(request, 'inventory/purchase_unit_form.html', {
+                    'form': form,
+                    'title': 'Edit Purchase Unit',
+                    'conversion': conversion,
+                })
+            messages.success(
+                request,
+                f'Purchase unit "{conversion.purchase_unit}" updated for '
+                f'"{conversion.inventory_item.name}".',
+            )
+            return redirect('inventory:purchase_unit_list')
+    else:
+        form = PurchaseUnitForm(instance=conversion)
+
+    return render(request, 'inventory/purchase_unit_form.html', {
+        'form': form,
+        'title': 'Edit Purchase Unit',
+        'conversion': conversion,
+    })
+
+
+@login_required
+@admin_required
+@transaction.atomic
+def purchase_unit_toggle_active(request, pk):
+    """Activate or deactivate a purchase unit (soft path).
+
+    Deactivating only removes the unit from future Record Purchase screens;
+    every historical purchase keeps its own snapshotted unit name and factor,
+    so no history is rewritten.
+
+    Lock order: UnitConversion only (no InventoryItem lock), consistent with
+    purchase_unit_edit.  Serialises with record_purchase's level-3b lock.
+    """
+    if request.method != 'POST':
+        return JsonResponse({'success': False}, status=405)
+    # select_for_update serialises with record_purchase so a deactivation
+    # that commits before a concurrent purchase causes the purchase to see
+    # is_active=False and reject the line.
+    conversion = get_object_or_404(
+        UnitConversion.objects.select_for_update(), pk=pk)
+    conversion.is_active = not conversion.is_active
+    conversion.save(update_fields=['is_active'])
+    action = ('inventory.purchase_unit_reactivate'
+              if conversion.is_active
+              else 'inventory.purchase_unit_deactivate')
+    log_action(request.user, action, conversion.inventory_item,
+               detail=f'purchase unit "{conversion.purchase_unit}"')
+    return JsonResponse({
+        'success': True,
+        'is_active': conversion.is_active,
+        'status': ('active' if conversion.is_active else 'inactive'),
+    })
+
+
+@login_required
+@admin_required
+@transaction.atomic
+def purchase_unit_delete(request, pk):
+    """Hard-delete a purchase unit, but never at history's expense.
+
+    StockPurchaseItem rows snapshot their unit name and factor and carry NO
+    foreign key to UnitConversion, so deleting an unreferenced conversion is
+    referentially safe. When any historical purchase line for the same item
+    used this unit's name, deletion is refused and the admin is told to
+    deactivate instead — keeping the configured record explorable alongside
+    its history.
+
+    Lock order: UnitConversion only (no InventoryItem lock), consistent with
+    the other management views.  Serialises with record_purchase's level-3b
+    lock so a concurrent purchase cannot use a conversion that is being deleted.
+    """
+    if request.method != 'POST':
+        return JsonResponse({'success': False}, status=405)
+    # select_for_update serialises with record_purchase's UnitConversion lock
+    # so a deletion that commits first causes any in-progress purchase that
+    # references this conversion to fail on the missing-pk check.
+    conversion = get_object_or_404(
+        UnitConversion.objects.select_for_update().select_related(
+            'inventory_item'),
+        pk=pk)
+    item = conversion.inventory_item
+    historically_used = StockPurchaseItem.objects.filter(
+        inventory_item=item,
+        purchase_unit__iexact=conversion.purchase_unit,
+    ).exists()
+    if historically_used:
+        return JsonResponse({
+            'success': False,
+            'error': 'Purchase unit is referenced by purchase history',
+            'message': (
+                f'"{conversion.purchase_unit}" for "{item.name}" appears in '
+                'recorded purchase history. Deactivate it instead — '
+                'existing purchases keep their own snapshot of the unit and '
+                'factor either way.'
+            ),
+        }, status=409)
+    log_action(request.user, 'inventory.purchase_unit_delete', item,
+               detail=f'purchase unit "{conversion.purchase_unit}"')
+    conversion.delete()
+    return JsonResponse({'success': True})

@@ -34,6 +34,13 @@ urlpatterns = [
     path('purchases/new/', views.purchase_create, name='purchase_create'),
     path('purchases/<int:pk>/', views.purchase_detail, name='purchase_detail'),
 
+    # ── Purchase unit (UnitConversion) management ──────────────────────────────
+    path('purchase-units/', views.purchase_unit_list, name='purchase_unit_list'),
+    path('purchase-units/add/', views.purchase_unit_create, name='purchase_unit_create'),
+    path('purchase-units/<int:pk>/edit/', views.purchase_unit_edit, name='purchase_unit_edit'),
+    path('purchase-units/<int:pk>/toggle-active/', views.purchase_unit_toggle_active, name='purchase_unit_toggle_active'),
+    path('purchase-units/<int:pk>/delete/', views.purchase_unit_delete, name='purchase_unit_delete'),
+
     # ── Phase 4B-5: recipe management ─────────────────────────────────────────
     path('recipes/', views.recipe_list, name='recipe_list'),
     path('recipes/add/', views.recipe_create, name='recipe_create'),

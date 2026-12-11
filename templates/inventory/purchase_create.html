@@ -11,7 +11,32 @@
     <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
     Back to Purchases
   </a>
+  {% if can_manage_purchase_units %}
+  <a href="{% url 'inventory:purchase_unit_list' %}" class="btn btn-outline">
+    <i data-lucide="ruler" class="btn-icon" aria-hidden="true"></i>
+    Purchase Units
+  </a>
+  {% endif %}
 </div>
+
+{% if not has_eligible_items %}
+<div class="alert alert-warning" role="alert" style="margin-bottom:1.5rem;align-items:flex-start">
+  <i data-lucide="triangle-alert" class="status-icon" style="flex-shrink:0;margin-top:2px" aria-hidden="true"></i>
+  <div>
+    <strong style="display:block;margin-bottom:4px">No purchase items available yet.</strong>
+    <div style="margin-bottom:10px">
+      Active ingredients and packaging materials need an active purchase-unit
+      conversion before they can be added to a purchase.
+    </div>
+    {% if can_manage_purchase_units %}
+      <a href="{% url 'inventory:purchase_unit_list' %}" class="btn btn-primary btn-sm">
+        <i data-lucide="ruler" class="btn-icon" aria-hidden="true"></i>
+        Configure purchase units
+      </a>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 
 {% if messages %}
 {% for msg in messages %}
