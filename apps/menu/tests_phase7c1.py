@@ -174,7 +174,9 @@ class LegacyWriteGuardTests(TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertNotContains(page, 'id_stock_quantity')
         self.assertNotContains(page, 'id_low_stock_threshold')
-        self.assertContains(page, 'ingredient-tracked')
+        # The informational "Inventory Management" section was removed from the
+        # product form, so its ingredient-tracked copy no longer renders.
+        self.assertNotContains(page, 'ingredient-tracked')
 
     def test_legacy_form_shows_and_allows_stock_fields(self):
         product = _legacy_product(self.category)
