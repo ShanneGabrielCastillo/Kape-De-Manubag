@@ -504,6 +504,54 @@
   flex-shrink: 0;
 }
 
+/* ── Currently saved image (edit pages) ───────────────────── */
+.pf-current-image {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 12px;
+  padding: 12px;
+  background: var(--cream-light);
+  border: 1px solid var(--cream);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pf-current-image img {
+  width: 84px;
+  height: 84px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--cream);
+  flex-shrink: 0;
+}
+
+.pf-current-image__meta {
+  min-width: 0;
+}
+
+.pf-current-image__label {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--brown-dark);
+}
+
+.pf-current-image .pf-help-text {
+  margin-top: 2px;
+  margin-bottom: 6px;
+}
+
+.pf-current-image .pf-upload-remove-btn {
+  margin-top: 0;
+}
+
+/* The standalone remove form has no visible layout of its own. */
+.pf-remove-image-form {
+  display: none;
+}
+
 /* ── Toggle switches (Section 03) ────────────────────────── */
 .pf-toggles-list {
   display: flex;
@@ -725,6 +773,15 @@
   /* Keep upload two-column but reduce gap on very narrow screens */
   .pf-upload-cols {
     gap: 8px;
+  }
+
+  .pf-current-image {
+    align-items: flex-start;
+  }
+
+  .pf-current-image img {
+    width: 64px;
+    height: 64px;
   }
 
   .pf-toggle-row {

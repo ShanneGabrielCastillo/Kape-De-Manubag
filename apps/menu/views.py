@@ -1,3 +1,5 @@
+import logging
+
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
@@ -16,6 +18,9 @@ from .services import (
 from apps.accounts.decorators import admin_required
 from apps.audit.services import log_action
 from apps.inventory.models import InventoryLog
+
+
+logger = logging.getLogger(__name__)
 
 
 # ── Lifecycle confirmation guard ────────────────────────────────────────────
@@ -405,6 +410,120 @@ def product_toggle(request, pk):
     product.save()
     log_action(request.user, 'product.availability', product)
     return JsonResponse({'success': True, 'is_available': product.is_available})
+
+
+# ── Product image removal ───────────────────────────────────────────────────
+# Removing a saved image is a small, self-contained POST action (never part of
+# the main edit form, which would otherwise silently submit unrelated changes).
+# The reference is cleared on the model first; the stored file is destroyed
+# only afterwards and only when no other record still points at it, so a shared
+# asset can never be deleted out from under another record.  Storage failures
+# are reported as a warning: the database is already consistent and the
+# unreferenced asset can be cleaned up later.
+
+
+def _image_referenced_elsewhere(image_name):
+    """True when any product still references ``image_name``.
+
+    Called after the edited record's reference has been cleared, so the
+    record being edited is no longer included.  The check protects against
+    manually assigned/shared names across products.
+    """
+    return Product.objects.filter(image=image_name).exists()
+
+
+def _destroy_stored_image(storage, name):
+    """Best-effort deletion of an unreferenced stored image.
+
+    Returns True when the file is definitely gone (deleted, or already
+    missing).  Returns False on a genuine storage/API failure so the caller
+    can warn the user.  Never raises, and logs only the exception class name:
+    storage exception text can embed signed URLs or credential fragments.
+    """
+    if not name:
+        return True
+    try:
+        destroyed = storage.delete(name)
+    except FileNotFoundError:
+        return True
+    except Exception as exc:
+        logger.error(
+            'Stored image deletion failed (storage_error=%s)',
+            type(exc).__name__,
+        )
+        return False
+    # FileSystemStorage.delete() returns None on success; the Cloudinary
+    # backend returns an explicit bool.  Only explicit falsy is a failure.
+    return True if destroyed is None else bool(destroyed)
+
+
+def _remove_entity_image(request, instance, *, label, redirect_name, action):
+    """Clear ``instance.image`` and safely destroy the now-unused asset."""
+    def back():
+        return redirect(redirect_name, pk=instance.pk)
+
+    image = instance.image
+    if not image:
+        messages.info(request, f'This {label.lower()} has no image to remove.')
+        return back()
+
+    # The reference is captured from the server-side model instance only;
+    # nothing from the request identifies a file or public ID.
+    name = image.name
+    storage = image.storage
+
+    # Clear the database reference FIRST.  An orphaned file is recoverable
+    # (storage cleanup can be retried); a dangling reference would render a
+    # broken image everywhere until someone notices.
+    instance.image = None
+    try:
+        instance.save(update_fields=['image'])
+    except Exception as exc:
+        logger.error(
+            '%s image reference update failed (db_error=%s)',
+            label, type(exc).__name__,
+        )
+        messages.error(
+            request,
+            f'The {label.lower()} image could not be removed. Please try again.',
+        )
+        return back()
+
+    log_action(request.user, action, instance)
+
+    if _image_referenced_elsewhere(name):
+        # Shared asset: clear only this record's reference and keep the file.
+        messages.success(
+            request,
+            f'{label} image removed. The stored file is also used by another '
+            'record, so it was kept in storage.',
+        )
+        return back()
+
+    if _destroy_stored_image(storage, name):
+        messages.success(request, f'{label} image removed successfully.')
+    else:
+        messages.warning(
+            request,
+            f'The {label.lower()} image was removed from this record, but '
+            'the stored file could not be deleted from media storage. '
+            'It can be cleaned up later.',
+        )
+    return back()
+
+
+@login_required
+@admin_required
+@require_POST
+def product_remove_image(request, pk):
+    """Remove a product image without deleting the product itself."""
+    product = get_object_or_404(Product, pk=pk)
+    return _remove_entity_image(
+        request, product,
+        label='Product',
+        redirect_name='menu:product_edit',
+        action='product.image.remove',
+    )
 
 
 @login_required

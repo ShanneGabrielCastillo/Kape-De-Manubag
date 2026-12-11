@@ -4,24 +4,15 @@
  *
  * Responsibilities:
  *   1. Icon preview — update the emoji badge live as the user types.
- *   2. Category image upload — custom drag-and-drop area with live preview,
- *      replacement, and removal (mirrors product-form.js behaviour with
- *      category-specific element IDs).
- *   3. Form submission guard — prevent accidental double-POSTs.
+ *   2. Form submission guard — prevent accidental double-POSTs.
  *
- * Element ID mapping (distinct from product-form.js):
+ * Element ID mapping:
  *   form          →  #category-form
  *   submit btn    →  #cf-submit-btn
  *   submit label  →  #cf-submit-label
  *   spinner       →  #cf-submit-spinner
  *   icon input    →  #id_icon
  *   icon preview  →  #cf-icon-preview
- *   file input    →  #id_image
- *   upload area   →  #cf-upload-area
- *   empty state   →  #cf-upload-empty
- *   preview state →  #cf-upload-preview
- *   preview img   →  #cf-preview-img
- *   remove btn    →  #cf-upload-remove-btn
  */
 (function () {
   'use strict';
@@ -34,7 +25,6 @@
 
   function init () {
     initIconPreview();
-    initImageUpload();
     initSubmitGuard();
     if (window.lucide && typeof window.lucide.createIcons === 'function') {
       window.lucide.createIcons();
@@ -65,122 +55,7 @@
   }
 
   /* ══════════════════════════════════════════════════════════════════════
-     2. IMAGE UPLOAD / PREVIEW
-     Identical logic to product-form.js initImageUpload() but targeting
-     the category form's element IDs (cf-* prefix).
-     ══════════════════════════════════════════════════════════════════════ */
-  function initImageUpload () {
-    var fileInput    = document.getElementById('id_image');
-    var uploadArea   = document.getElementById('cf-upload-area');
-    var emptyState   = document.getElementById('cf-upload-empty');
-    var previewState = document.getElementById('cf-upload-preview');
-    var previewImg   = document.getElementById('cf-preview-img');
-    var removeBtn    = document.getElementById('cf-upload-remove-btn');
-
-    if (!fileInput || !uploadArea) return;
-
-    var currentObjectURL = null;
-
-    /* Open picker on click */
-    uploadArea.addEventListener('click', function () {
-      fileInput.click();
-    });
-
-    /* Keyboard activation (Enter / Space) */
-    uploadArea.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        fileInput.click();
-      }
-    });
-
-    /* Drag and drop */
-    uploadArea.addEventListener('dragover', function (e) {
-      e.preventDefault();
-      uploadArea.classList.add('is-dragging');
-    });
-
-    uploadArea.addEventListener('dragleave', function (e) {
-      if (!uploadArea.contains(e.relatedTarget)) {
-        uploadArea.classList.remove('is-dragging');
-      }
-    });
-
-    uploadArea.addEventListener('drop', function (e) {
-      e.preventDefault();
-      uploadArea.classList.remove('is-dragging');
-      var files = e.dataTransfer && e.dataTransfer.files;
-      if (files && files.length > 0) {
-        try {
-          var dt = new DataTransfer();
-          dt.items.add(files[0]);
-          fileInput.files = dt.files;
-          handleFileSelected(files[0]);
-        } catch (_) {
-          /* DataTransfer not supported — user can still click to select */
-        }
-      }
-    });
-
-    /* File input change */
-    fileInput.addEventListener('change', function () {
-      if (fileInput.files && fileInput.files.length > 0) {
-        handleFileSelected(fileInput.files[0]);
-      }
-    });
-
-    /* Show preview */
-    function handleFileSelected (file) {
-      if (!file.type.startsWith('image/')) {
-        showEmpty();
-        return;
-      }
-      if (currentObjectURL) {
-        URL.revokeObjectURL(currentObjectURL);
-      }
-      currentObjectURL = URL.createObjectURL(file);
-      previewImg.src   = currentObjectURL;
-      previewImg.alt   = 'Preview of ' + file.name;
-      showPreview();
-      if (window.lucide && typeof window.lucide.createIcons === 'function') {
-        window.lucide.createIcons();
-      }
-    }
-
-    /* Remove button */
-    if (removeBtn) {
-      removeBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        fileInput.value = '';
-        if (currentObjectURL) {
-          URL.revokeObjectURL(currentObjectURL);
-          currentObjectURL = null;
-        }
-        previewImg.src = '';
-        previewImg.alt = '';
-        showEmpty();
-      });
-    }
-
-    function showPreview () {
-      emptyState.hidden = true;
-      emptyState.setAttribute('aria-hidden', 'true');
-      previewState.hidden = false;
-      previewState.removeAttribute('aria-hidden');
-      if (removeBtn) removeBtn.hidden = false;
-    }
-
-    function showEmpty () {
-      previewState.hidden = true;
-      previewState.setAttribute('aria-hidden', 'true');
-      emptyState.hidden = false;
-      emptyState.removeAttribute('aria-hidden');
-      if (removeBtn) removeBtn.hidden = true;
-    }
-  }
-
-  /* ══════════════════════════════════════════════════════════════════════
-     3. SUBMIT GUARD
+     2. SUBMIT GUARD
      Disables the submit button after the first valid submission to prevent
      accidental duplicate POSTs. Re-enables after 15 s as a safety net.
      ══════════════════════════════════════════════════════════════════════ */

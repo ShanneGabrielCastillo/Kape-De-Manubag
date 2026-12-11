@@ -83,7 +83,7 @@ from kape_de_manubag.storage import (
 )
 from apps.accounts.forms import ProfileUpdateForm
 from apps.accounts.models import CustomUser
-from apps.menu.models import Category, Product
+from apps.menu.models import Product
 from apps.orders.models import Order
 
 CLOUDINARY_SETTINGS = {
@@ -167,7 +167,7 @@ class StorageSelectionTests(SimpleTestCase):
 
     def test_bare_minimum_public_fields_stay_on_default_storage(self):
         for model, field_name in (
-            (Product, 'image'), (Category, 'image'),
+            (Product, 'image'),
         ):
             with self.subTest(model=model.__name__, field=field_name):
                 field = model._meta.get_field(field_name)

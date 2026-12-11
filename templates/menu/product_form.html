@@ -159,28 +159,39 @@
 
           </div>{# /.pf-upload-cols #}
 
-          {# Remove button (shown after selection) #}
+          {# Clear the newly selected file (shown after selection) #}
           <button type="button"
                   class="pf-upload-remove-btn"
                   id="pf-upload-remove-btn"
                   hidden
-                  aria-label="Remove selected image">
-            <i data-lucide="x" aria-hidden="true"></i> Remove image
+                  aria-label="Clear selected image">
+            <i data-lucide="x" aria-hidden="true"></i> Clear selection
           </button>
 
           {% if form.image.errors %}
             <p class="pf-field-error" role="alert">{{ form.image.errors.0 }}</p>
           {% endif %}
 
-          {# Existing image on edit pages #}
-          {% if form.instance.image %}
-            <p class="pf-help-text" id="pf-current-image-note">
-              Current image:
-              <a href="{{ form.instance.image.url }}" target="_blank" rel="noopener">
-                {{ form.instance.image.name|cut:"products/" }}
-              </a>
-              — select a new file above to replace it.
-            </p>
+          {# Existing saved image on edit pages #}
+          {% if form.instance.pk and form.instance.image %}
+            <div class="pf-current-image" id="pf-current-image">
+              <img src="{{ form.instance.image.url }}"
+                   alt="Current product image"
+                   onerror="this.onerror=null;this.src='{% static 'images/placeholder.svg' %}';">
+              <div class="pf-current-image__meta">
+                <p class="pf-current-image__label">Current saved image</p>
+                <p class="pf-help-text">
+                  Upload a new file above to replace it, or remove it to use
+                  the menu placeholder.
+                </p>
+                <button type="submit"
+                        class="pf-upload-remove-btn"
+                        id="pf-remove-image-btn"
+                        form="pf-remove-image-form">
+                  <i data-lucide="x" aria-hidden="true"></i> Remove saved image
+                </button>
+              </div>
+            </div>
           {% endif %}
 
           <p class="pf-help-text" id="pf-image-help">
@@ -415,6 +426,19 @@
 
   </div>{# /.pf-layout #}
 </form>
+
+{# Standalone POST form for removing the saved image. It lives outside the #}
+{# edit form (nested forms are invalid HTML); the button above references it #}
+{# through the HTML5 form="..." attribute. #}
+{% if form.instance.pk and form.instance.image %}
+<form id="pf-remove-image-form"
+      method="post"
+      action="{% url 'menu:product_remove_image' form.instance.pk %}"
+      class="pf-remove-image-form"
+      data-confirm-message="Remove the saved image for &quot;{{ form.instance.name }}&quot;? The product itself will not be deleted.">
+  {% csrf_token %}
+</form>
+{% endif %}
 
 {% endblock %}
 

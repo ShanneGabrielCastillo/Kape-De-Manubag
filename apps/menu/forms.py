@@ -92,7 +92,7 @@ class CategoryForm(forms.ModelForm):
     class Meta:
         model = Category
         fields = [
-            'name', 'icon', 'description', 'image',
+            'name', 'icon', 'description',
             'category_type',          # ← now explicit and required
             'is_packaging_required',  # packaging fee rule (separate from type)
             'is_active', 'order',

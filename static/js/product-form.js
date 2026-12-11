@@ -5,7 +5,7 @@
  * Responsibilities:
  *   1. Has-Sizes toggle — show/hide the medium and large price field groups.
  *   2. Product image upload — custom drag-and-drop area with live preview,
- *      image replacement, and removal.
+ *      image replacement, and removal of a saved image (POST).
  *   3. Form submission guard — disable the submit button on first submit to
  *      prevent duplicate POSTs; show a spinner; re-enable on validation fail.
  *
@@ -26,6 +26,7 @@
   function init () {
     initHasSizesToggle();
     initImageUpload();
+    initSavedImageRemoval();
     initSubmitGuard();
     // Re-initialise Lucide icons if the library is already loaded
     // (base.html loads lucide after DOMContentLoaded, so this may be a no-op
@@ -222,7 +223,43 @@
   }
 
   /* ══════════════════════════════════════════════════════════════════════
-     3. SUBMIT GUARD
+     3. SAVED IMAGE REMOVAL
+     The "Remove saved image" button submits a standalone POST form outside
+     the edit form. Confirm first (using the shared KDM modal when present),
+     then submit. Without JS the form still posts normally.
+     ══════════════════════════════════════════════════════════════════════ */
+  function initSavedImageRemoval () {
+    var form = document.getElementById('pf-remove-image-form');
+    if (!form) return;
+
+    form.addEventListener('submit', function (e) {
+      if (form.dataset.confirmed === '1') return;
+      e.preventDefault();
+
+      var message = form.dataset.confirmMessage ||
+        'Remove this saved image? The item itself will not be deleted.';
+
+      function submitNow () {
+        form.dataset.confirmed = '1';
+        form.submit();
+      }
+
+      if (typeof window.kdmConfirm === 'function') {
+        window.kdmConfirm(message, {
+          variant: 'danger',
+          title: 'Remove image',
+          confirmLabel: 'Remove'
+        }).then(function (ok) {
+          if (ok) submitNow();
+        });
+      } else if (window.confirm(message)) {
+        submitNow();
+      }
+    });
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     4. SUBMIT GUARD
      Disables the submit button after the first click to prevent accidental
      double-submission. If HTML5 constraint validation catches an error the
      form is not submitted and we immediately re-enable the button. Server-

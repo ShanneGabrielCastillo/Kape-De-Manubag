@@ -86,7 +86,6 @@ class Category(models.Model):
     slug = models.SlugField(max_length=100, unique=True, blank=True)
     icon = models.CharField(max_length=10, default='🍽️')
     description = models.TextField(blank=True)
-    image = models.ImageField(upload_to='categories/', blank=True, null=True)
     is_active = models.BooleanField(default=True)
     is_packaging_required = models.BooleanField(
         default=False,

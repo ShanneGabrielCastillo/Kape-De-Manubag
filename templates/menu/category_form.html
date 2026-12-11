@@ -41,7 +41,6 @@
 {# ── Main form ─────────────────────────────────────────────────────────── #}
 <form id="category-form"
       method="post"
-      enctype="multipart/form-data"
       novalidate
       aria-label="Category form">
   {% csrf_token %}
@@ -108,7 +107,7 @@
         <span class="pf-section__number" aria-hidden="true">02</span>
         <div>
           <h2 class="pf-section__title" id="cf-section-appearance-heading">Category Appearance</h2>
-          <p class="pf-section__desc">Set an emoji icon and an optional cover image for this category.</p>
+          <p class="pf-section__desc">Set an emoji icon for this category.</p>
         </div>
       </div>
 
@@ -129,72 +128,6 @@
           <p class="pf-help-text">
             Enter a single emoji character. It appears next to the category name on the menu and POS.
             Default: 🍽️
-          </p>
-        </div>
-
-        {# Category Image ──────────────────────────────────────────────── #}
-        <div class="form-group{% if form.image.errors %} has-error{% endif %}">
-          <label class="form-label" id="cf-image-label">Category Image</label>
-
-          {# Hidden real file input — kept in normal flow to avoid overflow #}
-          <input type="file"
-                 id="{{ form.image.id_for_label }}"
-                 name="{{ form.image.html_name }}"
-                 accept="image/*"
-                 class="pf-file-input-hidden"
-                 aria-labelledby="cf-image-label"
-                 aria-describedby="cf-image-help">
-
-          {# Custom upload area #}
-          <div class="pf-upload-area" id="cf-upload-area" role="button" tabindex="0"
-               aria-label="Upload category image — click or drag and drop">
-
-            {# Empty state #}
-            <div class="pf-upload-empty" id="cf-upload-empty">
-              <div class="pf-upload-icon" aria-hidden="true">
-                <i data-lucide="image-plus"></i>
-              </div>
-              <p class="pf-upload-main-text">Upload Category Image</p>
-              <p class="pf-upload-sub-text">Click to browse, or drag &amp; drop here</p>
-            </div>
-
-            {# Preview state #}
-            <div class="pf-upload-preview" id="cf-upload-preview" hidden aria-hidden="true">
-              <img id="cf-preview-img" src="" alt="Selected category image preview">
-              <div class="pf-upload-preview-overlay" aria-hidden="true">
-                <i data-lucide="refresh-cw"></i>
-                <span>Replace image</span>
-              </div>
-            </div>
-
-          </div>
-
-          {# Remove button #}
-          <button type="button"
-                  class="pf-upload-remove-btn"
-                  id="cf-upload-remove-btn"
-                  hidden
-                  aria-label="Remove selected image">
-            <i data-lucide="x" aria-hidden="true"></i> Remove image
-          </button>
-
-          {% if form.image.errors %}
-            <p class="pf-field-error" role="alert">{{ form.image.errors.0 }}</p>
-          {% endif %}
-
-          {# Existing image on edit pages #}
-          {% if form.instance.image %}
-            <p class="pf-help-text">
-              Current image:
-              <a href="{{ form.instance.image.url }}" target="_blank" rel="noopener">
-                {{ form.instance.image.name|cut:"categories/" }}
-              </a>
-              — select a new file above to replace it.
-            </p>
-          {% endif %}
-
-          <p class="pf-help-text" id="cf-image-help">
-            Accepted formats: JPG, PNG, WEBP. Recommended size: 800 × 400 px or larger.
           </p>
         </div>
 

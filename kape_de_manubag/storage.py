@@ -2,7 +2,7 @@
 
 The project keeps two independent media trust levels:
 
-* **Public** media (product, category and GCash QR images) uses Django's
+* **Public** media (product and GCash QR images) uses Django's
   ``default`` storage -- ``MediaCloudinaryStorage`` when Cloudinary is
   configured, ``FileSystemStorage`` otherwise.  That behaviour is unchanged.
 
