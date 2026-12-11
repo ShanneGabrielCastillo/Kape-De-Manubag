@@ -54,15 +54,7 @@
   min-width: 0;
 }
 
-/* ── Display order: constrain the number input width ─────── */
-/* A full-width number spinner looks wrong for a small integer. */
-.cf-order-row .form-group {
-  max-width: 240px;
-}
-
-/* On mobile, let it fill the screen */
-@media (max-width: 540px) {
-  .cf-order-row .form-group {
-    max-width: 100%;
-  }
-}
+/* ── Display order ────────────────────────────────────────── */
+/* No manual display-order control exists on the category form:
+   positions are assigned automatically by the backend service, so
+   the read-only order styles were removed along with the section. */

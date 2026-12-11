@@ -1,5 +1,8 @@
 from django import forms
+from django.db import transaction
+
 from .models import Product, Category
+from .services import assign_next_category_order
 
 
 def _price_input():
@@ -95,14 +98,34 @@ class CategoryForm(forms.ModelForm):
             'name', 'icon', 'description',
             'category_type',          # ← now explicit and required
             'is_packaging_required',  # packaging fee rule (separate from type)
-            'is_active', 'order',
+            'is_active',
+            # 'order' is intentionally excluded: display order is assigned and
+            # maintained automatically (see apps.menu.services). Excluding it
+            # also means a crafted POST cannot overwrite the managed position.
         ]
         widgets = {
             'name':        forms.TextInput(attrs={'class': 'form-control'}),
             'icon':        forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Emoji icon'}),
             'description': forms.Textarea(attrs={'class': 'form-control', 'rows': 2}),
-            'order':       forms.NumberInput(attrs={'class': 'form-control'}),
         }
+
+    def save(self, commit=True):
+        """Append new categories at the end of the automatic sequence.
+
+        Edits keep the stored position untouched and a new category is
+        normalized-in (gaps closed) and appended as ``count + 1`` inside one
+        transaction. The form has no many-to-many fields, so the
+        ``commit=False`` path behaves like ModelForm's.
+        """
+        if not self.instance._state.adding:
+            return super().save(commit=commit)
+        with transaction.atomic():
+            instance = super().save(commit=False)
+            assign_next_category_order(instance)
+            if commit:
+                instance.save()
+                self._save_m2m()
+            return instance
 
     def clean_category_type(self):
         value = self.cleaned_data.get('category_type', '')

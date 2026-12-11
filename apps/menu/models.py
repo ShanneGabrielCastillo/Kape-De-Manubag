@@ -112,6 +112,17 @@ class Category(models.Model):
     def save(self, *args, **kwargs):
         if not self.slug:
             self.slug = slugify(self.name)
+        # Automatic display order at the MODEL level: any creation path that
+        # bypasses CategoryForm (direct ORM creates, the Django admin add
+        # page — where 'order' is read-only and left at its default — seeds
+        # and debug scripts) must still land on the managed 1..N sequence,
+        # never on the legacy default 0.  Form-driven creates already carry
+        # an assigned position (> 0) and skip this hook, so behaviour there
+        # is unchanged.  Edits never enter this branch (_state.adding is
+        # False), preserving the stored position.
+        if self._state.adding and not self.order:
+            from .services import assign_next_category_order
+            assign_next_category_order(self)
         super().save(*args, **kwargs)
 
     # ── Name validation ─────────────────────────────────────────────────────

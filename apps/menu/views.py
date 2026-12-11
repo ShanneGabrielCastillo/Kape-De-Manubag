@@ -6,6 +6,7 @@ from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.http import JsonResponse
 from django.views.decorators.http import require_POST
+from django.db import transaction
 from django.db.models import Count
 from django.core.paginator import Paginator
 from .models import Category, Product
@@ -14,6 +15,8 @@ from .services import (
     category_active_order_count,
     get_order_reference_counts,
     annotate_order_reference_counts,
+    lock_category_ordering,
+    renumber_categories,
 )
 from apps.accounts.decorators import admin_required
 from apps.audit.services import log_action
@@ -580,39 +583,61 @@ def category_toggle_active(request, pk):
     return JsonResponse({'success': True, 'status': status, 'is_active': category.is_active})
 
 
+def _category_delete_blocked_response(category, product_count):
+    """Explain why a non-empty category cannot be deleted. Writes nothing."""
+    message = (
+        f'"{category.name}" cannot be deleted because it still has '
+        f'{product_count} product(s). Instead, deactivate it with the '
+        'Deactivate button (it can be reactivated anytime), or move '
+        'its products to another category first -- a category can '
+        'only be deleted once it is empty.'
+    )
+    active_orders = category_active_order_count(category)
+    if active_orders:
+        message += (
+            f' Note: {active_orders} active order(s) reference its '
+            'products and are not affected by this.'
+        )
+    return JsonResponse({
+        'success': False,
+        'error': 'Category cannot be deleted',
+        'message': message,
+        'product_count': product_count,
+    })
+
+
 @login_required
 @admin_required
 def category_delete(request, pk):
     category = get_object_or_404(Category, pk=pk)
     if request.method == 'POST':
-        product_count = category.products.count()
-        if product_count:
-            # Data-integrity guard: a category with products can never be
-            # deleted (its products are never hard-deleted either), so block
-            # the attempt and explain how to proceed. Nothing is changed.
-            message = (
-                f'"{category.name}" cannot be deleted because it still has '
-                f'{product_count} product(s). Instead, deactivate it with the '
-                'Deactivate button (it can be reactivated anytime), or move '
-                'its products to another category first -- a category can '
-                'only be deleted once it is empty.'
-            )
-            active_orders = category_active_order_count(category)
-            if active_orders:
-                message += (
-                    f' Note: {active_orders} active order(s) reference its '
-                    'products and are not affected by this.'
-                )
-            return JsonResponse({
-                'success': False,
-                'error': 'Category cannot be deleted',
-                'message': message,
-                'product_count': product_count,
-            })
-        category.delete()
-        # Django nulls obj.pk on delete, so the id is passed explicitly.
-        log_action(request.user, 'category.delete', category,
-                   object_id=pk, object_repr=str(category))
+        with transaction.atomic():
+            # Serialize with category creation/deletion so the sequence is
+            # renumbered exactly once from a consistent snapshot.
+            lock_category_ordering()
+            category = Category.objects.get(pk=pk)
+            product_count = category.products.count()
+            if product_count:
+                # Data-integrity guard: a category with products can never be
+                # deleted (its products are never hard-deleted either), so
+                # block the attempt and explain how to proceed. Nothing is
+                # changed and nothing is renumbered.
+                return _category_delete_blocked_response(category, product_count)
+            try:
+                # Nested atomic = savepoint, so a guard refusal cannot poison
+                # the surrounding transaction if it is caught here.
+                with transaction.atomic():
+                    category.delete()
+            except ValidationError:
+                # A product was attached between the count and the delete;
+                # the model guard refused. Still nothing is renumbered.
+                return _category_delete_blocked_response(
+                    category, category.products.count())
+            # Django nulls obj.pk on delete, so the id is passed explicitly.
+            log_action(request.user, 'category.delete', category,
+                       object_id=pk, object_repr=str(category))
+            # Only a successful delete closes the gap.
+            renumber_categories(lock=False)
         return JsonResponse({'success': True})
     return JsonResponse({'success': False})
 

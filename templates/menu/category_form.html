@@ -189,35 +189,6 @@
       </div>{# /.pf-section__body #}
     </section>
 
-    {# ══════════════════════════════════════════════════════════════════════ #}
-    {# Section 04 — Display Settings                                        #}
-    {# ══════════════════════════════════════════════════════════════════════ #}
-    <section class="pf-section" aria-labelledby="cf-section-display-heading">
-      <div class="pf-section__header">
-        <span class="pf-section__number" aria-hidden="true">04</span>
-        <div>
-          <h2 class="pf-section__title" id="cf-section-display-heading">Display Settings</h2>
-          <p class="pf-section__desc">Control where this category appears relative to others.</p>
-        </div>
-      </div>
-
-      <div class="pf-section__body">
-        <div class="cf-order-row">
-          <div class="form-group{% if form.order.errors %} has-error{% endif %}">
-            <label class="form-label" for="{{ form.order.id_for_label }}">Display Order</label>
-            {{ form.order }}
-            {% if form.order.errors %}
-              <p class="pf-field-error" role="alert">{{ form.order.errors.0 }}</p>
-            {% endif %}
-            <p class="pf-help-text">
-              Lower numbers appear first on the menu. Categories with the same order value
-              are sorted alphabetically. Default is 0.
-            </p>
-          </div>
-        </div>
-      </div>{# /.pf-section__body #}
-    </section>
-
     {# ── Form actions ──────────────────────────────────────────────────── #}
     <div class="pf-actions">
       <a href="{% url 'menu:category_list' %}" class="btn btn-outline pf-actions__cancel">Cancel</a>

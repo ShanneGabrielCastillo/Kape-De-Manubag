@@ -15,7 +15,7 @@ import dataclasses
 import typing
 
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 
 # Order statuses in which the product is still part of a live workflow.
 # Completed/cancelled orders are history and are always excluded.
@@ -71,6 +71,86 @@ def category_active_order_count(category):
         status__in=ACTIVE_ORDER_STATUSES,
         items__product__category=category,
     ).distinct().count()
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Category display order — automatically managed, gap-free sequence
+# ═════════════════════════════════════════════════════════════════════════════
+#
+# ``Category.order`` is never user-editable: categories are numbered 1..N in
+# their current display order, a new category always appends at the end, and a
+# successful deletion closes the gap. Inactive categories are part of the
+# sequence and keep their number (deactivating never renumbers anything).
+#
+# Ordering key: ``(order, name, pk)``. ``name`` matches the model's
+# ``Meta.ordering = ['order', 'name']`` (so normalization preserves the order
+# users see on the menu); ``pk`` is the final always-unique tie-break for
+# duplicate order/name combinations.
+#
+# Locking: ``lock_category_ordering()`` issues a real ``UPDATE`` over every
+# category row *before* the sequence is read. On PostgreSQL that takes a row
+# lock on each category; on SQLite — where ``SELECT ... FOR UPDATE`` is a
+# no-op — it takes the database write lock. Concurrent create/delete requests
+# therefore serialize on that statement instead of computing the same number.
+
+CATEGORY_ORDER_KEY = ('order', 'name', 'pk')
+
+
+def lock_category_ordering():
+    """Take the write lock that serializes category renumbering.
+
+    Must be called inside ``transaction.atomic()``. The values are unchanged
+    (``order = order``); the statement exists only for its locks.
+    """
+    from .models import Category
+
+    Category.objects.update(order=F('order'))
+
+
+def _renumber_categories_locked():
+    """Renumber every category 1..N; the caller must hold the order lock.
+
+    Idempotent: when every row already sits on its correct position the
+    bulk UPDATE is skipped, so normalization is free on an already-clean
+    sequence (the model-level append hook relies on this).
+    """
+    from .models import Category
+
+    categories = list(Category.objects.order_by(*CATEGORY_ORDER_KEY))
+    changed = False
+    for position, category in enumerate(categories, start=1):
+        if category.order != position:
+            category.order = position
+            changed = True
+    if categories and changed:
+        Category.objects.bulk_update(categories, ['order'])
+    return categories
+
+
+def renumber_categories(*, lock=True):
+    """Renumber every category 1..N, preserving their current relative order.
+
+    Gaps and duplicate values left by legacy data are normalized in one pass.
+    Categories are included regardless of ``is_active``.
+
+    Call inside ``transaction.atomic()``; pass ``lock=False`` only when the
+    caller already ran :func:`lock_category_ordering` in the same transaction.
+    """
+    if lock:
+        lock_category_ordering()
+    return _renumber_categories_locked()
+
+
+def assign_next_category_order(category, *, lock=True):
+    """Normalize the existing sequence, then position ``category`` after it.
+
+    Sets ``category.order`` but does not save the instance. Normalizing first
+    means legacy gaps or duplicates can never make the appended number collide
+    with an existing one.
+    """
+    existing = renumber_categories(lock=lock)
+    category.order = len(existing) + 1
+    return category.order
 
 
 # ═════════════════════════════════════════════════════════════════════════════

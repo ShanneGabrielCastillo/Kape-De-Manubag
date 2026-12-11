@@ -78,7 +78,9 @@ class CategoryCreateAndEditTests(TestCase):
         self.assertEqual(category.category_type, Category.DRINK)
         self.assertFalse(category.is_packaging_required)
         self.assertTrue(category.is_active)
-        self.assertEqual(category.order, 4)
+        # Display order is automatic: the first category gets position 1 and
+        # the 'order' key in the payload (like any crafted value) is ignored.
+        self.assertEqual(category.order, 1)
 
     def test_category_can_be_edited_without_an_image(self):
         category = Category.objects.create(
@@ -102,7 +104,8 @@ class CategoryCreateAndEditTests(TestCase):
         self.assertEqual(category.category_type, Category.FOOD)
         self.assertTrue(category.is_packaging_required)
         self.assertFalse(category.is_active)
-        self.assertEqual(category.order, 7)
+        # Editing never moves the category, even with 'order': 7 in the POST.
+        self.assertEqual(category.order, 1)
         self.assertTrue(Category.objects.filter(pk=category.pk).exists())
 
     def test_delete_and_toggle_still_work(self):
