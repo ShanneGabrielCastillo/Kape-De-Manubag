@@ -1,0 +1,41 @@
+{% extends "base_admin.html" %}
+{% block page_title %}New Packaging Profile Revision{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">New Packaging Profile Revision</h1>
+    <p class="page-subtitle">{{ profile.name }} — Rev {{ profile.revision }}</p>
+  </div>
+  <a href="{% url 'inventory:packaging_profile_detail' profile.pk %}" class="btn btn-outline">
+    <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
+    Back
+  </a>
+</div>
+
+{% if messages %}
+  {% for message in messages %}
+  <div class="alert alert-{{ message.tags }}" role="alert">{{ message }}</div>
+  {% endfor %}
+{% endif %}
+
+<div class="card" style="max-width:560px">
+  <div class="card-body">
+    <p style="margin-bottom:.75rem">This creates a new revision with a copy of the approved profile and all of its packaging items.</p>
+    {% if is_owner %}
+    <p style="margin-bottom:1.5rem">As the Owner, the new revision is approved at once. Product packaging rules that use the previous revision are moved to the new revision, and the previous revision is retired. All of this happens in one step: if anything fails, nothing changes.</p>
+    {% else %}
+    <p style="margin-bottom:1.5rem">The new revision needs the Owner's approval. The currently approved revision stays active until then.</p>
+    {% endif %}
+    <form method="post" novalidate>
+      {% csrf_token %}
+      <div style="display:flex;gap:.5rem">
+        <button type="submit" class="btn btn-primary">
+          {% if is_owner %}Create and approve revision{% else %}Create revision for approval{% endif %}
+        </button>
+        <a href="{% url 'inventory:packaging_profile_detail' profile.pk %}" class="btn btn-outline">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

@@ -58,6 +58,11 @@ class OrderItemInline(admin.TabularInline):
     # written only by the inventory coordinator.
     readonly_fields = [
         'product', 'product_name', 'category_name', 'packaging_eligible',
+        # Per-unit packaging fee snapshot: a financial record of what the line
+        # was charged. Read-only so an admin save can never re-price it or
+        # write today's product fee onto a legacy line. Only order placement
+        # (create_order_item) may set it.
+        'packaging_fee_unit',
         'size', 'quantity', 'unit_price', 'subtotal', 'notes',
         'inventory_mode',
     ]

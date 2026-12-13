@@ -5,10 +5,10 @@ Verifies that the ₱6-per-eligible-item packaging charge is handled
 consistently across Orders, Finance, Dashboard, and Sales Reports.
 
 Business rule:
-  - Eligible items: Category.is_packaging_required=True (meals, snacks, etc.)
-  - Non-eligible:   Category.is_packaging_required=False (coffee, drinks)
-  - Dine-in:        always ₱0 regardless of category
-  - Rate:           ₱6.00 per eligible item (from SystemSetting)
+  - Charged items:  products with Product.takeout_packaging_fee > 0
+  - Not charged:    products with Product.takeout_packaging_fee = 0
+  - Dine-in:        always ₱0 regardless of product
+  - Rate:           the product's own fee (₱6.00 in these fixtures)
   - Order.total     INCLUDES packaging fee
   - OrderItem.subtotal DOES NOT include packaging fee
 
@@ -23,7 +23,7 @@ Scenarios:
   1.  Dine-in — packaging_fee=0, Order.total==item_subtotals
   2.  Takeout meal — packaging_fee=₱6, Order.total==item_subtotals+₱6
   3.  Takeout multiple meals — packaging_fee=₱6×qty
-  4.  Takeout drinks only — packaging_fee=0 (is_packaging_required=False)
+  4.  Takeout drinks only — packaging_fee=0 (product fee ₱0.00)
   5.  Takeout mixed (meal + drink) — only meal charged
   6.  Cash payment with packaging
   7.  GCash payment with packaging
@@ -64,26 +64,25 @@ def _user(username, role='admin'):
 
 
 def _meal_category(name='Food'):
-    """Category that IS eligible for packaging (meals)."""
+    """Category holding meal products (categories carry no fee settings)."""
     return Category.objects.create(
         name=name,
         slug=name.lower().replace(' ', '-'),
-        is_packaging_required=True,
     )
 
 
 def _drink_category(name='Coffee'):
-    """Category that is NOT eligible for packaging (drinks)."""
+    """Category holding drink products (categories carry no fee settings)."""
     return Category.objects.create(
         name=name,
         slug=name.lower().replace(' ', '-'),
-        is_packaging_required=False,
     )
 
 
-def _product(name, price, category):
+def _product(name, price, category, packaging_fee=FEE):
     return Product.objects.create(
         category=category, name=name, price=price, stock_quantity=100,
+        takeout_packaging_fee=packaging_fee,
     )
 
 
@@ -115,13 +114,14 @@ def _item(order, product, quantity, unit_price=None, packaging_eligible=None):
     price = unit_price or product.price
     sub   = price * quantity
     elig  = packaging_eligible if packaging_eligible is not None \
-            else product.category.is_packaging_required
+            else product.takeout_packaging_fee > 0
     OrderItem.objects.create(
         order=order,
         product=product,
         product_name=product.name,
         category_name=product.category.name,
         packaging_eligible=elig,
+        packaging_fee_unit=FEE if elig else Decimal('0.00'),
         size='none',
         quantity=quantity,
         unit_price=price,
@@ -269,8 +269,9 @@ class TakeoutDrinksNoPackagingTest(TestCase):
         self.client = Client()
         self.client.login(username='admin_drinks', password='pass123')
         drink_cat = _drink_category()
-        drink     = _product('Latte', Decimal('120.00'), drink_cat)
-        # Drink category: is_packaging_required=False → packaging_fee=0
+        drink     = _product('Latte', Decimal('120.00'), drink_cat,
+                             packaging_fee=Decimal('0.00'))
+        # Drink product: fee ₱0.00 → packaging_fee=0
         o = _order(order_type='takeout',
                    subtotal=Decimal('120.00'),
                    packaging_fee=Decimal('0.00'),
@@ -289,8 +290,8 @@ class TakeoutDrinksNoPackagingTest(TestCase):
         total   = float(resp.context['total_revenue'])
         self.assertAlmostEqual(top_sum, total, places=2)
 
-    def test_drink_category_not_eligible(self):
-        """packaging_eligible snapshot must be False for drink items."""
+    def test_drink_product_not_charged(self):
+        """packaging_eligible snapshot must be False for a ₱0-fee item."""
         item = OrderItem.objects.get()
         self.assertFalse(item.packaging_eligible)
 
@@ -305,7 +306,8 @@ class TakeoutMixedTest(TestCase):
         meal_cat  = _meal_category('Food')
         drink_cat = _drink_category('Coffee')
         meal  = _product('Burger', Decimal('100.00'), meal_cat)
-        drink = _product('Latte',  Decimal('80.00'),  drink_cat)
+        drink = _product('Latte',  Decimal('80.00'),  drink_cat,
+                         packaging_fee=Decimal('0.00'))
         # 1 meal + 1 drink → packaging = 1 × ₱6 = ₱6 (drink not charged)
         o = _order(order_type='takeout',
                    subtotal=Decimal('180.00'),   # 100 + 80

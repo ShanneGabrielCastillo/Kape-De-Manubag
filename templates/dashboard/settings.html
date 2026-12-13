@@ -24,7 +24,7 @@
           <div>
             <div style="font-weight:700;font-size:0.95rem;color:var(--brown-dark);margin-bottom:4px">
               {% if setting.key == 'PACKAGING_FEE_PER_ITEM' %}
-                <i data-lucide="package" class="btn-icon" aria-hidden="true"></i> Take-Out Packaging Fee
+                <i data-lucide="package" class="btn-icon" aria-hidden="true"></i> Legacy Take-Out Packaging Rate (not charged)
               {% else %}
                 {{ setting.key }}
               {% endif %}
@@ -34,19 +34,22 @@
             {% endif %}
           </div>
           <div>
-            <label class="form-label" style="font-size:0.75rem">
-              {% if setting.key == 'PACKAGING_FEE_PER_ITEM' %}Value (₱){% else %}Value{% endif %}
-            </label>
-            <input
-              type="{% if setting.key == 'PACKAGING_FEE_PER_ITEM' %}number{% else %}text{% endif %}"
-              name="value_{{ setting.key }}"
-              value="{{ setting.value }}"
-              class="form-control"
-              {% if setting.key == 'PACKAGING_FEE_PER_ITEM' %}
-                step="0.01" min="0" placeholder="e.g. 6.00"
-              {% endif %}
-              required
-            >
+            {% if setting.key == 'PACKAGING_FEE_PER_ITEM' %}
+              <label class="form-label" style="font-size:0.75rem">Value (₱) — read-only</label>
+              <div class="form-control" style="background:#f5f5f5;color:#777"
+                   aria-readonly="true">
+                {{ setting.value }}
+              </div>
+            {% else %}
+              <label class="form-label" style="font-size:0.75rem">Value</label>
+              <input
+                type="text"
+                name="value_{{ setting.key }}"
+                value="{{ setting.value }}"
+                class="form-control"
+                required
+              >
+            {% endif %}
             <div style="font-size:0.72rem;color:#bbb;margin-top:4px">
               Last updated: {{ setting.updated_at|date:"M d, Y g:i A" }}
             </div>
@@ -73,9 +76,17 @@
     <div class="card-header"><h3><i data-lucide="info" class="btn-icon" aria-hidden="true"></i> How Settings Work</h3></div>
     <div class="card-body" style="font-size:0.88rem;color:#666;line-height:1.8">
       <ul style="padding-left:20px">
-        <li><strong>Take-Out Packaging Fee</strong> — charged per eligible meal item (Burgers, Combos, Pastil, Snacks, Appetizers, Ala Carte) when a customer or cashier selects Take-Out. Beverages (Coffee, Milk Tea, Non-Coffee Drinks) are exempt.</li>
-        <li>Changes take effect immediately on the next order placed.</li>
-        <li>To mark a category as packaging-eligible, go to <a href="{% url 'menu:category_list' %}">Categories</a> and edit the category.</li>
+        <li><strong>Take-Out Packaging Fee</strong> is set per product. Edit it on the product form
+          (<a href="{% url 'menu:product_list' %}">Products</a> → Edit → Take-Out Packaging Fee).
+          Dine-In orders never pay it.</li>
+        <li><strong>Packaging materials</strong> are also set per product, through
+          <a href="{% url 'inventory:packaging_profile_list' %}">Packaging Profiles</a> and
+          <a href="{% url 'inventory:packaging_rule_list' %}">Packaging Rules</a>.
+          A product can use packaging materials and still charge ₱0.</li>
+        <li><strong>Legacy rate</strong> (PACKAGING_FEE_PER_ITEM) is read-only and kept for audit reference
+          only. It cannot reconstruct historical fees: each placed order keeps the fee it was charged, and
+          no order is repriced from this value.</li>
+        <li>Categories have no packaging settings.</li>
       </ul>
     </div>
   </div>

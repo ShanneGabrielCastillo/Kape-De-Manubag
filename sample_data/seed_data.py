@@ -10,6 +10,8 @@ staff-management screen. This keeps the seed safe to run on any database.
 
 import os
 import sys
+from decimal import Decimal
+
 import django
 
 # Setup Django
@@ -41,30 +43,31 @@ for cd in categories_data:
     if created:
         print(f"✅ Category: {cd['icon']} {cd['name']}")
 
-# Packaging category flags
-PACKAGING_REQUIRED = ['Combo Meals', 'Pastil Meals', 'Burgers', 'Snacks', 'Appetizers', 'Ala Carte']
-for name in PACKAGING_REQUIRED:
-    Category.objects.filter(name=name).update(is_packaging_required=True)
-    print(f"  📦 Packaging required: {name}")
+# Takeout packaging fee per product: meal products charge ₱6 per item,
+# drinks charge nothing. Packaging MATERIALS are configured per product too
+# (PackagingProfile + ProductPackagingRule), never per category.
+FEE_CHARGED_CATEGORIES = [
+    'Combo Meals', 'Pastil Meals', 'Burgers', 'Snacks', 'Appetizers',
+    'Ala Carte',
+]
+PACKAGING_FEE = Decimal('6.00')
 
-NO_PACKAGING = ['Coffee', 'Milk Tea', 'Non-Coffee Drinks']
-for name in NO_PACKAGING:
-    Category.objects.filter(name=name).update(is_packaging_required=False)
-    print(f"  🥤 No packaging: {name}")
-
-# System settings seed
+# System settings seed (legacy rate only — see the description below)
 from apps.dashboard.models import SystemSetting
 SystemSetting.objects.get_or_create(
     key='PACKAGING_FEE_PER_ITEM',
     defaults={
         'value': '6.00',
         'description': (
-            'Packaging fee in PHP per eligible meal item '
-            'for Take-Out orders.'
+            'Read-only legacy takeout packaging rate, kept for audit '
+            'reference only. New orders use the product-level fee '
+            '(Product.takeout_packaging_fee) and historical orders keep '
+            'their stored fee, so this value does not reconstruct or '
+            'change what any order was charged.'
         )
     }
 )
-print("✅ SystemSetting: PACKAGING_FEE_PER_ITEM = 6.00")
+print("✅ SystemSetting: PACKAGING_FEE_PER_ITEM = 6.00 (legacy)")
 
 # ── Products from Menu Images ──
 products_data = [
@@ -136,6 +139,14 @@ for pd in products_data:
         )
         if created:
             print(f"  ✅ Product: {product.name} — ₱{product.price}")
+
+# Apply the ₱6 takeout fee to meal products (drinks stay at ₱0.00).
+fee_products = Product.objects.filter(
+    category__name__in=FEE_CHARGED_CATEGORIES,
+    takeout_packaging_fee=Decimal('0.00'),
+)
+updated = fee_products.update(takeout_packaging_fee=PACKAGING_FEE)
+print(f"✅ Takeout packaging fee ₱6.00 set on {updated} product(s)")
 
 print("\n🎉 Seeding complete! No user accounts were created.")
 print("   Provision an administrator with: python manage.py createsuperuser")

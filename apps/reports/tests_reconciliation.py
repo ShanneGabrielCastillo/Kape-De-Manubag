@@ -84,7 +84,6 @@ def _category(name):
     return Category.objects.create(
         name=name,
         slug=name.lower().replace(' ', '-'),
-        is_packaging_required=(name == 'Food'),
     )
 
 
@@ -151,7 +150,7 @@ class ReconciliationBase(TestCase):
         self.client.login(username='admin_reconcile', password='pass123')
 
         coffee = _category('Coffee')
-        food   = _category('Food')   # is_packaging_required=True
+        food   = _category('Food')
         self.latte = _product('Latte', Decimal('120.00'), coffee)
         self.cake  = _product('Cake',  Decimal('80.00'),  food)
 

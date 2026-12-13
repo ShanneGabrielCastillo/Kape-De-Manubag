@@ -46,7 +46,6 @@ def _make_category(name, is_meal=True, is_active=True, category_type=None):
         category_type = 'food' if is_meal else 'drink'
     return Category.objects.create(
         name=name,
-        is_packaging_required=is_meal,
         category_type=category_type,
         is_active=is_active,
     )
@@ -2160,11 +2159,11 @@ class CategoryQueryIntegrationTest(TestCase):
     """
 
     def setUp(self):
-        # Drinks (is_packaging_required=False)
+        # Drinks (category_type='drink')
         self.coffee_cat    = _make_category('Coffee',           is_meal=False)
         self.milktea_cat   = _make_category('Milk Tea',         is_meal=False)
         self.noncoffee_cat = _make_category('Non-Coffee Drinks',is_meal=False)
-        # Meals (is_packaging_required=True)
+        # Meals (category_type='food')
         self.meals_cat     = _make_category('Combo Meals',      is_meal=True)
         self.burgers_cat   = _make_category('Burgers',          is_meal=True)
         self.appetizers_cat= _make_category('Appetizers',       is_meal=True)
@@ -2255,7 +2254,7 @@ class CategoryQueryIntegrationTest(TestCase):
     # ── Appetizers must NOT appear in drink results ───────────────────────
 
     def test_appetizers_not_in_drink_results(self):
-        """Appetizers is_packaging_required=True → must never appear in drink filter."""
+        """Appetizers has category_type='food' → must never appear in drink filter."""
         captured = {}
         with self._mock_ai(captured):
             get_chatbot_response("What drinks do you have?", [], 'en')
@@ -2474,21 +2473,20 @@ class CategoryQueryIntegrationTest(TestCase):
 class CategoryTypeFieldTest(TestCase):
     """
     Verify that category_type is correctly set by _make_category() and that
-    the _cat_type_filter / _cat_label helpers use it rather than
-    is_packaging_required.
+    the _cat_type_filter / _cat_label helpers use it.
 
     These tests confirm the fix for the Appetizers-in-drink-results bug:
-    Appetizers has is_packaging_required=False but category_type='food',
-    so it must NEVER appear in drink results.
+    Appetizers has category_type='food', so it must NEVER appear in drink
+    results.
     """
 
     def setUp(self):
-        # Drinks — is_packaging_required=False AND category_type='drink'
+        # Drinks — category_type='drink'
         self.coffee_cat  = _make_category('Coffee',            is_meal=False, category_type='drink')
         self.milktea_cat = _make_category('Milk Tea',          is_meal=False, category_type='drink')
-        # Food — is_packaging_required=True AND category_type='food'
+        # Food — category_type='food'
         self.burgers_cat = _make_category('Burgers',           is_meal=True,  category_type='food')
-        # THE KEY CASE: Appetizers has is_packaging_required=False but category_type='food'
+        # THE KEY CASE: Appetizers has category_type='food'
         self.app_cat     = _make_category('Appetizers',        is_meal=False, category_type='food')
 
         # Drink products
@@ -2496,11 +2494,11 @@ class CategoryTypeFieldTest(TestCase):
         _make_product('Dark Chocolate', 59, self.milktea_cat)
         # Burger products
         _make_product('Pork Burger',    45, self.burgers_cat)
-        # Appetizer products (is_packaging_required=False, category_type='food')
+        # Appetizer products (category_type='food')
         _make_product('Steamed Siomai', 25, self.app_cat)
         _make_product('French Fries',   30, self.app_cat)
 
-    # ── _cat_label uses category_type, not is_packaging_required ─────────
+    # ── _cat_label uses category_type ────────────────────────────────────
 
     def test_drink_label_uses_category_type(self):
         from apps.chatbot.service import _cat_label
@@ -2511,36 +2509,41 @@ class CategoryTypeFieldTest(TestCase):
         self.assertNotIn('FOOD', label)
         self.assertNotIn('MEAL', label)
 
-    def test_food_label_with_packaging(self):
+    def test_food_label_has_no_packaging_note(self):
+        """Categories carry no fee, so the FOOD label has no packaging note."""
         from apps.chatbot.service import _cat_label
         cat = self.burgers_cat
         label = _cat_label(cat)
         self.assertIn('FOOD', label)
-        self.assertIn('packaging fee applies', label)
+        self.assertNotIn('packaging', label)
 
     def test_appetizers_label_is_food_not_drink(self):
         """
-        Appetizers has is_packaging_required=False (would be [DRINK] under old code)
-        but category_type='food' — must be labeled [FOOD ...].
+        Appetizers has category_type='food' — must be labeled [FOOD].
         """
         from apps.chatbot.service import _cat_label
         cat = self.app_cat
-        # category_type='food', is_packaging_required=False
         self.assertEqual(cat.category_type, 'food')
-        self.assertFalse(cat.is_packaging_required)
         label = _cat_label(cat)
         # Must be FOOD label (from category_type)
         self.assertIn('FOOD', label)
         self.assertNotIn('DRINK', label)
-        # Packaging note should reflect actual is_packaging_required=False
-        self.assertIn('no packaging fee', label)
+
+    # ── Product fee note is per product ──────────────────────────────────
+
+    def test_product_fee_note_uses_product_fee(self):
+        from apps.chatbot.service import _fee_note
+        product = self.app_cat.products.first()
+        self.assertEqual(_fee_note(product), '')
+        product.takeout_packaging_fee = Decimal('6.00')
+        self.assertIn('₱6.00', _fee_note(product))
 
     # ── _cat_type_filter uses category_type ──────────────────────────────
 
-    def test_drink_filter_uses_category_type_not_packaging(self):
+    def test_drink_filter_uses_category_type(self):
         """
         Drink filter must use category__category_type='drink'.
-        Appetizers (is_packaging_required=False) must be EXCLUDED from drink results.
+        Appetizers products must be EXCLUDED from drink results.
         """
         from apps.chatbot.service import get_filtered_menu_context
         ctx, was_filtered = get_filtered_menu_context({}, 'drink')
@@ -2555,8 +2558,7 @@ class CategoryTypeFieldTest(TestCase):
 
     def test_food_filter_includes_appetizers(self):
         """
-        Food filter must include Appetizers (category_type='food') even though
-        is_packaging_required=False.
+        Food filter must include Appetizers (category_type='food').
         """
         from apps.chatbot.service import get_filtered_menu_context
         ctx, was_filtered = get_filtered_menu_context({}, 'meal')
@@ -2567,32 +2569,16 @@ class CategoryTypeFieldTest(TestCase):
         # No drinks
         self.assertNotIn('Salted Caramel', ctx)
 
-    def test_old_packaging_filter_would_have_been_wrong(self):
-        """
-        Demonstrate the old bug: if we used is_packaging_required=False as drink filter,
-        Appetizers products would appear in drink results.
-        This test confirms the old approach was flawed.
-        """
+    def test_drink_filter_uses_category_type_only(self):
+        """The drink filter reads category_type, never a packaging setting."""
         from apps.menu.models import Product
-        # Old filter: is_packaging_required=False
-        old_qs = Product.objects.filter(
-            category__is_packaging_required=False,
-            is_active=True, is_available=True,
-        )
-        old_names = set(old_qs.values_list('name', flat=True))
-        # Old filter includes Steamed Siomai (Appetizers, pkg_req=False)
-        self.assertIn('Steamed Siomai', old_names,
-            "Old filter based on is_packaging_required=False would include Appetizers")
-
-        # New filter: category_type='drink'
         new_qs = Product.objects.filter(
             category__category_type='drink',
             is_active=True, is_available=True,
         )
         new_names = set(new_qs.values_list('name', flat=True))
-        # New filter correctly excludes Steamed Siomai
         self.assertNotIn('Steamed Siomai', new_names,
-            "New category_type filter must exclude Appetizers from drink results")
+            "category_type filter must exclude Appetizers from drink results")
 
     # ── Integration: drink query via get_chatbot_response ─────────────────
 
@@ -2674,27 +2660,21 @@ class CategoryTypeFieldTest(TestCase):
         self.assertNotIn('Steamed Siomai', system)
         self.assertNotIn('French Fries',   system)
 
-    # ── Packaging-fee logic unaffected ────────────────────────────────────
+    # ── Categories carry no packaging settings ────────────────────────────
 
-    def test_packaging_fee_field_unchanged_for_appetizers(self):
-        """
-        The category_type fix must NOT alter is_packaging_required.
-        Appetizers must keep is_packaging_required=False (no packaging fee).
-        """
+    def test_appetizers_category_is_food_without_packaging(self):
+        """Appetizers stays category_type='food' and has no fee setting."""
         from apps.menu.models import Category
         cat = Category.objects.get(name='Appetizers')
-        # category_type fix → food
         self.assertEqual(cat.category_type, 'food')
-        # is_packaging_required unchanged — still False (no packaging fee)
-        self.assertFalse(cat.is_packaging_required)
+        self.assertFalse(hasattr(cat, 'is_packaging_required'))
 
-    def test_coffee_packaging_still_false(self):
-        """Coffee: is_packaging_required=False unchanged."""
-        self.assertFalse(self.coffee_cat.is_packaging_required)
-
-    def test_burgers_packaging_still_true(self):
-        """Burgers: is_packaging_required=True unchanged."""
-        self.assertTrue(self.burgers_cat.is_packaging_required)
+    def test_product_fee_is_priced_per_product(self):
+        """The takeout fee is a product field; both categories are fee-free."""
+        self.assertFalse(hasattr(self.coffee_cat, 'is_packaging_required'))
+        self.assertFalse(hasattr(self.burgers_cat, 'is_packaging_required'))
+        product = self.burgers_cat.products.first()
+        self.assertEqual(product.takeout_packaging_fee, Decimal('0.00'))
 
 
 # ── 22. _kw_match and detect_intent false-positive prevention ─────────────────

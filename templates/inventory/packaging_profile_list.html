@@ -25,6 +25,7 @@
     <select name="status" class="form-control" style="max-width:160px" aria-label="Filter by status">
       <option value="">All Statuses</option>
       <option value="draft"    {% if status_filter == 'draft'    %}selected{% endif %}>Draft</option>
+      <option value="pending"  {% if status_filter == 'pending'  %}selected{% endif %}>Needs Approval</option>
       <option value="approved" {% if status_filter == 'approved' %}selected{% endif %}>Approved</option>
       <option value="retired"  {% if status_filter == 'retired'  %}selected{% endif %}>Retired</option>
     </select>
@@ -52,11 +53,24 @@
           <td>{{ profile.revision }}</td>
           <td>
             {% if profile.status == 'approved' %}<span class="badge badge-success">Approved</span>
+            {% elif profile.status == 'pending' %}<span class="badge badge-warning">Needs Approval</span>
             {% elif profile.status == 'draft' %}<span class="badge badge-warning">Draft</span>
             {% else %}<span class="badge badge-secondary">Retired</span>{% endif %}
           </td>
           <td style="font-size:0.85rem">{{ profile.approved_by.username|default:"—" }}</td>
-          <td><a href="{% url 'inventory:packaging_profile_detail' profile.pk %}" class="btn btn-sm btn-outline">View</a></td>
+          <td>
+            <div style="display:flex;gap:.35rem;flex-wrap:wrap">
+              <a href="{% url 'inventory:packaging_profile_detail' profile.pk %}" class="btn btn-sm btn-outline">View</a>
+              {% if profile.status == 'draft' or profile.status == 'pending' %}
+                <a href="{% url 'inventory:packaging_profile_edit' profile.pk %}" class="btn btn-sm btn-outline">Edit</a>
+                {% if user.is_admin_user %}
+                <a href="{% url 'inventory:packaging_profile_approve' profile.pk %}" class="btn btn-sm btn-primary">Approve</a>
+                {% endif %}
+              {% elif profile.status == 'approved' %}
+                <a href="{% url 'inventory:packaging_profile_revision_create' profile.pk %}" class="btn btn-sm btn-outline">New Revision</a>
+              {% endif %}
+            </div>
+          </td>
         </tr>
         {% empty %}
         <tr>

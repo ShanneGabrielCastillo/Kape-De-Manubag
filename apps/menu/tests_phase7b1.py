@@ -145,6 +145,7 @@ class AdminCreationTests(TestCase):
             'stock_quantity': '10',
             'low_stock_threshold': '5',
             'is_available': 'on',
+            'takeout_packaging_fee': '0.00',
         })
         self.assertIn(resp.status_code, (302, 200))
         product = Product.objects.latest('pk')

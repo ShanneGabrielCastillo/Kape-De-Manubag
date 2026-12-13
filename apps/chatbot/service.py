@@ -447,8 +447,7 @@ def extract_category_type(message: str) -> str | None:
                    Appetizers, Ala Carte, Rice Meals, ...)
 
     This uses Category.category_type (the explicit semantic field added in
-    migration 0006), NOT is_packaging_required.  Appetizers have
-    is_packaging_required=False but category_type='food', so they are
+    migration 0006).  Appetizers have category_type='food', so they are
     correctly excluded from drink results.
 
     NOTE: 'drink'/'drinks' are category-type signals here, separate from
@@ -863,8 +862,8 @@ def _cat_type_filter(qs, category_type: str | None):
     Apply a chatbot category_type filter to a Product queryset.
 
     Uses Category.category_type (the semantic drink/food field added in
-    migration 0006) — NOT is_packaging_required, which is the packaging-fee
-    business rule and must not be repurposed as a food/drink discriminator.
+    migration 0006). Categories carry no packaging settings, so there is no
+    other field to confuse with the food/drink discriminator.
 
     Args:
         qs:            Product queryset already filtered for active/available.
@@ -883,14 +882,13 @@ def _cat_label(cat) -> str:
     """
     Return the chatbot context label for a Category instance.
 
-    Uses Category.category_type (semantic field) for the drink/food label,
-    and Category.is_packaging_required only for the packaging-fee note.
+    Uses Category.category_type (the semantic field) only. Categories no
+    longer carry packaging settings, so the label holds no fee note.
 
     Examples:
-        Coffee (type=drink, pkg=False)   → '[DRINK - no packaging fee]'
-        Burgers (type=food, pkg=True)    → '[FOOD - packaging fee applies for takeout]'
-        Appetizers (type=food, pkg=False)→ '[FOOD - no packaging fee]'
-        DraftCat (type=drink, pkg=False) → '[DRINK - no packaging fee]'
+        Coffee     (type=drink) → '[DRINK]'
+        Burgers    (type=food)  → '[FOOD]'
+        DraftCat   (type=other) → '[OTHER]'
     """
     from apps.menu.models import Category as _Cat
     if cat.category_type == _Cat.DRINK:
@@ -900,12 +898,20 @@ def _cat_label(cat) -> str:
     else:
         type_label = 'OTHER'
 
-    if cat.is_packaging_required:
-        pkg_note = 'packaging fee applies for takeout'
-    else:
-        pkg_note = 'no packaging fee'
+    return f'[{type_label}]'
 
-    return f'[{type_label} - {pkg_note}]'
+
+def _fee_note(product) -> str:
+    """Takeout packaging fee note for one product line, e.g.
+    ' [takeout packaging fee ₱6.00]'. Empty when the product has no fee.
+
+    The fee is a product setting (Product.takeout_packaging_fee) and is
+    independent of the packaging materials the product consumes.
+    """
+    fee = getattr(product, 'takeout_packaging_fee', None)
+    if not fee or fee <= 0:
+        return ''
+    return f' [takeout packaging fee ₱{fee:.2f}]'
 
 
 # ── Product name ORM lookup ───────────────────────────────────────────────────
@@ -1042,7 +1048,10 @@ def query_products_by_name(
                 if extras:
                     price_str += f' ({" / ".join(extras)})'
             desc = f' — {p.description[:80]}' if p.description else ''
-            lines.append(f'  - {p.name} {label} ({cat.name}): {price_str}{desc}')
+            lines.append(
+                f'  - {p.name} {label} ({cat.name}): '
+                f'{price_str}{_fee_note(p)}{desc}'
+            )
 
         return '\n'.join(lines), True
 
@@ -1151,7 +1160,10 @@ def _sorted_products_context(
                 if extras:
                     price_str += f' ({" / ".join(extras)})'
             desc = f' — {p.description[:80]}' if p.description else ''
-            lines.append(f'  - {p.name} {label} ({cat.name}): {price_str}{desc}')
+            lines.append(
+                f'  - {p.name} {label} ({cat.name}): '
+                f'{price_str}{_fee_note(p)}{desc}'
+            )
 
         return '\n'.join(lines), True
 
@@ -1225,8 +1237,7 @@ def get_filtered_menu_context(
             category__is_active=True,
         )
 
-        # Category type filter — uses Category.category_type (semantic field),
-        # NOT is_packaging_required (packaging-fee rule, unrelated to food/drink).
+        # Category type filter — uses Category.category_type (semantic field).
         qs = _cat_type_filter(qs, category_type)
 
         # Price filters — applied to the base price field
@@ -1273,7 +1284,7 @@ def get_filtered_menu_context(
                     price_str += f' ({" / ".join(extras)})'
 
             desc = f' — {p.description[:60]}' if p.description else ''
-            lines.append(f'  - {p.name}: {price_str}{desc}')
+            lines.append(f'  - {p.name}: {price_str}{_fee_note(p)}{desc}')
 
         return '\n'.join(lines), was_filtered
 
@@ -1326,7 +1337,7 @@ def get_menu_context() -> str:
                     desc = f' — {p.description[:60]}'
                 items.append(f'  - {p.name}: {price_str}{desc}')
             if items:
-                # Label uses category_type (semantic field), not is_packaging_required
+                # Label uses category_type (semantic field)
                 lines.append(f'{cat.name} {_cat_label(cat)}:')
                 lines.extend(items)
 
@@ -1337,13 +1348,26 @@ def get_menu_context() -> str:
 
 
 def get_packaging_fee_display() -> str:
-    """Return the current packaging fee as a string for display."""
+    """Short description of the takeout packaging fees for display.
+
+    Fees are set per product (Product.takeout_packaging_fee), not per
+    category and not globally. Returns the single fee when every active
+    product charges the same amount, otherwise the range across products.
+    """
     try:
-        from apps.orders.services import get_packaging_fee_per_item
-        fee = get_packaging_fee_per_item()
-        return f'₱{fee:.2f}'
+        from apps.menu.models import Product
+        fees = {
+            fee for fee in Product.objects.filter(is_active=True)
+            .values_list('takeout_packaging_fee', flat=True)
+            if fee is not None
+        }
+        if not fees:
+            return '₱0.00'
+        if len(fees) == 1:
+            return f'₱{fees.pop():.2f}'
+        return f'₱{min(fees):.2f} to ₱{max(fees):.2f}'
     except Exception:
-        return '₱6.00'
+        return '₱0.00'
 
 
 def lookup_order_status(order_number: str) -> dict:
@@ -1417,8 +1441,8 @@ def fallback_response(intent: str, message: str, language: str = 'en') -> str:
         if intent == 'takeout':
             return (
                 f"Oo, available ang takeout! 🥡\n"
-                f"May packaging fee na **{fee}** para sa bawat eligible na **meal** item.\n"
-                f"Ang mga **inumin** (kape, milk tea, atbp.) ay **walang** packaging fee.\n"
+                f"May takeout packaging fee na **{fee}**, depende sa produkto.\n"
+                f"Ang Dine-In ay laging **walang** packaging fee.\n"
                 f"Piliin ang 'Take-Out' habang nag-o-order."
             )
         if intent == 'ordering':
@@ -1469,8 +1493,8 @@ def fallback_response(intent: str, message: str, language: str = 'en') -> str:
         if intent == 'takeout':
             return (
                 f"Oo, available ang takeout! 🥡\n"
-                f"May packaging fee nga **{fee}** para sa matag eligible nga **meal** item.\n"
-                f"Ang mga **inumin** (kape, milk tea, ug uban pa) **walay** packaging fee.\n"
+                f"May takeout packaging fee nga **{fee}**, depende sa produkto.\n"
+                f"Ang Dine-In kay kanunay **walay** packaging fee.\n"
                 f"Pilia ang 'Take-Out' sa imong order."
             )
         if intent == 'ordering':
@@ -1520,8 +1544,8 @@ def fallback_response(intent: str, message: str, language: str = 'en') -> str:
     if intent == 'takeout':
         return (
             f"Yes, takeout is available! 🥡\n"
-            f"A packaging fee of **{fee}** applies to each eligible **meal** item.\n"
-            f"Drinks (coffee, milk tea, etc.) are **not** charged this fee.\n"
+            f"A takeout packaging fee applies per product (**{fee}**), not per category.\n"
+            f"Dine-In orders are **never** charged a packaging fee.\n"
             f"Select 'Take-Out' when placing your order."
         )
     if intent == 'ordering':
@@ -1606,8 +1630,8 @@ PROMPT INJECTION PROTECTION:
 
 BUSINESS RULES (authoritative):
 - Payment methods: CASH and GCASH only. No credit cards, debit cards, or other methods.
-- Takeout packaging fee: {fee} per eligible MEAL item only.
-- DRINKS (coffee, milk tea, non-coffee beverages) do NOT receive the packaging fee.
+- Takeout packaging fee: set PER PRODUCT ({fee}), not per category. Dine-In is always ₱0.
+- Each product line shows its own "[takeout packaging fee ₱X]" note when it has a fee.
 - Payment is made at the counter after the order is ready — not online.
 - Order types: Dine-In or Take-Out only. No delivery.
 
@@ -1663,7 +1687,7 @@ STRICT RULES FOR THIS RESPONSE:
 - Do NOT claim a product is available if it is not listed here.
 - If the customer asked "how much is X", quote the exact price shown below.
 - If the customer asked "do you have X", confirm it based solely on this list.
-- [MEAL] items have a {fee} packaging fee for takeout; [DRINK] items do NOT.
+- Takeout packaging fee is per PRODUCT (range {fee}); quote only the [takeout packaging fee ₱X] note on the product line.
 
 {filtered_context}
 """
@@ -1679,7 +1703,7 @@ STRICT RULES FOR THIS RESPONSE:
 - Do NOT add cheaper/pricier options that are not in this list.
 - Do NOT change any price.
 - Do NOT invent products.
-- [MEAL] items have a {fee} packaging fee for takeout; [DRINK] items do NOT.
+- Takeout packaging fee is per PRODUCT (range {fee}); quote only the [takeout packaging fee ₱X] note on the product line.
 
 {filtered_context}
 """
@@ -1696,7 +1720,7 @@ STRICT RULES FOR THIS RESPONSE:
 - Do NOT change any price.
 - Do NOT claim a product is available if it is not listed here.
 - The customer asked about "{constraints_summary}" — every product here satisfies that constraint.
-- [MEAL] items have a {fee} packaging fee for takeout; [DRINK] items do NOT.
+- Takeout packaging fee is per PRODUCT (range {fee}); quote only the [takeout packaging fee ₱X] note on the product line.
 
 {filtered_context}
 """
@@ -1745,8 +1769,8 @@ STRICT RULES FOR THIS RESPONSE:
         system += f"""
 CURRENT MENU (AUTHORITATIVE — use ONLY this data for product and price questions):
 Items marked [OUT OF STOCK] are NOT available for ordering — do NOT recommend them.
-Items in [MEAL] categories have a {fee} packaging fee for takeout.
-Items in [DRINK] categories do NOT have a packaging fee.
+The takeout packaging fee is set per PRODUCT ({fee}), not per category.
+Each product line shows its own [takeout packaging fee ₱X] note when it has a fee.
 
 {menu_ctx}
 

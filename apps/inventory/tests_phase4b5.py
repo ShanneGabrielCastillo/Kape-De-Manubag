@@ -799,12 +799,25 @@ class PackagingProfileViewTests(AuthorizationMixin, TestCase):
     def test_packaging_profile_list_kitchen_denied(self):
         self.assertRequiresStaff(reverse('inventory:packaging_profile_list'))
 
-    def test_packaging_profile_create_creates_draft(self):
+    def test_packaging_profile_create_auto_approves_for_owner(self):
+        # The logged-in user is an Owner (admin): the saved profile is approved
+        # at once by the role-based approval policy.
         response = self.client.post(reverse('inventory:packaging_profile_create'), {
             'name':     f'TestProfile_{_uid()}',
             'revision': 1,
+            # The create page saves the profile together with its component
+            # rows in one formset (prefix defaults to 'items').
+            'items-TOTAL_FORMS':   '1',
+            'items-INITIAL_FORMS': '0',
+            'items-MIN_NUM_FORMS': '0',
+            'items-MAX_NUM_FORMS': '1000',
+            'items-0-inventory_item': self.pkg.pk,
+            'items-0-quantity':       '1.000',
         })
-        self.assertEqual(PackagingProfile.objects.filter(status='draft').count(), 1)
+        self.assertEqual(
+            PackagingProfile.objects.filter(status='approved').count(), 1,
+        )
+        self.assertEqual(PackagingProfileItem.objects.count(), 1)
 
     def test_packaging_profile_detail_shows_items(self):
         prof = _draft_profile()

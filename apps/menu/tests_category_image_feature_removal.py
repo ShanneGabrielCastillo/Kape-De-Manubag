@@ -31,7 +31,6 @@ def _category_payload(**overrides):
         'icon': '☕',
         'description': 'Hot and iced coffee',
         'category_type': Category.DRINK,
-        'is_packaging_required': False,
         'is_active': True,
         'order': 4,
     }
@@ -76,7 +75,6 @@ class CategoryCreateAndEditTests(TestCase):
         self.assertEqual(category.icon, '☕')
         self.assertEqual(category.description, 'Hot and iced coffee')
         self.assertEqual(category.category_type, Category.DRINK)
-        self.assertFalse(category.is_packaging_required)
         self.assertTrue(category.is_active)
         # Display order is automatic: the first category gets position 1 and
         # the 'order' key in the payload (like any crafted value) is ignored.
@@ -91,7 +89,7 @@ class CategoryCreateAndEditTests(TestCase):
             reverse('menu:category_edit', args=[category.pk]),
             _category_payload(
                 name='New Name', icon='🍜', description='New description',
-                category_type=Category.FOOD, is_packaging_required=True,
+                category_type=Category.FOOD,
                 is_active=False, order=7,
             ),
         )
@@ -102,7 +100,6 @@ class CategoryCreateAndEditTests(TestCase):
         self.assertEqual(category.icon, '🍜')
         self.assertEqual(category.description, 'New description')
         self.assertEqual(category.category_type, Category.FOOD)
-        self.assertTrue(category.is_packaging_required)
         self.assertFalse(category.is_active)
         # Editing never moves the category, even with 'order': 7 in the POST.
         self.assertEqual(category.order, 1)

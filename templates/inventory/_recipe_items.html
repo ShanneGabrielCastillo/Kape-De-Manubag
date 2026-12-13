@@ -1,0 +1,223 @@
+{% comment %}
+Ingredient line editor, shared by the recipe create form and the recipe
+revision form.  Needs `formset` (RecipeItemFormSet) and `unit_map` in the
+context.  Each row uses the ingredient's base unit, so the unit is shown next
+to the quantity instead of being chosen.
+{% endcomment %}
+<style>
+  .ri-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 150px 70px 44px;
+    gap: 0.75rem;
+    align-items: start;
+    padding: 0.85rem 0;
+    border-bottom: 1px solid #f0ece8;
+  }
+  .ri-row:last-of-type { border-bottom: none; }
+  .ri-row.is-removed { display: none; }
+  .ri-row .form-group { margin: 0; min-width: 0; }
+  .ri-row .form-label { font-size: 0.8rem; }
+  .ri-row input[type="checkbox"][name$="-DELETE"] { display: none; }
+  .ri-unit {
+    padding: 0.55rem 0;
+    font-size: 0.9rem;
+    color: #5c534d;
+    font-weight: 600;
+  }
+  .ri-remove {
+    margin-top: 1.55rem;
+    width: 40px;
+    height: 40px;
+    border: 1px solid #e74c3c;
+    background: none;
+    color: #e74c3c;
+    border-radius: 8px;
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .ri-remove:hover { background: #fdecea; }
+  .ri-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+    padding: 1rem 1.25rem;
+  }
+  .ri-errors { color: #e74c3c; font-size: 0.82rem; margin-top: 2px; }
+  @media (max-width: 640px) {
+    .ri-row { grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+    .ri-row .ri-ingredient { grid-column: 1 / -1; }
+    .ri-remove { margin-top: 0; width: auto; height: auto; padding: 8px 12px; }
+  }
+</style>
+
+<div class="card" style="margin-bottom:1rem">
+  <div style="padding:1rem 1.25rem;border-bottom:1px solid #f0ece8;font-weight:700">
+    Ingredients
+    <div class="form-text text-muted" style="font-size:0.82rem;margin-top:2px;font-weight:400">
+      Each row uses one ingredient inventory item. Do not repeat an ingredient — add the
+      quantities into one row instead. The quantity is per one product unit, in the
+      ingredient's base unit.
+    </div>
+  </div>
+
+  <div class="card-body" style="padding-top:0.5rem">
+    {{ formset.management_form }}
+    {% for err in formset.non_form_errors %}
+    <div class="ri-errors" style="margin-bottom:.5rem">{{ err }}</div>
+    {% endfor %}
+    {% if row_error %}
+    <div class="ri-errors" style="margin-bottom:.5rem">{{ row_error }}</div>
+    {% endif %}
+
+    <div id="ri-rows">
+      {% for f in formset %}
+      <div class="ri-row{% if f.instance.pk and f.DELETE.value %} is-removed{% endif %}">
+        {{ f.id }}
+        <div class="form-group ri-ingredient">
+          <label for="{{ f.inventory_item.id_for_label }}" class="form-label">Ingredient <span style="color:#e74c3c">*</span></label>
+          {{ f.inventory_item }}
+          {% for err in f.inventory_item.errors %}<div class="ri-errors">{{ err }}</div>{% endfor %}
+        </div>
+        <div class="form-group">
+          <label for="{{ f.quantity.id_for_label }}" class="form-label">Quantity <span style="color:#e74c3c">*</span></label>
+          {{ f.quantity }}
+          {% for err in f.quantity.errors %}<div class="ri-errors">{{ err }}</div>{% endfor %}
+        </div>
+        <div class="form-group">
+          <span class="form-label" aria-hidden="true">Unit</span>
+          <div class="ri-unit" aria-live="polite"></div>
+        </div>
+        <div class="form-group">
+          <span class="form-label" aria-hidden="true">&nbsp;</span>
+          <button type="button" class="ri-remove" title="Remove this ingredient" aria-label="Remove this ingredient">×</button>
+          {{ f.DELETE }}
+        </div>
+        {% for err in f.non_field_errors %}
+        <div class="ri-errors" style="grid-column:1 / -1">{{ err }}</div>
+        {% endfor %}
+      </div>
+      {% endfor %}
+    </div>
+
+    <p id="ri-empty-hint" class="form-text text-muted" style="font-size:0.82rem;margin-top:.5rem;display:none">
+      No ingredient rows yet. Use the button below to add one.
+    </p>
+  </div>
+
+  <div class="ri-actions">
+    <button type="button" class="btn btn-outline" id="ri-add-row">
+      <i data-lucide="plus" class="btn-icon" aria-hidden="true"></i>
+      Add Another Ingredient
+    </button>
+  </div>
+</div>
+
+<template id="ri-empty-row">
+  <div class="ri-row">
+    {{ formset.empty_form.id }}
+    <div class="form-group ri-ingredient">
+      <label for="{{ formset.empty_form.inventory_item.id_for_label }}" class="form-label">Ingredient <span style="color:#e74c3c">*</span></label>
+      {{ formset.empty_form.inventory_item }}
+    </div>
+    <div class="form-group">
+      <label for="{{ formset.empty_form.quantity.id_for_label }}" class="form-label">Quantity <span style="color:#e74c3c">*</span></label>
+      {{ formset.empty_form.quantity }}
+    </div>
+    <div class="form-group">
+      <span class="form-label" aria-hidden="true">Unit</span>
+      <div class="ri-unit" aria-live="polite"></div>
+    </div>
+    <div class="form-group">
+      <span class="form-label" aria-hidden="true">&nbsp;</span>
+      <button type="button" class="ri-remove" title="Remove this ingredient" aria-label="Remove this ingredient">×</button>
+      {{ formset.empty_form.DELETE }}
+    </div>
+  </div>
+</template>
+
+{{ unit_map|json_script:"recipe-unit-map" }}
+<script>
+  (function () {
+    var mapEl = document.getElementById('recipe-unit-map');
+    var container = document.getElementById('ri-rows');
+    var totalInput = document.getElementById('id_{{ formset.prefix }}-TOTAL_FORMS');
+    var template = document.getElementById('ri-empty-row');
+    var addButton = document.getElementById('ri-add-row');
+    var emptyHint = document.getElementById('ri-empty-hint');
+    if (!container || !totalInput || !template || !addButton) { return; }
+
+    var unitMap = {};
+    try { unitMap = JSON.parse(mapEl.textContent) || {}; } catch (e) { unitMap = {}; }
+
+    function visibleRows() {
+      return Array.prototype.filter.call(
+        container.querySelectorAll('.ri-row'),
+        function (row) { return !row.classList.contains('is-removed'); }
+      );
+    }
+
+    function updateEmptyHint() {
+      if (emptyHint) {
+        emptyHint.style.display = visibleRows().length === 0 ? 'block' : 'none';
+      }
+    }
+
+    function updateUnit(row) {
+      var select = row.querySelector('select[name$="-inventory_item"]');
+      var unitEl = row.querySelector('.ri-unit');
+      if (select && unitEl) {
+        unitEl.textContent = unitMap[select.value] || '';
+      }
+    }
+
+    function bindRow(row) {
+      var select = row.querySelector('select[name$="-inventory_item"]');
+      if (select) {
+        select.addEventListener('change', function () { updateUnit(row); });
+      }
+      updateUnit(row);
+
+      var removeButton = row.querySelector('.ri-remove');
+      var deleteBox = row.querySelector('input[type="checkbox"][name$="-DELETE"]');
+      var idInput = row.querySelector('input[type="hidden"][name$="-id"]');
+      if (!removeButton) { return; }
+      removeButton.addEventListener('click', function () {
+        if (deleteBox) { deleteBox.checked = true; }
+        if (!idInput || !idInput.value) {
+          // A row that was never saved: clear it so it is not stored.
+          Array.prototype.forEach.call(
+            row.querySelectorAll('select, input'),
+            function (el) {
+              if (el.type === 'checkbox' || el.type === 'hidden') { return; }
+              el.value = '';
+            }
+          );
+          if (deleteBox) { deleteBox.checked = false; }
+          var unitEl = row.querySelector('.ri-unit');
+          if (unitEl) { unitEl.textContent = ''; }
+        }
+        row.classList.add('is-removed');
+        updateEmptyHint();
+      });
+    }
+
+    addButton.addEventListener('click', function () {
+      var index = parseInt(totalInput.value, 10) || 0;
+      var wrapper = document.createElement('div');
+      wrapper.innerHTML = template.innerHTML.replace(/__prefix__/g, index).trim();
+      var row = wrapper.firstElementChild;
+      if (!row) { return; }
+      container.appendChild(row);
+      totalInput.value = index + 1;
+      bindRow(row);
+      updateEmptyHint();
+      var select = row.querySelector('select');
+      if (select) { select.focus(); }
+    });
+
+    Array.prototype.forEach.call(container.querySelectorAll('.ri-row'), bindRow);
+    updateEmptyHint();
+  })();
+</script>

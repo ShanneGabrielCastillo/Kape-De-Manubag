@@ -1,0 +1,71 @@
+{% extends "base_admin.html" %}
+{% block page_title %}{{ title }}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">New Revision</h1>
+    <p class="page-subtitle">
+      {{ recipe.product.name }} — {{ recipe.get_size_display }} / {{ recipe.get_order_type_scope_display }} —
+      Rev {{ recipe.revision }} (approved)
+    </p>
+  </div>
+  <a href="{% url 'inventory:recipe_detail' recipe.pk %}" class="btn btn-outline">
+    <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
+    Back
+  </a>
+</div>
+
+{% if messages %}
+  {% for message in messages %}
+  <div class="alert alert-{{ message.tags }}" role="alert">{{ message }}</div>
+  {% endfor %}
+{% endif %}
+
+<div class="alert alert-info" role="status" style="max-width:860px">
+  You are editing a copy of revision {{ recipe.revision }}. Change the ingredients and
+  quantities below, then submit. Nothing is saved until you submit.
+  {% if is_owner %}
+  As the Owner, your saved revision is approved at once and revision {{ recipe.revision }}
+  is retired. Older revisions are kept.
+  {% else %}
+  Your revision needs the Owner's approval. Revision {{ recipe.revision }} stays active
+  until then.
+  {% endif %}
+</div>
+
+<form method="post" novalidate style="max-width:860px">
+  {% csrf_token %}
+
+  <div class="card" style="margin-bottom:1rem">
+    <div style="padding:1rem 1.25rem;border-bottom:1px solid #f0ece8;font-weight:700">
+      Recipe
+    </div>
+    <div class="card-body">
+      <div class="form-group" style="margin-bottom:1rem">
+        <div class="form-label">Product</div>
+        <div class="form-control" style="background:#faf8f6">{{ recipe.product.name }}</div>
+      </div>
+      <div class="form-group" style="margin-bottom:1rem">
+        <div class="form-label">Size</div>
+        <div class="form-control" style="background:#faf8f6">{{ recipe.get_size_display }}</div>
+      </div>
+      <div class="form-group" style="margin-bottom:1rem">
+        <div class="form-label">Order Type</div>
+        <div class="form-control" style="background:#faf8f6">{{ recipe.get_order_type_scope_display }}</div>
+      </div>
+      <div class="form-group" style="margin-bottom:0">
+        <div class="form-label">Revision</div>
+        <div class="form-control" style="background:#faf8f6">New revision of rev {{ recipe.revision }}</div>
+      </div>
+    </div>
+  </div>
+
+  {% include "inventory/_recipe_items.html" %}
+
+  <div style="display:flex;gap:.5rem;margin-top:1.5rem;flex-wrap:wrap">
+    <button type="submit" class="btn btn-primary">{{ submit_label }}</button>
+    <a href="{% url 'inventory:recipe_detail' recipe.pk %}" class="btn btn-outline">Cancel</a>
+  </div>
+</form>
+{% endblock %}

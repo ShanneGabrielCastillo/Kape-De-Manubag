@@ -157,9 +157,9 @@
       if (data.packaging_fee > 0) {
         feeRow.style.display = 'flex';
         feeDisplay.textContent = data.packaging_fee_formatted;
-        feeNote.textContent = '₱' + data.fee_per_item.toFixed(2) + ' × ' +
-          data.eligible_item_count + ' meal item' +
-          (data.eligible_item_count !== 1 ? 's' : '');
+        feeNote.textContent = data.eligible_item_count + ' take-out item' +
+          (data.eligible_item_count !== 1 ? 's' : '') +
+          ' with a packaging fee';
         grandTotal.textContent = '₱' + (cartData.subtotal + data.packaging_fee).toFixed(2);
       } else {
         feeRow.style.display = 'none';

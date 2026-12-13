@@ -6,11 +6,22 @@
   <div>
     <h1 class="page-title">{{ product.name }} — Configuration Status</h1>
     <p class="page-subtitle">Recipe and packaging completeness matrix for ingredient-tracked product</p>
+    <p class="page-subtitle" style="margin-top:.35rem">
+      Take-Out packaging fee:
+      <strong>₱{{ product.takeout_packaging_fee|floatformat:2 }}</strong> per item
+      (Dine-In ₱0)
+      — <a href="{% url 'menu:product_edit' product.pk %}">edit on the product</a>
+    </p>
   </div>
-  <a href="{% url 'inventory:recipe_list' %}" class="btn btn-outline">
-    <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
-    Recipes
-  </a>
+  <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+    <a href="{% url 'inventory:packaging_rule_list' %}?product={{ product.pk }}" class="btn btn-outline">
+      Packaging Rules
+    </a>
+    <a href="{% url 'inventory:recipe_list' %}" class="btn btn-outline">
+      <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
+      Recipes
+    </a>
+  </div>
 </div>
 
 {% if messages %}

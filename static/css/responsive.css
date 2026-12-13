@@ -309,7 +309,13 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
-  .product-card-cat    { display: none; }
+  /* Keep the description visible on mobile; clamp it to 3 lines so long text
+     cannot stretch the two-column cards. */
+  .product-card-desc {
+    font-size: 0.72rem;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
   .product-card-footer { padding: 8px 10px; }
   .product-price       { font-size: 0.9rem; }
 

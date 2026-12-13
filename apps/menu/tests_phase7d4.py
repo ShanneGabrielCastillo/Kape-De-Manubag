@@ -409,6 +409,7 @@ class ProductAdminChangeFormTests(TestCase):
             'is_featured': '',
             'stock_quantity': str(product.stock_quantity),
             'low_stock_threshold': str(product.low_stock_threshold),
+            'takeout_packaging_fee': '0.00',
         }
         data.update(overrides)
         return data

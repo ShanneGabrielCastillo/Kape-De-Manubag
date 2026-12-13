@@ -3,7 +3,7 @@ Dashboard views - Statistics and analytics for Admin/Cashier
 """
 import logging
 from datetime import datetime, time, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -731,12 +731,24 @@ def gcash_settings(request):
 @admin_required
 def system_settings(request):
     """Settings page — admin only. Manage configurable system values."""
-    # Ensure the packaging fee setting exists with a default
+    # Legacy rate: READ-ONLY audit reference. No pricing path reads it.
+    # New orders use product-level fee snapshots, and historical orders keep
+    # the packaging fee stored on the order (see
+    # apps.orders.services.calculate_packaging_fee), so editing this value
+    # could never reproduce or change what an old order was charged. It is
+    # kept (not deleted) so existing data and audit history stay intact.
+    legacy_key = 'PACKAGING_FEE_PER_ITEM'
     SystemSetting.objects.get_or_create(
-        key='PACKAGING_FEE_PER_ITEM',
+        key=legacy_key,
         defaults={
             'value': '6.00',
-            'description': 'Packaging fee in PHP per eligible meal item for Take-Out orders.',
+            'description': (
+                'Read-only legacy takeout packaging rate in PHP, kept for '
+                'audit reference only. New orders use the product-level fee '
+                '(Product.takeout_packaging_fee) and historical orders keep '
+                'their stored fee, so this value does not reconstruct or '
+                'change what any order was charged.'
+            ),
         }
     )
 
@@ -747,21 +759,15 @@ def system_settings(request):
         errors = []
         updated_keys = []
         for setting in settings_list:
+            if setting.key == legacy_key:
+                # Retired and read-only: any posted value is ignored so the
+                # legacy rate cannot be changed (and cannot be mistaken for a
+                # way to re-price historical orders).
+                continue
             new_value = request.POST.get(f'value_{setting.key}', '').strip()
             if new_value == '':
                 errors.append(f'"{setting.key}" cannot be empty.')
                 continue
-            # Validate numeric fields
-            if setting.key == 'PACKAGING_FEE_PER_ITEM':
-                try:
-                    val = Decimal(new_value)
-                    if val < 0:
-                        errors.append('Packaging fee cannot be negative.')
-                        continue
-                    new_value = str(round(val, 2))
-                except InvalidOperation:
-                    errors.append(f'"{setting.key}" must be a valid number (e.g. 6.00).')
-                    continue
             if setting.value != new_value:
                 setting.value = new_value
                 setting.save(update_fields=['value', 'updated_at'])

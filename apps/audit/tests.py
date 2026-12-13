@@ -205,7 +205,7 @@ class MenuAuditTests(TestCase):
         response = self.client.post('/manage/categories/create/', {
             'name': 'Snacks', 'icon': 'fries', 'description': '',
             'category_type': 'other',
-            'is_active': 'on', 'is_packaging_required': 'on', 'order': '3',
+            'is_active': 'on', 'order': '3',
         })
         self.assertEqual(response.status_code, 302)
         category = Category.objects.get(name='Snacks')
@@ -217,7 +217,7 @@ class MenuAuditTests(TestCase):
         response = self.client.post(f'/manage/categories/{category.pk}/edit/', {
             'name': 'Snacks', 'icon': 'fries', 'description': 'Crispy!',
             'category_type': 'other',
-            'is_active': 'on', 'is_packaging_required': 'on', 'order': '3',
+            'is_active': 'on', 'order': '3',
         })
         self.assertEqual(response.status_code, 302)
         self.assertTrue(AuditLog.objects.filter(
@@ -298,35 +298,33 @@ class FinanceAuditTests(TestCase):
 
 
 class SettingsAuditTests(TestCase):
-    """System settings changes are logged."""
+    """The retired legacy packaging rate can no longer be edited."""
 
     def setUp(self):
         self.admin = _create_user('audit_admin', 'admin')
         self.client.force_login(self.admin)
 
-    def test_settings_update_is_logged(self):
-        response = self.client.post(
-            '/dashboard/settings/', {'value_PACKAGING_FEE_PER_ITEM': '7.50'},
-        )
-        self.assertEqual(response.status_code, 302)
-        entry = AuditLog.objects.get(action='settings.update')
-        self.assertEqual(entry.user, self.admin)
-        self.assertIn('PACKAGING_FEE_PER_ITEM', entry.detail)
-        self.assertEqual(
-            SystemSetting.objects.get(key='PACKAGING_FEE_PER_ITEM').value, '7.50',
-        )
-
-    def test_submitting_unchanged_values_is_not_logged(self):
+    def test_legacy_packaging_rate_is_read_only(self):
+        """Posting a new value does not change the setting or log a change."""
         SystemSetting.objects.get_or_create(
             key='PACKAGING_FEE_PER_ITEM', defaults={'value': '6.00'},
         )
         response = self.client.post(
-            '/dashboard/settings/', {'value_PACKAGING_FEE_PER_ITEM': '6.00'},
+            '/dashboard/settings/', {'value_PACKAGING_FEE_PER_ITEM': '7.50'},
         )
         self.assertEqual(response.status_code, 302)
         self.assertFalse(
             AuditLog.objects.filter(action='settings.update').exists()
         )
+        self.assertEqual(
+            SystemSetting.objects.get(key='PACKAGING_FEE_PER_ITEM').value, '6.00',
+        )
+
+    def test_legacy_packaging_rate_is_not_rendered_as_an_input(self):
+        response = self.client.get('/dashboard/settings/')
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'name="value_PACKAGING_FEE_PER_ITEM"')
+        self.assertContains(response, 'read-only')
 
 
 class ScopeBoundaryTests(TestCase):

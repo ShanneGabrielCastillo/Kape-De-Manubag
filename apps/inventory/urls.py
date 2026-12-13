@@ -61,6 +61,7 @@ urlpatterns = [
     path('packaging-profiles/<int:pk>/edit/', views.packaging_profile_edit, name='packaging_profile_edit'),
     path('packaging-profiles/<int:pk>/approve/', views.packaging_profile_approve, name='packaging_profile_approve'),
     path('packaging-profiles/<int:pk>/retire/', views.packaging_profile_retire, name='packaging_profile_retire'),
+    path('packaging-profiles/<int:pk>/revision/', views.packaging_profile_revision_create, name='packaging_profile_revision_create'),
     path('packaging-profiles/<int:pk>/items/<int:item_pk>/delete/', views.packaging_profile_item_delete, name='packaging_profile_item_delete'),
 
     # ── Phase 4B-5: product packaging rules ───────────────────────────────────

@@ -3,6 +3,7 @@ Order Models for Kape De Manubag System
 Handles cart, orders, order items, and payments
 """
 import secrets
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import connection, models, transaction
@@ -382,9 +383,21 @@ class OrderItem(models.Model):
     packaging_eligible = models.BooleanField(
         default=False,
         help_text=(
-            "Snapshot: True when this item's category had is_packaging_required=True "
-            "at order time. Used to recompute packaging fees for historical orders "
-            "without reading live product/category data."
+            "Legacy snapshot from the category-level fee era: True when the "
+            "item's category was marked packaging-required at order time. "
+            "Kept for historical compatibility only; it is never used to "
+            "reprice an order. On lines placed after the product-level fee "
+            "it mirrors packaging_fee_unit > 0 and is informational only."
+        ),
+    )
+    packaging_fee_unit = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True, default=None,
+        help_text=(
+            "Snapshot of Product.takeout_packaging_fee at order time, in "
+            "pesos per unit. Written once when the line is created and never "
+            "updated. NULL on legacy lines (pre product-level fee); an order "
+            "with any NULL line keeps its stored order-level packaging fee "
+            "when recalculated."
         ),
     )
     size = models.CharField(max_length=20, choices=SIZE_CHOICES, default='none')
@@ -419,18 +432,33 @@ class OrderItem(models.Model):
     )
 
     def save(self, *args, **kwargs):
-        if self.product and not self.product_name:
-            self.product_name = self.product.name
-        # Populate category snapshot fields on first save if not already set.
-        # This handles direct ORM creation paths that don't go through the
-        # view layer — the view layer explicitly passes these values, so this
-        # acts as a safety net rather than the primary population path.
-        if self.product and not self.category_name:
-            try:
-                self.category_name = self.product.category.name
-                self.packaging_eligible = self.product.category.is_packaging_required
-            except Exception:
-                pass  # product.category unavailable — leave defaults
+        # ── Snapshots are written ONCE, when the line is created ─────────────
+        # A placed line is a financial record: its product name, category and
+        # per-unit packaging fee describe the order as it was charged. An
+        # update (quantity edit, notes, admin save) must never rewrite them.
+        #
+        # In particular, do not read Product.takeout_packaging_fee on an
+        # update: doing so would silently re-price a historical line at
+        # today's rate. Legacy lines (packaging_fee_unit IS NULL) stay NULL
+        # until a deliberate data decision fills them, so recalculation can
+        # recognise them and preserve the stored order-level fee.
+        if self._state.adding:
+            if self.product and not self.product_name:
+                self.product_name = self.product.name
+            # Populate category and fee snapshots on first save if they were
+            # not supplied. This handles direct ORM creation paths that do not
+            # go through the view layer — create_order_item() passes these
+            # values explicitly, so this is a safety net, not the main path.
+            if self.product and not self.category_name:
+                try:
+                    self.category_name = self.product.category.name
+                    if self.packaging_fee_unit is None:
+                        # Product-level fee snapshot (the authoritative value).
+                        fee = self.product.takeout_packaging_fee or Decimal('0.00')
+                        self.packaging_fee_unit = fee
+                        self.packaging_eligible = fee > 0
+                except Exception:
+                    pass  # product.category unavailable — leave defaults
         self.subtotal = self.unit_price * self.quantity
         super().save(*args, **kwargs)
 

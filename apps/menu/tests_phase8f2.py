@@ -409,6 +409,7 @@ class ProductAdminTrackingModeTests(TestCase):
             'is_featured': '',
             'stock_quantity': '92',
             'low_stock_threshold': '10',
+            'takeout_packaging_fee': '0.00',
         }
         data.update(overrides)
         return data

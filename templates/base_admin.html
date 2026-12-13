@@ -166,6 +166,20 @@
         <span class="nav-label">Packaging Inventory</span>
         <span class="sidebar-tooltip" aria-hidden="true">Packaging Inventory</span>
       </a>
+      {# Packaging Profiles: what packaging is consumed (admin and cashier) #}
+      <a href="{% url 'inventory:packaging_profile_list' %}" class="sidebar-link {% if url_name == 'packaging_profile_list' or url_name == 'packaging_profile_create' or url_name == 'packaging_profile_detail' or url_name == 'packaging_profile_edit' %}active{% endif %}"
+         aria-label="Packaging Profiles">
+        <span class="nav-icon"><i data-lucide="layers" class="nav-icon" aria-hidden="true"></i></span>
+        <span class="nav-label">Packaging Profiles</span>
+        <span class="sidebar-tooltip" aria-hidden="true">Packaging Profiles</span>
+      </a>
+      {# Packaging Rules: which profile each product/size/order type uses #}
+      <a href="{% url 'inventory:packaging_rule_list' %}" class="sidebar-link {% if url_name == 'packaging_rule_list' or url_name == 'packaging_rule_create' or url_name == 'packaging_rule_edit' or url_name == 'recipe_config_status' %}active{% endif %}"
+         aria-label="Packaging Rules">
+        <span class="nav-icon"><i data-lucide="package-check" class="nav-icon" aria-hidden="true"></i></span>
+        <span class="nav-label">Packaging Rules</span>
+        <span class="sidebar-tooltip" aria-hidden="true">Packaging Rules</span>
+      </a>
       {# Purchase Management: accessible to admin and cashier (cashier_or_admin_required) #}
       <a href="{% url 'inventory:purchase_list' %}" class="sidebar-link {% if url_name == 'purchase_list' or url_name == 'purchase_create' or url_name == 'purchase_detail' %}active{% endif %}"
          aria-label="Purchase Management">

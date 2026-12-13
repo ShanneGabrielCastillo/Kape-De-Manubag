@@ -403,7 +403,12 @@ class RecipeApprovedHasApprovalConstraintTests(TestCase):
 # ═════════════════════════════════════════════════════════════════════════════
 
 class RecipeStatusValidConstraintTests(TestCase):
-    """recipe_status_valid rejects any value not in {draft, approved, retired}."""
+    """recipe_status_valid rejects any value not in
+    {draft, pending, approved, retired}.
+
+    ``pending`` ("Needs Approval") became a valid status with the role-based
+    approval workflow, so this test uses a value that is still unknown.
+    """
 
     def test_unknown_status_rejected(self):
         with self.assertRaises(Exception):
@@ -412,7 +417,7 @@ class RecipeStatusValidConstraintTests(TestCase):
                     product=_product(),
                     size='none',
                     order_type_scope='all',
-                    status='pending',   # invalid
+                    status='archived',   # invalid
                     revision=1,
                 )
 

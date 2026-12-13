@@ -195,7 +195,7 @@ class CategoryEditOrderTests(TestCase):
             reverse('menu:category_edit', args=[b.pk]),
             _payload(
                 'B renamed', icon='🍜', description='Changed',
-                category_type=Category.FOOD, is_packaging_required=True,
+                category_type=Category.FOOD,
                 is_active=False,
             ),
         )
@@ -327,7 +327,6 @@ class CategoryFormCommitFalseTests(TestCase):
             'icon': '☕',
             'description': '',
             'category_type': Category.OTHER,
-            'is_packaging_required': False,
             'is_active': True,
         })
 
@@ -384,7 +383,6 @@ class CategoryFormCommitFalseTests(TestCase):
                 'icon': '🍜',
                 'description': 'updated',
                 'category_type': Category.FOOD,
-                'is_packaging_required': False,
                 'is_active': True,
             },
             instance=b,

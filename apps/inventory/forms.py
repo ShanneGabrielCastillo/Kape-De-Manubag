@@ -567,6 +567,15 @@ class PurchaseLineForm(forms.Form):
 
 from decimal import Decimal as _Decimal
 
+from django.core.exceptions import ValidationError as _ValidationError
+from django.forms import inlineformset_factory as _inlineformset_factory
+
+from .recipe_sizes import (
+    available_recipe_sizes as _available_recipe_sizes,
+    is_beverage_product as _is_beverage_product,
+    recipe_size_error as _recipe_size_error,
+)
+
 from .models import (
     InventoryItem as _InventoryItem,
     PackagingProfile as _PackagingProfile,
@@ -614,26 +623,45 @@ class RecipeForm(forms.ModelForm):
         # Product selector: only active, ingredient-tracked or legacy products.
         # (Any product may have a recipe prepared before cutover.)
         from apps.menu.models import Product
-        self.fields['product'].queryset = (
-            Product.objects.filter(is_active=True).order_by('name')
+        product_qs = (
+            Product.objects.filter(is_active=True)
+            .select_related('category')
+            .order_by('name')
         )
+        self.fields['product'].queryset = product_qs
+        products = list(product_qs)
 
         # Products without size variations (Product.has_sizes=False) only ever
-        # have one recipe: the canonical Regular size (Recipe.SIZE_NONE). The
-        # map below is rendered as JSON so the template's JS can switch the
-        # Size control when the product selection changes.
-        self._product_size_flags = {
-            str(pk): has_sizes
-            for pk, has_sizes in self.fields['product'].queryset.values_list(
-                'pk', 'has_sizes',
-            )
+        # have one recipe: the canonical Regular size (Recipe.SIZE_NONE) -- for
+        # food.  Beverages never use Regular; they offer only the sizes the
+        # product itself prices (Small / Medium / Large).  The maps below are
+        # rendered as JSON so the template's JS can rebuild the Size control
+        # when the product selection changes.
+        self._product_size_flags = {str(p.pk): p.has_sizes for p in products}
+        self._product_beverage = {
+            str(p.pk): _is_beverage_product(p) for p in products
         }
-        if self.product_has_sizes is False:
+        self._product_sizes = {
+            str(p.pk): [
+                {'value': value, 'label': label}
+                for value, label in _available_recipe_sizes(p)
+            ]
+            for p in products
+        }
+        if self.size_is_fixed:
             # No size choice to make: default to Regular and stop requiring it.
             self.fields['size'].required = False
             self.fields['size'].initial = _Recipe.SIZE_NONE
             if not self.is_bound:
                 self.initial.setdefault('size', _Recipe.SIZE_NONE)
+
+        # New recipes start on "All order types" instead of the blank option.
+        # An existing recipe keeps its saved scope: the instance supplies it
+        # through self.initial, so only unbound new forms get the default.
+        if not self.instance.pk:
+            self.fields['order_type_scope'].initial = _Recipe.SCOPE_ALL
+            if not self.is_bound:
+                self.initial.setdefault('order_type_scope', _Recipe.SCOPE_ALL)
 
     # ── Size-control helpers (used by the template and its JS) ────────────────
 
@@ -659,13 +687,39 @@ class RecipeForm(forms.ModelForm):
 
     @property
     def size_is_fixed(self):
-        """True when the size is pinned to Regular (product has no sizes)."""
-        return self.product_has_sizes is False
+        """True when the size is pinned to Regular.
+
+        Only food products without size variations are pinned. A beverage is
+        never pinned to Regular: it uses its priced Small/Medium/Large sizes.
+        """
+        pk = self._selected_product_pk()
+        if pk is None:
+            return False
+        return (
+            self._product_size_flags.get(pk) is False
+            and not self._product_beverage.get(pk, False)
+        )
 
     @property
     def product_size_flags(self):
         """JSON-serialisable {product pk (str): has_sizes} map for the JS."""
         return dict(self._product_size_flags)
+
+    @property
+    def size_options(self):
+        """{product pk (str): {'beverage': bool, 'sizes': [...]}} for the JS.
+
+        The template renders this as JSON; the script rebuilds the Size
+        dropdown from it so only the sizes the selected product actually
+        sells (and prices) are shown.
+        """
+        return {
+            pk: {
+                'beverage': self._product_beverage[pk],
+                'sizes': self._product_sizes[pk],
+            }
+            for pk in self._product_size_flags
+        }
 
     def clean(self):
         cleaned = super().clean()
@@ -674,7 +728,16 @@ class RecipeForm(forms.ModelForm):
         scope   = cleaned.get('order_type_scope')
         revision = cleaned.get('revision')
 
-        if product is not None and not product.has_sizes:
+        if product is not None and _is_beverage_product(product):
+            # Beverages: never Regular/Hot, never an unpriced or disabled
+            # size, never a size the selected product does not sell.
+            if size:
+                size_error = _recipe_size_error(product, size)
+                if size_error:
+                    self.add_error('size', size_error)
+                    cleaned['size'] = None
+                    size = None
+        elif product is not None and not product.has_sizes:
             # Products without size variations must always resolve to the
             # canonical Regular size, whatever the POST contained (a stale
             # value left in a hidden select, or a hand-crafted request).
@@ -855,7 +918,12 @@ class PackagingProfileApprovalForm(forms.Form):
 
 
 class PackagingProfileItemForm(forms.ModelForm):
-    """Add or edit a single PackagingProfileItem line on a draft profile."""
+    """Add or edit a single PackagingProfileItem line on a draft profile.
+
+    Used in two places:
+      • the single-row "Add Packaging Item" form on the profile detail page;
+      • each row of the multi-component formset on the create/edit pages.
+    """
 
     class Meta:
         model = _PackagingProfileItem
@@ -867,25 +935,37 @@ class PackagingProfileItemForm(forms.ModelForm):
                 'step': '0.001',
                 'min': '0.001',
                 'placeholder': '0.000',
+                'inputmode': 'decimal',
             }),
         }
         labels = {
-            'inventory_item': 'Packaging Material',
-            'quantity':       'Quantity (per unit, in base unit)',
+            'inventory_item': 'Packaging Inventory Item',
+            'quantity':       'Quantity per Product Unit',
         }
         help_texts = {
-            'inventory_item': 'Only active packaging items are shown.',
-            'quantity':       'How many of this packaging item are used per one product unit.',
+            'inventory_item': 'Only active packaging inventory items are listed.',
+            'quantity': (
+                'How many of this packaging item one product unit uses. '
+                'An order for 3 units uses 3 times this quantity.'
+            ),
         }
 
     def __init__(self, *args, profile=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._profile = profile
-        self.fields['inventory_item'].queryset = (
+        qs = (
             _InventoryItem.objects
             .filter(item_type=_InventoryItem.ITEM_TYPE_PACKAGING, is_active=True)
             .order_by('name')
         )
+        # When editing a saved line, keep its current item selectable even if
+        # the item was deactivated later. This prevents an edit from silently
+        # dropping the existing line.
+        if self.instance and self.instance.pk and self.instance.inventory_item_id:
+            qs = qs | _InventoryItem.objects.filter(
+                pk=self.instance.inventory_item_id,
+            )
+        self.fields['inventory_item'].queryset = qs.order_by('name')
 
     def clean_quantity(self):
         qty = self.cleaned_data.get('quantity')
@@ -901,9 +981,12 @@ class PackagingProfileItemForm(forms.ModelForm):
                 f'"{inv_item.name}" is an ingredient, not a packaging item. '
                 'Only packaging-type items may appear in a packaging profile.'
             )
-        if self._profile and inv_item:
+        profile = self._profile
+        if profile is None and self.instance and self.instance.profile_id:
+            profile = self.instance.profile
+        if profile is not None and getattr(profile, 'pk', None) and inv_item:
             qs = _PackagingProfileItem.objects.filter(
-                profile=self._profile, inventory_item=inv_item,
+                profile=profile, inventory_item=inv_item,
             )
             if self.instance and self.instance.pk:
                 qs = qs.exclude(pk=self.instance.pk)
@@ -913,6 +996,122 @@ class PackagingProfileItemForm(forms.ModelForm):
                     'Edit the existing line to change the quantity.'
                 )
         return cleaned
+
+
+class BasePackagingProfileItemFormSet(forms.BaseInlineFormSet):
+    """Validate the component rows of a Packaging Profile as one recipe.
+
+    Rules:
+      • at least one component must remain after deletes;
+      • one packaging inventory item may appear only once;
+      • every retained row needs an item and a positive quantity (the row
+        form already enforces both).
+    """
+
+    def clean(self):
+        # Read the component rows BEFORE calling super().clean(): Django's
+        # cross-row uniqueness check deletes the duplicated field from
+        # cleaned_data, which would hide the duplicate from our check.
+        rows = []
+        for form in self.forms:
+            cleaned = getattr(form, 'cleaned_data', None)
+            if not cleaned or cleaned.get('DELETE'):
+                continue
+            rows.append((form, cleaned.get('inventory_item')))
+
+        try:
+            super().clean()
+        except _ValidationError:
+            # Django's cross-row message is generic; we add a specific one
+            # below. The per-form errors it set are kept.
+            pass
+
+        seen = set()
+        kept = 0
+        for form, inv_item in rows:
+            if inv_item is None:
+                continue
+            if inv_item.pk in seen:
+                raise _ValidationError(
+                    f'"{inv_item.name}" appears more than once. '
+                    'Use one row per packaging item and add the quantities together.'
+                )
+            seen.add(inv_item.pk)
+            if not form.errors:
+                kept += 1
+
+        if any(self.errors):
+            return
+
+        if kept == 0:
+            raise _ValidationError(
+                'Add at least one packaging inventory item to this profile.'
+            )
+
+    def save(self, commit=True):
+        """Save component rows; profile is assigned by the inline formset."""
+        return super().save(commit=commit)
+
+
+PackagingProfileItemFormSet = _inlineformset_factory(
+    _PackagingProfile,
+    _PackagingProfileItem,
+    form=PackagingProfileItemForm,
+    formset=BasePackagingProfileItemFormSet,
+    fields=['inventory_item', 'quantity'],
+    extra=1,
+    can_delete=True,
+    min_num=0,
+    validate_min=False,
+)
+
+
+class BaseRecipeItemFormSet(forms.BaseInlineFormSet):
+    """Validate the ingredient rows posted with a new Recipe.
+
+    The set may be empty: the header-only flow (create the header, then add
+    lines on the detail page) is still supported.  When rows are given, no
+    ingredient may appear twice.
+    """
+
+    def clean(self):
+        # Read the rows BEFORE super().clean(): Django deletes a duplicated
+        # field from cleaned_data during its own cross-row check.
+        rows = []
+        for form in self.forms:
+            cleaned = getattr(form, 'cleaned_data', None)
+            if not cleaned or cleaned.get('DELETE'):
+                continue
+            rows.append(cleaned.get('inventory_item'))
+
+        try:
+            super().clean()
+        except _ValidationError:
+            pass
+
+        seen = set()
+        for inv_item in rows:
+            if inv_item is None:
+                continue
+            if inv_item.pk in seen:
+                raise _ValidationError(
+                    f'"{inv_item.name}" appears more than once. '
+                    'Use one row per ingredient and add the quantities together.'
+                )
+            seen.add(inv_item.pk)
+
+
+RecipeItemFormSet = _inlineformset_factory(
+    _Recipe,
+    _RecipeItem,
+    form=RecipeItemForm,
+    formset=BaseRecipeItemFormSet,
+    fields=['inventory_item', 'quantity'],
+    extra=1,
+    can_delete=True,
+    min_num=0,
+    validate_min=False,
+)
 
 
 class ProductPackagingRuleForm(forms.Form):

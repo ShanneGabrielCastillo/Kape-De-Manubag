@@ -4,9 +4,12 @@
  *
  * Responsibilities:
  *   1. Has-Sizes toggle — show/hide the medium and large price field groups.
- *   2. Product image upload — custom drag-and-drop area with live preview,
+ *   2. Hot-Price visibility — show the hot price field only when the
+ *      selected category is classified as Drink / Beverage (the category
+ *      type map is rendered on the category <select> by ProductForm).
+ *   3. Product image upload — custom drag-and-drop area with live preview,
  *      image replacement, and removal of a saved image (POST).
- *   3. Form submission guard — disable the submit button on first submit to
+ *   4. Form submission guard — disable the submit button on first submit to
  *      prevent duplicate POSTs; show a spinner; re-enable on validation fail.
  *
  * None of these touch server-side validation, model fields, or POS logic.
@@ -25,6 +28,7 @@
 
   function init () {
     initHasSizesToggle();
+    initHotPriceVisibility();
     initImageUpload();
     initSavedImageRemoval();
     initSubmitGuard();
@@ -66,7 +70,45 @@
   }
 
   /* ══════════════════════════════════════════════════════════════════════
-     2. IMAGE UPLOAD / PREVIEW
+     2. HOT-PRICE VISIBILITY
+     Hot Price applies to drinks only. The category <select> carries a
+     JSON map of category id → category type (from the Category model's
+     category_type), so this needs no extra request and no hardcoded IDs.
+     Changing the category updates the field immediately; switching to a
+     non-drink category also clears the input so an old hot price cannot be
+     retained. The server enforces the same rule in ProductForm.clean().
+     ══════════════════════════════════════════════════════════════════════ */
+  function initHotPriceVisibility () {
+    var select = document.getElementById('id_category');
+    var group  = document.getElementById('pf-price-hot-group');
+    var input  = document.getElementById('id_price_hot');
+
+    if (!select || !group) return;
+
+    var typeMap = {};
+    try {
+      typeMap = JSON.parse(select.dataset.categoryTypes || '{}');
+    } catch (_) {
+      typeMap = {};
+    }
+
+    function applyVisibility () {
+      var isDrink = typeMap[select.value] === 'drink';
+      group.hidden = !isDrink;
+      group.setAttribute('aria-hidden', String(!isDrink));
+      if (!isDrink && input) {
+        input.value = '';
+      }
+    }
+
+    // Apply immediately so the rendered state always matches the selection
+    // (edit pages, failed POSTs, and a restored browser selection).
+    applyVisibility();
+    select.addEventListener('change', applyVisibility);
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     3. IMAGE UPLOAD / PREVIEW
      Clicking or pressing Enter/Space on the upload area opens the native
      file picker. Drag-and-drop is supported. After a file is selected a
      preview is shown inside the upload area. A "Remove image" button clears
@@ -223,7 +265,7 @@
   }
 
   /* ══════════════════════════════════════════════════════════════════════
-     3. SAVED IMAGE REMOVAL
+     4. SAVED IMAGE REMOVAL
      The "Remove saved image" button submits a standalone POST form outside
      the edit form. Confirm first (using the shared KDM modal when present),
      then submit. Without JS the form still posts normally.
@@ -259,7 +301,7 @@
   }
 
   /* ══════════════════════════════════════════════════════════════════════
-     4. SUBMIT GUARD
+     5. SUBMIT GUARD
      Disables the submit button after the first click to prevent accidental
      double-submission. If HTML5 constraint validation catches an error the
      form is not submitted and we immediately re-enable the button. Server-

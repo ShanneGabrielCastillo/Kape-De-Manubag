@@ -293,10 +293,11 @@ class PackagingProfileApprovedHasApprovalTests(TestCase):
 class PackagingProfileStatusValidTests(TestCase):
 
     def test_unknown_status_rejected(self):
+        # 'pending' (Needs Approval) is now a valid status; 'archived' is not.
         with self.assertRaises(Exception):
             with transaction.atomic():
                 PackagingProfile.objects.create(
-                    name=f'P_{_uid()}', status='pending', revision=1,
+                    name=f'P_{_uid()}', status='archived', revision=1,
                 )
 
     def test_constraint_name_present(self):

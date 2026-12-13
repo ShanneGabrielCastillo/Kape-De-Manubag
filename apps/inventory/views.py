@@ -961,15 +961,20 @@ from .models import (
     PackagingProfile, PackagingProfileItem, ProductPackagingRule,
 )
 from .forms import (
-    RecipeForm, RecipeApprovalForm, RecipeItemForm,
+    RecipeForm, RecipeApprovalForm, RecipeItemForm, RecipeItemFormSet,
     PackagingProfileForm, PackagingProfileApprovalForm, PackagingProfileItemForm,
+    PackagingProfileItemFormSet,
     ProductPackagingRuleForm,
 )
+from .recipe_sizes import recipe_size_error
+
 from .services import (
     approve_recipe, retire_recipe, archive_recipe,
     create_recipe_revision, delete_draft_recipe, update_recipe_item,
-    approve_packaging_profile, retire_packaging_profile, save_packaging_rule,
+    approve_packaging_profile, retire_packaging_profile,
+    create_packaging_profile_revision, save_packaging_rule,
     RecipeConfigError, PackagingConfigError,
+    is_owner, auto_approval_note,
 )
 
 
@@ -988,7 +993,7 @@ def recipe_list(request):
     if q:
         recipes = recipes.filter(product__name__icontains=q)
     status_filter = request.GET.get('status', '').strip()
-    if status_filter in ('draft', 'approved', 'retired'):
+    if status_filter in ('draft', 'pending', 'approved', 'retired'):
         recipes = recipes.filter(status=status_filter)
     else:
         status_filter = ''
@@ -999,30 +1004,131 @@ def recipe_list(request):
     })
 
 
+# ── Recipe ingredient editor helpers ─────────────────────────────────────────
+
+def _ingredient_unit_map():
+    """Map ingredient pk → unit label ("g", "ml", "pcs") for the row units.
+
+    The quantity of a recipe line is always in the ingredient's base unit, so
+    the editor shows that unit next to the quantity instead of a free choice.
+    """
+    from apps.inventory.models import InventoryItem
+
+    unit_labels = dict(InventoryItem.BASE_UNIT_CHOICES)
+    return {
+        str(pk): unit_labels.get(unit, unit)
+        for pk, unit in InventoryItem.objects
+        .filter(item_type=InventoryItem.ITEM_TYPE_INGREDIENT)
+        .values_list('pk', 'base_unit')
+    }
+
+
+def _recipe_form_context(form, formset, title, **extra):
+    """Template context for the recipe create/edit forms."""
+    context = {
+        'form': form,
+        'formset': formset,
+        'title': title,
+        'unit_map': _ingredient_unit_map(),
+    }
+    context.update(extra)
+    return context
+
+
+def _posted_recipe_rows(formset):
+    """Return [(InventoryItem, quantity)] from a validated ingredient formset."""
+    rows = []
+    for item_form in formset.forms:
+        cleaned = getattr(item_form, 'cleaned_data', None) or {}
+        if cleaned.get('DELETE'):
+            continue
+        inv_item = cleaned.get('inventory_item')
+        quantity = cleaned.get('quantity')
+        if inv_item is None or quantity is None:
+            continue
+        rows.append((inv_item, quantity))
+    return rows
+
+
 # ── Recipe create ─────────────────────────────────────────────────────────────
 
 @login_required
 @cashier_or_admin_required
 def recipe_create(request):
-    """Create a new draft Recipe header."""
+    """Create a Recipe header, with its ingredient lines when they are posted.
+
+    Approval policy:
+      • the Owner's own save is approved in the same transaction;
+      • a Cashier's save is stored as "Needs Approval" (status ``pending``)
+        and stays unusable until the Owner approves it;
+      • a header without ingredient lines cannot be approved yet (approval
+        needs at least one line), so it is kept as a draft until the lines
+        are added.
+
+    The ingredient-lines formset is optional: a request without the formset
+    management fields still creates the header only, as before.
+    """
     if request.method == 'POST':
         form = RecipeForm(request.POST)
-        if form.is_valid():
+        formset = (
+            RecipeItemFormSet(request.POST)
+            if 'items-TOTAL_FORMS' in request.POST else None
+        )
+        if form.is_valid() and (formset is None or formset.is_valid()):
             try:
                 with transaction.atomic():
                     recipe = form.save(commit=False)
                     recipe.status = Recipe.STATUS_DRAFT
                     recipe.save()
+                    if formset is not None:
+                        formset.instance = recipe
+                        formset.save()
                     log_action(request.user, 'inventory.recipe_create', recipe,
                                detail=str(recipe))
+
+                    if recipe.items.exists() and is_owner(request.user):
+                        # Owner: approve at once (no previous revision to
+                        # retire for a brand-new recipe).
+                        recipe = approve_recipe(
+                            recipe.pk, request.user,
+                            auto_approval_note(request.user),
+                        )
+                        log_action(
+                            request.user, 'inventory.recipe_approve', recipe,
+                            detail='Auto-approved when the Owner saved it.',
+                        )
+                        success = (
+                            f'Recipe approved for {recipe.product.name} '
+                            f'(rev {recipe.revision}).'
+                        )
+                    elif recipe.items.exists():
+                        recipe.status = Recipe.STATUS_PENDING
+                        recipe.save(update_fields=['status', 'updated_at'])
+                        success = (
+                            f'Recipe saved for {recipe.product.name}. It needs '
+                            'the Owner\'s approval before it can be used.'
+                        )
+                    else:
+                        success = (
+                            f'Draft recipe created for {recipe.product.name}. '
+                            'Add at least one ingredient line before it can be '
+                            'approved.'
+                        )
+            except RecipeConfigError as exc:
+                form.add_error(None, str(exc))
+                return render(request, 'inventory/recipe_form.html',
+                              _recipe_form_context(form, formset, 'Add Recipe'))
             except IntegrityError:
                 messages.error(request, 'Could not save recipe — a conflict occurred. Check revision number.')
-                return render(request, 'inventory/recipe_form.html', {'form': form, 'title': 'Add Recipe'})
-            messages.success(request, f'Draft recipe created for {recipe.product.name}.')
+                return render(request, 'inventory/recipe_form.html',
+                              _recipe_form_context(form, formset, 'Add Recipe'))
+            messages.success(request, success)
             return redirect('inventory:recipe_detail', pk=recipe.pk)
     else:
         form = RecipeForm()
-    return render(request, 'inventory/recipe_form.html', {'form': form, 'title': 'Add Recipe'})
+        formset = RecipeItemFormSet()
+    return render(request, 'inventory/recipe_form.html',
+                  _recipe_form_context(form, formset, 'Add Recipe'))
 
 
 # ── Recipe detail ─────────────────────────────────────────────────────────────
@@ -1034,9 +1140,9 @@ def recipe_detail(request, pk):
     recipe = get_object_or_404(Recipe.objects.select_related('product', 'approved_by'), pk=pk)
     items  = RecipeItem.objects.filter(recipe=recipe).select_related('inventory_item').order_by('id')
 
-    # Add-item form (only shown / processed for drafts).
+    # Add-item form (shown / processed while the recipe is not yet approved).
     item_form = None
-    if recipe.status == Recipe.STATUS_DRAFT:
+    if recipe.status in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
         if request.method == 'POST' and 'add_item' in request.POST:
             item_form = RecipeItemForm(request.POST, recipe=recipe)
             if item_form.is_valid():
@@ -1068,8 +1174,11 @@ def recipe_detail(request, pk):
 def recipe_edit(request, pk):
     """Edit a draft Recipe header. Approved/retired recipes are immutable."""
     recipe = get_object_or_404(Recipe, pk=pk)
-    if recipe.status != Recipe.STATUS_DRAFT:
-        messages.error(request, 'Only draft recipes can be edited.')
+    if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
+        messages.error(
+            request, 'Only draft recipes or recipes that need approval can be '
+            'edited.',
+        )
         return redirect('inventory:recipe_detail', pk=pk)
     if request.method == 'POST':
         # Capture the stored identity before ModelForm validation, which
@@ -1119,8 +1228,8 @@ def recipe_edit(request, pk):
 def recipe_item_delete(request, pk, item_pk):
     """Remove a RecipeItem from a draft Recipe."""
     recipe = get_object_or_404(Recipe, pk=pk)
-    if recipe.status != Recipe.STATUS_DRAFT:
-        messages.error(request, 'Cannot remove items from a non-draft recipe.')
+    if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
+        messages.error(request, 'Cannot change items on an approved or retired recipe.')
         return redirect('inventory:recipe_detail', pk=pk)
     ri = get_object_or_404(RecipeItem, pk=item_pk, recipe=recipe)
     if request.method == 'POST':
@@ -1135,9 +1244,13 @@ def recipe_item_delete(request, pk, item_pk):
 # ── Recipe approve ────────────────────────────────────────────────────────────
 
 @login_required
-@cashier_or_admin_required
+@admin_required
 def recipe_approve(request, pk):
-    """Approve a draft Recipe (POST with approval note)."""
+    """Approve a draft or pending Recipe (Owner only; POST with approval note).
+
+    The service repeats the Owner check, so a Cashier cannot approve by
+    sending the POST directly.
+    """
     recipe = get_object_or_404(Recipe, pk=pk)
     if request.method == 'POST':
         form = RecipeApprovalForm(request.POST)
@@ -1163,13 +1276,13 @@ def recipe_approve(request, pk):
 # ── Recipe retire ─────────────────────────────────────────────────────────────
 
 @login_required
-@cashier_or_admin_required
+@admin_required
 def recipe_retire(request, pk):
-    """Retire an approved Recipe (POST confirmation)."""
+    """Retire an approved Recipe (Owner only; POST confirmation)."""
     recipe = get_object_or_404(Recipe, pk=pk)
     if request.method == 'POST':
         try:
-            recipe = retire_recipe(recipe_id=pk)
+            recipe = retire_recipe(recipe_id=pk, user=request.user)
             log_action(request.user, 'inventory.recipe_retire', recipe, detail=str(recipe))
             messages.success(request, f'Recipe retired (rev {recipe.revision}).')
         except RecipeConfigError as exc:
@@ -1183,29 +1296,153 @@ def recipe_retire(request, pk):
 @login_required
 @cashier_or_admin_required
 def recipe_revision_create(request, pk):
-    """Create a new draft revision copied from an approved Recipe."""
-    recipe = get_object_or_404(Recipe.objects.select_related('product'), pk=pk)
+    """Create an editable revision copied from an approved Recipe.
+
+    GET shows the revision form with a copy of the approved header (product,
+    size and order-type scope, read-only) and all of its ingredient lines.  No
+    database row is created by opening the form: a revision only exists after
+    the form is submitted.
+
+    POST saves the revision and all its ingredient rows in one transaction.
+    Owner: the new revision is approved at once and the previous approved
+    revision is retired in the same transaction.
+    Cashier: the new revision waits for the Owner ("Needs Approval"); the
+    currently approved revision stays active.
+    If saving or approval fails, the transaction rolls back and the previous
+    approved revision stays approved.
+
+    A request without ingredient-formset fields keeps the old behaviour: the
+    revision copies every source line unchanged.
+    """
+    recipe = get_object_or_404(
+        Recipe.objects.select_related('product__category'), pk=pk,
+    )
     if recipe.status != Recipe.STATUS_APPROVED:
         messages.error(request, 'Only approved recipes can be revised.')
         return redirect('inventory:recipe_detail', pk=pk)
 
+    # A revision keeps the source product and size, so the size must still be
+    # one the product sells and prices. Beverages only; food is unaffected.
+    size_error = recipe_size_error(recipe.product, recipe.size)
+    if size_error:
+        messages.error(request, f'This recipe cannot be revised. {size_error}')
+        return redirect('inventory:recipe_detail', pk=pk)
+
+    owner = is_owner(request.user)
+    source_rows = list(
+        RecipeItem.objects.filter(recipe=recipe)
+        .select_related('inventory_item')
+        .order_by('inventory_item__name')
+    )
+    context = {
+        'recipe': recipe,
+        'is_owner': owner,
+        'title': f'New Revision of {recipe.product.name}',
+        'unit_map': _ingredient_unit_map(),
+        'submit_label': (
+            'Save and Approve Revision' if owner else 'Submit for Approval'
+        ),
+    }
+
     if request.method == 'POST':
+        if 'items-TOTAL_FORMS' in request.POST:
+            formset = RecipeItemFormSet(request.POST)
+            rows = _posted_recipe_rows(formset) if formset.is_valid() else []
+            if not formset.is_valid():
+                # Bound formset: the entered rows and their errors are shown.
+                context['formset'] = formset
+                return render(
+                    request, 'inventory/recipe_revision_form.html', context,
+                )
+            if not rows:
+                context['formset'] = formset
+                context['row_error'] = (
+                    'Add at least one ingredient row before you save the '
+                    'revision. A revision cannot be approved without '
+                    'ingredients.'
+                )
+                return render(
+                    request, 'inventory/recipe_revision_form.html', context,
+                )
+        else:
+            # Compatibility: no rows posted, so the copy is used unchanged.
+            formset = None
+            rows = None
+
+        previous_revision = recipe.revision
         try:
-            draft = create_recipe_revision(pk, user=request.user)
-        except RecipeConfigError as exc:
+            with transaction.atomic():
+                # Duplicate-submission guard: a revision that is already
+                # waiting must be finished instead of creating another one.
+                if Recipe.objects.filter(
+                    product_id=recipe.product_id,
+                    size=recipe.size,
+                    order_type_scope=recipe.order_type_scope,
+                    status__in=(Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING),
+                ).exclude(pk=recipe.pk).exists():
+                    raise RecipeConfigError(
+                        'A revision of this recipe is already open. Open it and '
+                        'save your changes there instead of creating another '
+                        'revision.'
+                    )
+
+                draft = create_recipe_revision(
+                    pk, user=request.user,
+                    status=None if owner else Recipe.STATUS_PENDING,
+                    items=rows,
+                )
+                log_action(
+                    request.user, 'inventory.recipe_revision_create', draft,
+                    detail=f'Copied from rev {previous_revision} of recipe {recipe.pk}',
+                )
+                if owner:
+                    draft = approve_recipe(
+                        draft.pk, request.user, auto_approval_note(request.user),
+                    )
+                    log_action(
+                        request.user, 'inventory.recipe_approve', draft,
+                        detail=(
+                            f'Auto-approved revision {draft.revision} when the '
+                            'Owner created it.'
+                        ),
+                    )
+                    success = (
+                        f'Revision {draft.revision} approved; revision '
+                        f'{previous_revision} retired.'
+                    )
+                else:
+                    success = (
+                        f'Revision {draft.revision} created. It needs the '
+                        f'Owner\'s approval; revision {previous_revision} stays '
+                        'active until then.'
+                    )
+        except (RecipeConfigError, IntegrityError) as exc:
             messages.error(request, str(exc))
-            return redirect('inventory:recipe_detail', pk=pk)
-        log_action(
-            request.user, 'inventory.recipe_revision_create', draft,
-            detail=f'Copied from rev {recipe.revision} of recipe {recipe.pk}',
-        )
-        messages.success(
-            request,
-            f'Draft revision {draft.revision} created. Edit the lines and approve it when ready.',
-        )
+            if formset is None:
+                # No rows were posted: show the copied lines again.
+                context['formset'] = RecipeItemFormSet(initial=[
+                    {'inventory_item': ri.inventory_item_id,
+                     'quantity': ri.quantity}
+                    for ri in source_rows
+                ])
+                context['formset'].extra = len(source_rows) + 1
+            else:
+                context['formset'] = formset
+            return render(
+                request, 'inventory/recipe_revision_form.html', context,
+            )
+        messages.success(request, success)
         return redirect('inventory:recipe_detail', pk=draft.pk)
 
-    return render(request, 'inventory/recipe_revision_confirm.html', {'recipe': recipe})
+    formset = RecipeItemFormSet(initial=[
+        {'inventory_item': ri.inventory_item_id, 'quantity': ri.quantity}
+        for ri in source_rows
+    ])
+    # One empty row under the copied lines, ready for a new ingredient.  A
+    # model formset counts its unbound rows from `extra`, not from `initial`.
+    formset.extra = len(source_rows) + 1
+    context['formset'] = formset
+    return render(request, 'inventory/recipe_revision_form.html', context)
 
 
 # ── Recipe delete (draft only) ────────────────────────────────────────────────
@@ -1215,8 +1452,11 @@ def recipe_revision_create(request, pk):
 def recipe_delete(request, pk):
     """Delete a draft Recipe after confirmation. Admin only."""
     recipe = get_object_or_404(Recipe.objects.select_related('product'), pk=pk)
-    if recipe.status != Recipe.STATUS_DRAFT:
-        messages.error(request, 'Only draft recipes can be deleted.')
+    if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
+        messages.error(
+            request,
+            'Only draft recipes or recipes that need approval can be deleted.',
+        )
         return redirect('inventory:recipe_detail', pk=pk)
 
     if request.method == 'POST':
@@ -1277,8 +1517,12 @@ def recipe_archive(request, pk):
 def recipe_item_edit(request, pk, item_pk):
     """Edit one ingredient line on a draft Recipe."""
     recipe = get_object_or_404(Recipe, pk=pk)
-    if recipe.status != Recipe.STATUS_DRAFT:
-        messages.error(request, 'Ingredient lines can only be edited on a draft recipe.')
+    if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
+        messages.error(
+            request,
+            'Ingredient lines can only be edited on a draft recipe or a recipe '
+            'that needs approval.',
+        )
         return redirect('inventory:recipe_detail', pk=pk)
 
     ri = get_object_or_404(
@@ -1332,7 +1576,7 @@ def packaging_profile_list(request):
     if q:
         profiles = profiles.filter(name__icontains=q)
     status_filter = request.GET.get('status', '').strip()
-    if status_filter in ('draft', 'approved', 'retired'):
+    if status_filter in ('draft', 'pending', 'approved', 'retired'):
         profiles = profiles.filter(status=status_filter)
     else:
         status_filter = ''
@@ -1348,27 +1592,76 @@ def packaging_profile_list(request):
 @login_required
 @cashier_or_admin_required
 def packaging_profile_create(request):
-    """Create a new draft PackagingProfile."""
+    """Create a PackagingProfile together with its components.
+
+    The page saves the profile header and all packaging component rows in
+    one transaction, so a profile is never left half-created.
+
+    Approval policy: the Owner's save is approved in the same transaction; a
+    Cashier's save is stored as "Needs Approval" (status ``pending``) and no
+    product packaging rule can use it until the Owner approves it.
+    """
+    profile = PackagingProfile()
     if request.method == 'POST':
         form = PackagingProfileForm(request.POST)
-        if form.is_valid():
+        formset = PackagingProfileItemFormSet(request.POST, instance=profile)
+        if form.is_valid() and formset.is_valid():
             try:
                 with transaction.atomic():
                     profile = form.save(commit=False)
                     profile.status = PackagingProfile.STATUS_DRAFT
                     profile.save()
+                    formset.instance = profile
+                    components = formset.save()
                     log_action(request.user, 'inventory.packaging_profile_create',
                                profile, detail=str(profile))
+                    for ppi in components:
+                        log_action(request.user, 'inventory.packaging_profile_item_add',
+                                   profile, detail=f'{ppi.inventory_item.name} × {ppi.quantity}')
+
+                    if is_owner(request.user):
+                        profile = approve_packaging_profile(
+                            profile.pk, request.user,
+                            auto_approval_note(request.user),
+                        )
+                        log_action(
+                            request.user, 'inventory.packaging_profile_approve',
+                            profile,
+                            detail='Auto-approved when the Owner saved it.',
+                        )
+                        success = (
+                            f'Packaging profile "{profile.name}" approved with '
+                            f'{len(components)} packaging item(s).'
+                        )
+                    else:
+                        profile.status = PackagingProfile.STATUS_PENDING
+                        profile.save(update_fields=['status', 'updated_at'])
+                        success = (
+                            f'Packaging profile "{profile.name}" saved with '
+                            f'{len(components)} packaging item(s). It needs the '
+                            'Owner\'s approval before it can be used.'
+                        )
+            except PackagingConfigError as exc:
+                form.add_error(None, str(exc))
+                return render(request, 'inventory/packaging_profile_form.html', {
+                    'form': form, 'formset': formset, 'profile': None,
+                    'title': 'Add Packaging Profile',
+                })
             except IntegrityError:
                 messages.error(request, 'Could not save profile — a conflict occurred.')
-                return render(request, 'inventory/packaging_profile_form.html',
-                              {'form': form, 'title': 'Add Packaging Profile'})
-            messages.success(request, f'Draft packaging profile "{profile.name}" created.')
+                return render(request, 'inventory/packaging_profile_form.html', {
+                    'form': form, 'formset': formset, 'profile': None,
+                    'title': 'Add Packaging Profile',
+                })
+            messages.success(request, success)
             return redirect('inventory:packaging_profile_detail', pk=profile.pk)
     else:
         form = PackagingProfileForm()
-    return render(request, 'inventory/packaging_profile_form.html',
-                  {'form': form, 'title': 'Add Packaging Profile'})
+        formset = PackagingProfileItemFormSet(instance=profile)
+    return render(request, 'inventory/packaging_profile_form.html', {
+        'form': form, 'formset': formset, 'profile': None,
+        'title': 'Add Packaging Profile',
+    })
 
 
 # ── Packaging profile detail ──────────────────────────────────────────────────
@@ -1383,7 +1676,8 @@ def packaging_profile_detail(request, pk):
     items = PackagingProfileItem.objects.filter(profile=profile).select_related('inventory_item').order_by('id')
 
     item_form = None
-    if profile.status == PackagingProfile.STATUS_DRAFT:
+    if profile.status in (PackagingProfile.STATUS_DRAFT,
+                          PackagingProfile.STATUS_PENDING):
         if request.method == 'POST' and 'add_item' in request.POST:
             item_form = PackagingProfileItemForm(request.POST, profile=profile)
             if item_form.is_valid():
@@ -1413,29 +1707,122 @@ def packaging_profile_detail(request, pk):
 @login_required
 @cashier_or_admin_required
 def packaging_profile_edit(request, pk):
-    """Edit a draft PackagingProfile header."""
+    """Edit a draft PackagingProfile header and its component rows.
+
+    Existing rows keep their primary key, so changing a quantity updates the
+    row and never creates a duplicate. Rows marked DELETE are removed in the
+    same transaction.
+    """
     profile = get_object_or_404(PackagingProfile, pk=pk)
-    if profile.status != PackagingProfile.STATUS_DRAFT:
-        messages.error(request, 'Only draft packaging profiles can be edited.')
+    if profile.status not in (PackagingProfile.STATUS_DRAFT,
+                              PackagingProfile.STATUS_PENDING):
+        messages.error(
+            request,
+            'Only draft packaging profiles or profiles that need approval can '
+            'be edited.',
+        )
         return redirect('inventory:packaging_profile_detail', pk=pk)
     if request.method == 'POST':
         form = PackagingProfileForm(request.POST, instance=profile)
-        if form.is_valid():
+        formset = PackagingProfileItemFormSet(
+            request.POST, instance=profile, form_kwargs={'profile': profile},
+        )
+        if form.is_valid() and formset.is_valid():
             try:
                 with transaction.atomic():
                     form.save()
+                    components = formset.save()
+                    removed = [obj.inventory_item.name for obj in formset.deleted_objects]
                     log_action(request.user, 'inventory.packaging_profile_edit',
                                profile, detail=str(profile))
+                    for ppi in components:
+                        log_action(request.user, 'inventory.packaging_profile_item_edit',
+                                   profile, detail=f'{ppi.inventory_item.name} × {ppi.quantity}')
+                    for name in removed:
+                        log_action(request.user, 'inventory.packaging_profile_item_delete',
+                                   profile, detail=name)
             except IntegrityError:
                 messages.error(request, 'Could not save profile — revision conflict.')
-                return render(request, 'inventory/packaging_profile_form.html',
-                              {'form': form, 'profile': profile, 'title': 'Edit Packaging Profile'})
+                return render(request, 'inventory/packaging_profile_form.html', {
+                    'form': form, 'formset': formset, 'profile': profile,
+                    'title': 'Edit Packaging Profile',
+                })
             messages.success(request, 'Packaging profile updated.')
             return redirect('inventory:packaging_profile_detail', pk=pk)
     else:
         form = PackagingProfileForm(instance=profile)
-    return render(request, 'inventory/packaging_profile_form.html',
-                  {'form': form, 'profile': profile, 'title': 'Edit Packaging Profile'})
+        formset = PackagingProfileItemFormSet(
+            instance=profile, form_kwargs={'profile': profile},
+        )
+    return render(request, 'inventory/packaging_profile_form.html', {
+        'form': form, 'formset': formset, 'profile': profile,
+        'title': 'Edit Packaging Profile',
+    })
+
+
+# ── Packaging profile new revision ────────────────────────────────────────────
+
+@login_required
+@cashier_or_admin_required
+def packaging_profile_revision_create(request, pk):
+    """Create a revision copied from an approved PackagingProfile.
+
+    Owner: the new revision is approved at once and the previously approved
+    revision is retired in the same transaction.
+    Cashier: the new revision waits for the Owner ("Needs Approval"); the
+    currently approved revision stays active.
+    If the approval fails, the transaction rolls back and the previous
+    approved revision stays approved.
+    """
+    profile = get_object_or_404(PackagingProfile, pk=pk)
+    if profile.status != PackagingProfile.STATUS_APPROVED:
+        messages.error(request, 'Only approved packaging profiles can be revised.')
+        return redirect('inventory:packaging_profile_detail', pk=pk)
+
+    if request.method == 'POST':
+        previous_revision = profile.revision
+        try:
+            with transaction.atomic():
+                draft = create_packaging_profile_revision(
+                    pk, user=request.user,
+                    status=(None if is_owner(request.user)
+                            else PackagingProfile.STATUS_PENDING),
+                )
+                log_action(
+                    request.user, 'inventory.packaging_profile_revision_create',
+                    draft,
+                    detail=f'Copied from rev {previous_revision} of profile {profile.pk}',
+                )
+                if is_owner(request.user):
+                    draft = approve_packaging_profile(
+                        draft.pk, request.user, auto_approval_note(request.user),
+                    )
+                    log_action(
+                        request.user, 'inventory.packaging_profile_approve',
+                        draft,
+                        detail=(
+                            f'Auto-approved revision {draft.revision} when the '
+                            'Owner created it.'
+                        ),
+                    )
+                    success = (
+                        f'Revision {draft.revision} approved; revision '
+                        f'{previous_revision} retired.'
+                    )
+                else:
+                    success = (
+                        f'Revision {draft.revision} created. It needs the '
+                        f'Owner\'s approval; revision {previous_revision} stays '
+                        'active until then.'
+                    )
+        except PackagingConfigError as exc:
+            messages.error(request, str(exc))
+            return redirect('inventory:packaging_profile_detail', pk=pk)
+        messages.success(request, success)
+        return redirect('inventory:packaging_profile_detail', pk=draft.pk)
+
+    return render(request, 'inventory/packaging_profile_revision_confirm.html',
+                  {'profile': profile, 'is_owner': is_owner(request.user)})
 
 
 # ── Packaging profile item delete ─────────────────────────────────────────────
@@ -1445,8 +1832,12 @@ def packaging_profile_edit(request, pk):
 def packaging_profile_item_delete(request, pk, item_pk):
     """Remove a PackagingProfileItem from a draft PackagingProfile."""
     profile = get_object_or_404(PackagingProfile, pk=pk)
-    if profile.status != PackagingProfile.STATUS_DRAFT:
-        messages.error(request, 'Cannot remove items from a non-draft packaging profile.')
+    if profile.status not in (PackagingProfile.STATUS_DRAFT,
+                              PackagingProfile.STATUS_PENDING):
+        messages.error(
+            request,
+            'Cannot change items on an approved or retired packaging profile.',
+        )
         return redirect('inventory:packaging_profile_detail', pk=pk)
     ppi = get_object_or_404(PackagingProfileItem, pk=item_pk, profile=profile)
     if request.method == 'POST':
@@ -1462,9 +1853,13 @@ def packaging_profile_item_delete(request, pk, item_pk):
 # ── Packaging profile approve ─────────────────────────────────────────────────
 
 @login_required
-@cashier_or_admin_required
+@admin_required
 def packaging_profile_approve(request, pk):
-    """Approve a draft PackagingProfile."""
+    """Approve a draft or pending PackagingProfile (Owner only).
+
+    The service repeats the Owner check, so a Cashier cannot approve by
+    sending the POST directly.
+    """
     profile = get_object_or_404(PackagingProfile, pk=pk)
     if request.method == 'POST':
         form = PackagingProfileApprovalForm(request.POST)
@@ -1492,13 +1887,13 @@ def packaging_profile_approve(request, pk):
 # ── Packaging profile retire ──────────────────────────────────────────────────
 
 @login_required
-@cashier_or_admin_required
+@admin_required
 def packaging_profile_retire(request, pk):
-    """Retire an approved PackagingProfile."""
+    """Retire an approved PackagingProfile (Owner only)."""
     profile = get_object_or_404(PackagingProfile, pk=pk)
     if request.method == 'POST':
         try:
-            profile = retire_packaging_profile(profile_id=pk)
+            profile = retire_packaging_profile(profile_id=pk, user=request.user)
             log_action(request.user, 'inventory.packaging_profile_retire',
                        profile, detail=str(profile))
             messages.success(request, f'Packaging profile "{profile.name}" retired.')

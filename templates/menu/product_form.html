@@ -265,20 +265,50 @@
             {% endif %}
           </div>
 
-          {# Hot price — always visible (separate variant, not a size) #}
-          <div class="form-group{% if form.price_hot.errors %} has-error{% endif %}">
+          {# Hot price — drinks only (separate variant, not a size). #}
+          {# Shown when the selected category is a Drink / Beverage; the    #}
+          {# initial state is server-rendered and product-form.js keeps it  #}
+          {# in sync with the category dropdown.                            #}
+          <div class="form-group{% if form.price_hot.errors %} has-error{% endif %}"
+               id="pf-price-hot-group"
+               {% if not form.hot_price_visible %}hidden aria-hidden="true"{% endif %}>
             <label class="form-label" for="{{ form.price_hot.id_for_label }}">Hot Price</label>
             <div class="pf-peso-input">
               <span class="pf-peso-symbol" aria-hidden="true">₱</span>
               {{ form.price_hot }}
             </div>
-            <p class="pf-help-text">Separate hot-drink variant. Leave blank if not applicable.</p>
+            <p class="pf-help-text">Separate hot-drink variant. Available for Beverages/Drinks categories only.</p>
             {% if form.price_hot.errors %}
               <p class="pf-field-error" role="alert">{{ form.price_hot.errors.0 }}</p>
             {% endif %}
           </div>
 
         </div>{# /.pf-price-grid #}
+
+        {# Take-Out packaging fee — a PRODUCT setting, independent of the  #}
+        {# packaging materials the product consumes (packaging rules).      #}
+        <div class="form-group{% if form.takeout_packaging_fee.errors %} has-error{% endif %}"
+             style="margin-top:1.25rem;max-width:320px">
+          <label class="form-label" for="{{ form.takeout_packaging_fee.id_for_label }}">
+            Take-Out Packaging Fee (per item)
+          </label>
+          <div class="pf-peso-input">
+            <span class="pf-peso-symbol" aria-hidden="true">₱</span>
+            {{ form.takeout_packaging_fee }}
+          </div>
+          <p class="pf-help-text">
+            Charged once per unit on Take-Out orders only. Dine-In never pays it.
+            Use 0.00 for no fee. This is separate from packaging materials.
+          </p>
+          {% if form.takeout_packaging_fee.errors %}
+            <p class="pf-field-error" role="alert">{{ form.takeout_packaging_fee.errors.0 }}</p>
+          {% endif %}
+          {% if form.instance.pk and form.instance.inventory_tracking_mode == 'ingredient' %}
+            <p class="pf-help-text">
+              <a href="{% url 'inventory:recipe_config_status' form.instance.pk %}">Packaging and recipe configuration status</a>
+            </p>
+          {% endif %}
+        </div>
 
       </div>{# /.pf-section__body #}
     </section>

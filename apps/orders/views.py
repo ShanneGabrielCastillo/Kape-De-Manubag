@@ -47,7 +47,6 @@ from apps.orders.services import (
     validate_status_transition,
     calculate_packaging_fee,
     calculate_packaging_fee_for_items,
-    get_packaging_fee_per_item,
     create_order_item,
     place_order_inventory,
     on_status_changed,
@@ -2435,13 +2434,13 @@ def packaging_fee_preview(request):
     No login required — used by checkout and POS JS.
     """
     order_type = request.GET.get('order_type', 'dine_in')
-    fee_per_item = get_packaging_fee_per_item()
 
     if order_type != 'takeout':
+        # Dine-In never receives the takeout packaging fee.
         return JsonResponse({
             'packaging_fee': 0,
             'packaging_fee_formatted': '₱0.00',
-            'fee_per_item': float(fee_per_item),
+            'fee_per_item': 0,
             'eligible_item_count': 0,
         })
 
@@ -2485,13 +2484,17 @@ def packaging_fee_preview(request):
     # service skips them, matching the previous per-item skip behaviour.
     products = [(products_by_id.get(pid), qty) for pid, qty in pairs]
 
-    total_fee, eligible_count = calculate_packaging_fee_for_items(products, fee_per_item)
+    total_fee, charged_units = calculate_packaging_fee_for_items(products)
 
     return JsonResponse({
         'packaging_fee': float(total_fee),
         'packaging_fee_formatted': f'₱{total_fee:.2f}',
-        'fee_per_item': float(fee_per_item),
-        'eligible_item_count': eligible_count,
+        # Fees are per product, so there is no single per-item rate. The
+        # charged units let the checkout note explain the amount.
+        'fee_per_item': (
+            float(total_fee / charged_units) if charged_units else 0
+        ),
+        'eligible_item_count': charged_units,
     })
 
 

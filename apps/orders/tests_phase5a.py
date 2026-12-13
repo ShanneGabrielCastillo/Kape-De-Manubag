@@ -95,11 +95,10 @@ def _user(username=None):
     return User.objects.create_user(username=uid, password=_PASSWORD, role='cashier')
 
 
-def _category(name=None, is_packaging_required=True):
+def _category(name=None):
     n = name or f'Cat5a_{_uid()}'
     return Category.objects.create(
         name=n, slug=n.lower().replace(' ', '_'),
-        is_packaging_required=is_packaging_required,
     )
 
 
@@ -197,10 +196,11 @@ class CreateOrderItemInventoryModeTests(TestCase):
     def test_other_snapshot_fields_intact(self):
         """product_name, category_name, packaging_eligible, unit_price, subtotal
         are still correctly snapshotted after the Phase 5A inventory_mode addition."""
-        cat = _category(is_packaging_required=True)
+        cat = _category()
         prod = _product(category=cat, stock=50)
         prod.price = Decimal('75.00')
-        prod.save(update_fields=['price'])
+        prod.takeout_packaging_fee = Decimal('6.00')
+        prod.save(update_fields=['price', 'takeout_packaging_fee'])
 
         order = _order(order_type='takeout')
         item = create_order_item(order, prod, 'none', 3)
@@ -208,6 +208,7 @@ class CreateOrderItemInventoryModeTests(TestCase):
         self.assertEqual(item.product_name, prod.name)
         self.assertEqual(item.category_name, cat.name)
         self.assertTrue(item.packaging_eligible)
+        self.assertEqual(item.packaging_fee_unit, Decimal('6.00'))
         self.assertEqual(item.unit_price, Decimal('75.00'))
         self.assertEqual(item.subtotal, Decimal('225.00'))
 

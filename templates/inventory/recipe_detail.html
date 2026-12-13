@@ -7,6 +7,7 @@
     <h1 class="page-title">{{ recipe.product.name }} — {{ recipe.get_size_display }} / {{ recipe.get_order_type_scope_display }}</h1>
     <p class="page-subtitle">Rev {{ recipe.revision }} &middot;
       {% if recipe.status == 'approved' %}<span class="badge badge-success">Approved</span>
+      {% elif recipe.status == 'pending' %}<span class="badge badge-warning">Needs Approval</span>
       {% elif recipe.status == 'draft' %}<span class="badge badge-warning">Draft</span>
       {% else %}<span class="badge badge-secondary">Retired</span>{% endif %}
     </p>
@@ -16,10 +17,10 @@
       <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
       Recipes
     </a>
-    {% if recipe.status == 'draft' %}
+    {% if recipe.status == 'draft' or recipe.status == 'pending' %}
     <a href="{% url 'inventory:recipe_edit' recipe.pk %}" class="btn btn-outline">Edit Header</a>
-    <a href="{% url 'inventory:recipe_approve' recipe.pk %}" class="btn btn-primary">Approve</a>
     {% if user.is_admin_user %}
+    <a href="{% url 'inventory:recipe_approve' recipe.pk %}" class="btn btn-primary">Approve</a>
     <a href="{% url 'inventory:recipe_delete' recipe.pk %}" class="btn btn-outline" style="color:#e74c3c;border-color:#e74c3c">Delete</a>
     {% endif %}
     {% elif recipe.status == 'approved' %}
@@ -38,7 +39,17 @@
 {% endif %}
 
 {# Approval info #}
-{% if recipe.status != 'draft' %}
+{% if recipe.status == 'draft' or recipe.status == 'pending' %}
+<div class="alert alert-info" role="status" style="max-width:760px">
+  {% if recipe.status == 'pending' %}
+  This recipe needs the Owner's approval. It cannot be used for orders until the Owner approves it.
+  {% else %}
+  This recipe is a draft. Add its ingredient lines, then ask the Owner to approve it.
+  {% endif %}
+</div>
+{% endif %}
+
+{% if recipe.status == 'approved' or recipe.status == 'retired' %}
 <div class="card" style="max-width:560px;margin-bottom:1.5rem">
   <div class="card-body">
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;font-size:0.85rem">
@@ -56,14 +67,14 @@
   {% if items %}
   <div class="table-wrapper">
     <table class="table">
-      <thead><tr><th>Ingredient</th><th>Base Unit</th><th>Qty per Unit</th>{% if recipe.status == 'draft' %}<th>Actions</th>{% endif %}</tr></thead>
+      <thead><tr><th>Ingredient</th><th>Base Unit</th><th>Qty per Unit</th>{% if recipe.status == 'draft' or recipe.status == 'pending' %}<th>Actions</th>{% endif %}</tr></thead>
       <tbody>
         {% for ri in items %}
         <tr>
           <td>{{ ri.inventory_item.name }}</td>
           <td>{{ ri.inventory_item.get_base_unit_display }}</td>
           <td>{{ ri.quantity }}</td>
-          {% if recipe.status == 'draft' %}
+          {% if recipe.status == 'draft' or recipe.status == 'pending' %}
           <td>
             <div style="display:flex;gap:.35rem">
               <a href="{% url 'inventory:recipe_item_edit' recipe.pk ri.pk %}" class="btn btn-sm btn-outline">Edit</a>
@@ -80,12 +91,12 @@
     </table>
   </div>
   {% else %}
-  <div style="padding:2rem;text-align:center;color:#aaa">No ingredient lines yet.{% if recipe.status == 'draft' %} Add one below.{% endif %}</div>
+  <div style="padding:2rem;text-align:center;color:#aaa">No ingredient lines yet.{% if recipe.status == 'draft' or recipe.status == 'pending' %} Add one below.{% endif %}</div>
   {% endif %}
 </div>
 
-{# Add ingredient form (draft only) #}
-{% if recipe.status == 'draft' and item_form %}
+{# Add ingredient form (until the recipe is approved) #}
+{% if item_form and recipe.status != 'approved' and recipe.status != 'retired' %}
 <div class="card" style="max-width:560px">
   <div style="padding:1rem 1.25rem;border-bottom:1px solid #f0ece8;font-weight:700">Add Ingredient Line</div>
   <div class="card-body">

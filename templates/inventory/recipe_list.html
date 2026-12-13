@@ -25,6 +25,7 @@
     <select name="status" class="form-control" style="max-width:160px" aria-label="Filter by status">
       <option value="">All Statuses</option>
       <option value="draft"    {% if status_filter == 'draft'    %}selected{% endif %}>Draft</option>
+      <option value="pending"  {% if status_filter == 'pending'  %}selected{% endif %}>Needs Approval</option>
       <option value="approved" {% if status_filter == 'approved' %}selected{% endif %}>Approved</option>
       <option value="retired"  {% if status_filter == 'retired'  %}selected{% endif %}>Retired</option>
     </select>
@@ -57,6 +58,8 @@
           <td>
             {% if recipe.status == 'approved' %}
               <span class="badge badge-success">Approved</span>
+            {% elif recipe.status == 'pending' %}
+              <span class="badge badge-warning">Needs Approval</span>
             {% elif recipe.status == 'draft' %}
               <span class="badge badge-warning">Draft</span>
             {% else %}
@@ -67,9 +70,10 @@
           <td>
             <div style="display:flex;gap:.35rem;flex-wrap:wrap">
               <a href="{% url 'inventory:recipe_detail' recipe.pk %}" class="btn btn-sm btn-outline">View</a>
-              {% if recipe.status == 'draft' %}
+              {% if recipe.status == 'draft' or recipe.status == 'pending' %}
                 <a href="{% url 'inventory:recipe_edit' recipe.pk %}" class="btn btn-sm btn-outline">Edit</a>
                 {% if user.is_admin_user %}
+                <a href="{% url 'inventory:recipe_approve' recipe.pk %}" class="btn btn-sm btn-primary">Approve</a>
                 <a href="{% url 'inventory:recipe_delete' recipe.pk %}" class="btn btn-sm" style="color:#e74c3c;background:none;border:1px solid #e74c3c">Delete</a>
                 {% endif %}
               {% elif recipe.status == 'approved' %}

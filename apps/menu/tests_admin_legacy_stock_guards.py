@@ -97,6 +97,7 @@ class LegacyProductAdminStockTests(TestCase):
             'is_featured': '',
             'stock_quantity': str(self.product.stock_quantity),
             'low_stock_threshold': str(self.product.low_stock_threshold),
+            'takeout_packaging_fee': '0.00',
         }
         data.update(overrides)
         return data
@@ -200,6 +201,7 @@ class LegacyProductAdminStockTests(TestCase):
             'is_featured': '',
             'stock_quantity': '999',
             'low_stock_threshold': '99',
+            'takeout_packaging_fee': '0.00',
         })
 
         self.assertEqual(response.status_code, 302)

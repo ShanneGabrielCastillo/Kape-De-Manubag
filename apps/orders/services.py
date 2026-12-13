@@ -39,12 +39,17 @@ def create_order_item(order, product, size, quantity):
     # so price changes, discounts, or any future pricing logic only need to
     # be handled here.
     unit_price = product.get_price_for_size(size)
+    # Snapshot the product-level takeout packaging fee. The fee is charged
+    # per unit and is independent of the packaging materials the product
+    # consumes (ProductPackagingRule).
+    packaging_fee_unit = product.takeout_packaging_fee or Decimal('0.00')
     return OrderItem.objects.create(
         order=order,
         product=product,
         product_name=product.name,
         category_name=product.category.name,
-        packaging_eligible=product.category.is_packaging_required,
+        packaging_eligible=packaging_fee_unit > 0,
+        packaging_fee_unit=packaging_fee_unit,
         size=size,
         quantity=quantity,
         unit_price=unit_price,
@@ -142,7 +147,14 @@ def validate_status_transition(current_status: str, new_status: str, order=None)
 
 
 def get_packaging_fee_per_item():
-    """Return the configured packaging fee per eligible meal item."""
+    """Return the RETIRED global packaging rate (SystemSetting).
+
+    Packaging fees are now configured per product
+    (``Product.takeout_packaging_fee``). Nothing is priced with this value:
+    new orders use product snapshots, and historical orders keep their stored
+    order-level total. The row is retained as an audit reference only (it is
+    read-only on the settings page), so changing it cannot alter any order.
+    """
     from apps.dashboard.models import SystemSetting
     raw = SystemSetting.get('PACKAGING_FEE_PER_ITEM', '6.00')
     try:
@@ -151,85 +163,68 @@ def get_packaging_fee_per_item():
         return Decimal('6.00')
 
 
-def calculate_packaging_fee_for_items(items, fee_per_item=None):
-    """Compute the packaging fee and eligible item count for a sequence of
-    ``(product, quantity)`` pairs.
+def calculate_packaging_fee_for_items(items):
+    """Compute the takeout packaging fee for ``(product, quantity)`` pairs.
 
     Business rule (Kape De Manubag take-out packaging policy):
-    - ELIGIBLE (charged ₱6 per unit): food categories with
-      ``Category.is_packaging_required = True``.
-      Examples: Combo Meals, Pastil Meals, Burgers, Snacks, Ala Carte.
-    - NOT ELIGIBLE (no charge): drink categories with
-      ``Category.is_packaging_required = False``.
-      Examples: Coffee, Milk Tea, Non-Coffee Drinks.
-    - Dine-in orders: always ₱0 (callers must guard with order_type check).
-    - Quantity is respected — 3 eligible items × ₱6 = ₱18.
+    - The fee is a PRODUCT setting: ``Product.takeout_packaging_fee`` pesos
+      per unit. Each product can have a different fee (₱6, ₱0, ...).
+    - Quantity is respected — 3 units × ₱6 = ₱18.
+    - Dine-in orders never pay it; callers must check ``order_type`` first.
+    - A product's fee is independent of whether it consumes packaging
+      materials, so a ₱0 product can still deduct packaging stock.
 
-    The fee_per_item rate is stored in SystemSetting('PACKAGING_FEE_PER_ITEM')
-    (default ₱6.00) and applied uniformly; there is no per-product rate.
-
-    Shared by :func:`calculate_packaging_fee` (uses stored snapshots for
-    placed orders) and the packaging-fee preview API (uses live product data
-    for pre-order previews) so the eligibility logic lives in exactly one place.
+    Use this only for pricing items that are NOT yet part of a placed order
+    (the checkout/POS preview). Never use it to reconstruct the fee of an
+    existing order: placed orders keep their ``packaging_fee_unit`` snapshots
+    (see :func:`calculate_packaging_fee`).
     """
-    if fee_per_item is None:
-        fee_per_item = get_packaging_fee_per_item()
-
     total_fee = Decimal('0.00')
-    eligible_count = 0
+    charged_units = 0
     for product, quantity in items:
         if product is None:
             continue
-        if product.category.is_packaging_required:
-            total_fee += fee_per_item * quantity
-            eligible_count += quantity
-    return total_fee, eligible_count
+        fee = product.takeout_packaging_fee or Decimal('0.00')
+        if fee <= 0:
+            continue
+        total_fee += fee * quantity
+        charged_units += quantity
+    return total_fee, charged_units
 
 
 def calculate_packaging_fee(order):
     """
-    Calculate total packaging fee for a Take-Out order.
-    Only items whose category had is_packaging_required=True at order time
-    are charged.  Returns Decimal('0.00') for Dine-In orders.
+    Return the packaging fee that applies to *order*.
 
-    Uses the ``packaging_eligible`` snapshot stored on each OrderItem so
-    that historical orders always produce the same fee regardless of any
-    subsequent changes to the product's category or the category's
-    is_packaging_required flag.
+    Two cases, and only two:
 
-    For items that pre-date the snapshot field (packaging_eligible=False
-    with category_name=''), falls back to reading the live product category
-    so legacy orders are not silently under-charged.
+    1. Every line has a ``packaging_fee_unit`` snapshot (every order placed
+       after the product-level fee existed). The fee is the sum of
+       ``snapshot x quantity``. A later change to the product's fee cannot
+       rewrite it. Returns Decimal('0.00') for Dine-In orders.
+
+    2. At least one line has no snapshot (NULL). That line was charged under
+       the retired category/global-rate regime, and the exact per-line amount
+       cannot be recovered from current data: the product's fee and the global
+       ``PACKAGING_FEE_PER_ITEM`` setting may both have changed since. Rather
+       than invent a fee, the order's STORED ``packaging_fee`` is returned
+       unchanged. This also covers deleted products (product FK set to NULL)
+       and mixed orders.
+
+    Consequently, recalculation never reads live product fees or the mutable
+    global setting for a historical order.
     """
     if order.order_type != 'takeout':
         return Decimal('0.00')
 
-    fee_per_item = get_packaging_fee_per_item()
+    items = list(order.items.all())
+    if any(item.packaging_fee_unit is None for item in items):
+        # Historical data: keep what the order actually charged.
+        return order.packaging_fee or Decimal('0.00')
+
     total_fee = Decimal('0.00')
-
-    items = order.items.all()
-    has_legacy_items = False
-
     for item in items:
-        if item.category_name:
-            # Snapshot present — use it; no live data access needed.
-            if item.packaging_eligible:
-                total_fee += fee_per_item * item.quantity
-        else:
-            # Legacy item created before snapshot fields existed; fall back
-            # to live product data so the fee is computed correctly.
-            has_legacy_items = True
-
-    if has_legacy_items:
-        # Re-fetch only the legacy items with live category data in one query.
-        legacy_items = order.items.filter(
-            category_name=''
-        ).select_related('product__category')
-        legacy_fee, _ = calculate_packaging_fee_for_items(
-            (item.product, item.quantity) for item in legacy_items
-        )
-        total_fee += legacy_fee
-
+        total_fee += item.packaging_fee_unit * item.quantity
     return total_fee
 
 

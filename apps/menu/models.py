@@ -1,8 +1,11 @@
 """
 Menu Models - Categories and Products for Kape De Manubag
 """
+from decimal import Decimal
+
 import django
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import F, Prefetch, Q
 from django.db.models.functions import Trim
@@ -69,10 +72,9 @@ class Category(models.Model):
     """Food/drink categories"""
 
     # Semantic type used by the chatbot to classify categories correctly.
-    # This is SEPARATE from is_packaging_required (which drives the ₱6
-    # takeout packaging-fee rule and must not be repurposed for classification).
-    # A category can have any combination of type and packaging flag:
-    #   e.g. Appetizers = type FOOD, is_packaging_required False (no fee)
+    # Categories carry NO packaging or packaging-fee settings: packaging
+    # materials and the takeout packaging fee are configured per product
+    # (ProductPackagingRule + Product.takeout_packaging_fee).
     DRINK = 'drink'
     FOOD  = 'food'
     OTHER = 'other'
@@ -87,21 +89,14 @@ class Category(models.Model):
     icon = models.CharField(max_length=10, default='🍽️')
     description = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
-    is_packaging_required = models.BooleanField(
-        default=False,
-        help_text=(
-            "Enable for meal/food categories. Adds packaging fee "
-            "per item for Take-Out orders. Disable for beverages."
-        )
-    )
     category_type = models.CharField(
         max_length=10,
         choices=CATEGORY_TYPE_CHOICES,
         default=OTHER,
         help_text=(
             "Semantic type used by the AI chatbot to classify this category "
-            "as a drink, food, or other. "
-            "Independent of the packaging-fee flag — set both correctly."
+            "as a drink, food, or other. Categories have no packaging "
+            "settings."
         ),
     )
     order = models.PositiveIntegerField(default=0)
@@ -261,6 +256,23 @@ class Product(models.Model):
     price_hot = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 
     has_sizes = models.BooleanField(default=False)
+
+    # ── Takeout packaging fee ────────────────────────────────────────────────
+    # Charged once per unit on TAKE-OUT orders only; dine-in never pays it.
+    # This fee is independent of the packaging MATERIALS a product consumes
+    # (ProductPackagingRule / PackagingProfile): a product can use a
+    # packaging profile and still charge ₱0, or charge a fee and declare
+    # no packaging at all.
+    takeout_packaging_fee = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        validators=[MinValueValidator(Decimal('0.00'))],
+        help_text=(
+            'Takeout packaging fee charged per unit of this product. '
+            'Dine-in orders never pay it. Independent of packaging materials.'
+        ),
+    )
 
     is_available = models.BooleanField(default=True)
     is_active = models.BooleanField(

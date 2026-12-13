@@ -60,6 +60,9 @@
     {% if cat_products %}
     <div class="menu-section" data-cat="{{ cat.slug }}" id="cat-{{ cat.slug }}">
       <h2 class="menu-section-title">{{ cat.icon }} {{ cat.name }}</h2>
+      {% if cat.description %}
+      <p class="menu-section-desc">{{ cat.description|linebreaksbr }}</p>
+      {% endif %}
       <div class="products-grid">
         {% for product in cat_products %}
         {% if product.is_available and product.is_active %}
@@ -70,7 +73,7 @@
             </div>
             <div class="product-card-body">
               <div class="product-card-name">{{ product.name }}</div>
-              {% if product.description %}<div class="product-card-cat">{{ product.description|truncatechars:60 }}</div>{% endif %}
+              {% if product.description %}<div class="product-card-desc">{{ product.description|linebreaksbr }}</div>{% endif %}
               {% if product.has_sizes %}
               <div style="margin-top:8px">
                 <select class="form-control size-selector" id="size-select-{{ product.pk }}" data-product-id="{{ product.pk }}" data-url="{% url 'menu:product_price' product.pk %}" style="font-size:0.8rem;padding:6px 10px">

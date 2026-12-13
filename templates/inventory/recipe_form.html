@@ -6,7 +6,14 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">{{ title }}</h1>
-    <p class="page-subtitle">Only draft recipe headers can be created or edited.</p>
+    <p class="page-subtitle">
+      {% if user.is_admin_user %}
+      A recipe you save with ingredient lines is approved at once.
+      {% else %}
+      A recipe you save needs the Owner's approval before it can be used.
+      {% endif %}
+      Approved recipes are read-only.
+    </p>
   </div>
   <a href="{% url 'inventory:recipe_list' %}" class="btn btn-outline">
     <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
@@ -20,11 +27,16 @@
   {% endfor %}
 {% endif %}
 
-<div class="card" style="max-width:560px">
-  <div class="card-body">
-    <form method="post" novalidate>
-      {% csrf_token %}
-      {{ form.product_size_flags|json_script:"recipe-product-size-flags" }}
+<form method="post" novalidate>
+  {% csrf_token %}
+  {{ form.product_size_flags|json_script:"recipe-product-size-flags" }}
+  {{ form.size_options|json_script:"recipe-size-options" }}
+
+  <div class="card" style="max-width:860px;margin-bottom:1rem">
+    <div style="padding:1rem 1.25rem;border-bottom:1px solid #f0ece8;font-weight:700">
+      Recipe Details
+    </div>
+    <div class="card-body">
       {% for field in form %}
         {% if field.name == 'size' %}
         <div class="form-group" style="margin-bottom:1rem" id="recipe-size-group">
@@ -52,17 +64,26 @@
         {% for err in form.non_field_errors %}<div>{{ err }}</div>{% endfor %}
       </div>
       {% endif %}
-      <div style="display:flex;gap:.5rem;margin-top:1.5rem">
-        <button type="submit" class="btn btn-primary">Save Recipe</button>
-        {% if recipe %}
-        <a href="{% url 'inventory:recipe_detail' recipe.pk %}" class="btn btn-outline">Cancel</a>
-        {% else %}
-        <a href="{% url 'inventory:recipe_list' %}" class="btn btn-outline">Cancel</a>
-        {% endif %}
-      </div>
-    </form>
+    </div>
   </div>
-</div>
+
+  <div style="max-width:860px">
+    {% if formset %}
+    {% include "inventory/_recipe_items.html" %}
+    {% endif %}
+
+    <div style="display:flex;gap:.5rem;margin-top:1.5rem;flex-wrap:wrap">
+      <button type="submit" class="btn btn-primary">
+        {% if user.is_admin_user %}Save and Approve{% else %}Save Recipe{% endif %}
+      </button>
+      {% if recipe %}
+      <a href="{% url 'inventory:recipe_detail' recipe.pk %}" class="btn btn-outline">Cancel</a>
+      {% else %}
+      <a href="{% url 'inventory:recipe_list' %}" class="btn btn-outline">Cancel</a>
+      {% endif %}
+    </div>
+  </div>
+</form>
 {% endblock %}
 
 {% block extra_js %}

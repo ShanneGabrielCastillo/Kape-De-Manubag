@@ -260,11 +260,11 @@ class PackagingFeePreviewStructureTests(TestCase):
         self.url = reverse('orders:packaging_fee_preview')
         category = Category.objects.create(
             name='Meals', slug='final-corrections-meals',
-            is_packaging_required=True,
         )
         self.product = Product.objects.create(
             category=category, name='Combo Meal', price='70.00',
             stock_quantity=25, inventory_tracking_mode='legacy',
+            takeout_packaging_fee='6.00',
         )
 
     def _get(self, items):

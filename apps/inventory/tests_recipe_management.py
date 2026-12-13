@@ -413,8 +413,9 @@ class RecipeManagementViewTests(TestCase):
         response = self.client.post(
             reverse('inventory:recipe_revision_create', args=[approved.pk])
         )
+        # A Cashier's revision waits for the Owner: "Needs Approval".
         draft = Recipe.objects.get(
-            product=self.prod, status=Recipe.STATUS_DRAFT, revision=2,
+            product=self.prod, status=Recipe.STATUS_PENDING, revision=2,
         )
         self.assertRedirects(
             response, reverse('inventory:recipe_detail', args=[draft.pk])

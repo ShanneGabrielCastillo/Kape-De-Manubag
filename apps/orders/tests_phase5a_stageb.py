@@ -112,11 +112,10 @@ def _cashier(username=None):
     return User.objects.create_user(username=uid, password=_PASSWORD, role='cashier')
 
 
-def _category(name=None, is_packaging_required=True):
+def _category(name=None):
     n = name or f'Cat5b_{_uid()}'
     return Category.objects.create(
         name=n, slug=n.lower().replace(' ', '_'),
-        is_packaging_required=is_packaging_required,
     )
 
 

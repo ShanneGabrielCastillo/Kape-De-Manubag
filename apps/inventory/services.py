@@ -1579,6 +1579,39 @@ class PackagingConfigError(InventoryServiceError):
     """Raised by packaging configuration service operations."""
 
 
+# ── Role-based approval policy ────────────────────────────────────────────────
+#
+# Only the Owner (role='admin' or a superuser) may approve or retire a recipe
+# or packaging profile.  A Cashier may create and revise them, but every item a
+# Cashier saves waits for the Owner's approval (status='pending', shown to
+# users as "Needs Approval").  Kitchen Staff may only look.
+#
+# The checks live here, in the services, so they also cover crafted POSTs that
+# call the approval URLs directly, not only the buttons in the templates.
+
+def is_owner(user):
+    """True when ``user`` is an Owner (administrator) account."""
+    return bool(user is not None and getattr(user, 'is_admin_user', False))
+
+
+def require_owner(user, error_class=RecipeConfigError,
+                  action='approve or retire recipes'):
+    """Raise ``error_class`` unless ``user`` is an Owner."""
+    if not is_owner(user):
+        raise error_class(
+            f'Only the Owner can {action}. Your account cannot do this action.'
+        )
+
+
+def auto_approval_note(user):
+    """Approval note recorded when the Owner's own save is auto-approved."""
+    from django.utils import timezone
+
+    username = getattr(user, 'username', None) or 'owner'
+    stamp = timezone.localtime().strftime('%Y-%m-%d %H:%M')
+    return f'Auto-approved on save by the Owner account "{username}" at {stamp}.'
+
+
 # ── Recipe services ───────────────────────────────────────────────────────────
 
 def approve_recipe(recipe_id, approved_by, approval_note):
@@ -1626,14 +1659,18 @@ def approve_recipe(recipe_id, approved_by, approval_note):
             'An approval note is required to confirm the client approved this recipe.'
         )
 
+    # Only the Owner may approve.  Enforced here so a crafted request cannot
+    # bypass the approval permission by opening the approval URL directly.
+    require_owner(approved_by, RecipeConfigError, 'approve recipes')
+
     with transaction.atomic():
         # Read the Recipe WITHOUT select_for_update — Rev 3 §H.9: Recipe rows
         # are not locked.  The Product lock (acquired next) serialises writers.
         recipe = Recipe.objects.select_related('product').get(pk=recipe_id)
 
-        if recipe.status != Recipe.STATUS_DRAFT:
+        if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
             raise RecipeConfigError(
-                f'Only draft recipes can be approved. '
+                f'Only draft or "Needs Approval" recipes can be approved. '
                 f'This recipe has status="{recipe.status}".'
             )
 
@@ -1652,10 +1689,10 @@ def approve_recipe(recipe_id, approved_by, approval_note):
         # No select_for_update() on the Recipe row — Rev 3 §H.9 says Recipe
         # rows are not locked; the Product lock is sufficient.
         recipe.refresh_from_db(fields=['status'])
-        if recipe.status != Recipe.STATUS_DRAFT:
+        if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
             raise RecipeConfigError(
                 f'Recipe status changed while waiting for the configuration lock: '
-                f'expected "draft", found "{recipe.status}". '
+                f'expected "draft" or "pending", found "{recipe.status}". '
                 'Another request may have already approved or retired this recipe.'
             )
         # For one (product, size), the approved set must be either {all} or
@@ -1731,9 +1768,11 @@ def approve_recipe(recipe_id, approved_by, approval_note):
             status=Recipe.STATUS_APPROVED,
         ).first()
 
+        retired = None
         if existing_approved and existing_approved.pk != recipe.pk:
             existing_approved.status = Recipe.STATUS_RETIRED
             existing_approved.save(update_fields=['status', 'updated_at'])
+            retired = existing_approved
 
         # ── Approve ───────────────────────────────────────────────────────────
         recipe.status        = Recipe.STATUS_APPROVED
@@ -1742,10 +1781,24 @@ def approve_recipe(recipe_id, approved_by, approval_note):
         recipe.approval_note = approval_note.strip()
         recipe.save(update_fields=['status', 'approved_by', 'approved_at', 'approval_note', 'updated_at'])
 
+        # Audit: record who caused the automatic retirement of the predecessor.
+        # Both rows change in the one transaction, so the log is written here,
+        # where both revisions are known.
+        if retired is not None:
+            from apps.audit.services import log_action
+
+            log_action(
+                approved_by, 'inventory.recipe_retire', retired,
+                detail=(
+                    f'Automatically retired revision {retired.revision} when '
+                    f'revision {recipe.revision} was approved.'
+                ),
+            )
+
     return recipe
 
 
-def retire_recipe(recipe_id):
+def retire_recipe(recipe_id, user=None):
     """
     Retire an approved Recipe.
 
@@ -1762,6 +1815,9 @@ def retire_recipe(recipe_id):
     from apps.inventory.models import Recipe
     from apps.menu.models import Product
 
+    if user is not None:
+        require_owner(user, RecipeConfigError, 'retire recipes')
+
     with transaction.atomic():
         # Read the Recipe WITHOUT select_for_update — Rev 3 §H.9: Recipe rows
         # are not locked.  The Product lock (acquired next) serialises writers.
@@ -1772,6 +1828,11 @@ def retire_recipe(recipe_id):
         if recipe.status == Recipe.STATUS_DRAFT:
             raise RecipeConfigError(
                 'Draft recipes are not retired — delete them instead.'
+            )
+        if recipe.status == Recipe.STATUS_PENDING:
+            raise RecipeConfigError(
+                'A recipe that needs approval is not retired — approve it, '
+                'or delete it instead.'
             )
 
         # ── Level 2: Lock the Product row (Rev 3 §H.9) ───────────────────────
@@ -1788,6 +1849,11 @@ def retire_recipe(recipe_id):
         if recipe.status == Recipe.STATUS_DRAFT:
             raise RecipeConfigError(
                 'Draft recipes are not retired — delete them instead.'
+            )
+        if recipe.status == Recipe.STATUS_PENDING:
+            raise RecipeConfigError(
+                'A recipe that needs approval is not retired — approve it, '
+                'or delete it instead.'
             )
         if recipe.status != Recipe.STATUS_APPROVED:
             raise RecipeConfigError(
@@ -1852,6 +1918,11 @@ def archive_recipe(recipe_id):
             raise RecipeConfigError(
                 'Draft recipes are not archived — delete them instead.'
             )
+        if recipe.status == Recipe.STATUS_PENDING:
+            raise RecipeConfigError(
+                'A recipe that needs approval is not archived — approve it, '
+                'or delete it instead.'
+            )
 
         # ── Level 2: Lock the Product row (Rev 3 §H.9) ───────────────────────
         product = Product.objects.select_for_update().get(pk=recipe.product_id)
@@ -1864,6 +1935,11 @@ def archive_recipe(recipe_id):
         if recipe.status == Recipe.STATUS_DRAFT:
             raise RecipeConfigError(
                 'Draft recipes are not archived — delete them instead.'
+            )
+        if recipe.status == Recipe.STATUS_PENDING:
+            raise RecipeConfigError(
+                'A recipe that needs approval is not archived — approve it, '
+                'or delete it instead.'
             )
         if recipe.status != Recipe.STATUS_APPROVED:
             raise RecipeConfigError(
@@ -1894,7 +1970,7 @@ def archive_recipe(recipe_id):
     return recipe
 
 
-def create_recipe_revision(recipe_id, user=None):
+def create_recipe_revision(recipe_id, user=None, status=None, items=None):
     """
     Create a new draft revision copied from an approved Recipe.
 
@@ -1920,6 +1996,15 @@ def create_recipe_revision(recipe_id, user=None):
     user : CustomUser, optional
         The acting user.  Accepted for symmetry with the other services; the
         audit entry is written by the calling view.
+    status : str, optional
+        Status of the copy.  Defaults to ``draft``.  The view passes
+        ``pending`` when a Cashier creates the revision, so it waits for the
+        Owner's approval.
+    items : iterable of (InventoryItem, Decimal), optional
+        Ingredient lines for the new revision.  When given, these rows are
+        written instead of a copy of the source lines, so the Owner or Cashier
+        can change the ingredients while creating the revision.  When omitted
+        (the default), every source line is copied unchanged.
 
     Returns
     -------
@@ -1959,6 +2044,18 @@ def create_recipe_revision(recipe_id, user=None):
                 f'found "{recipe.status}". Cannot create a revision.'
             )
 
+        # Beverage size guard: a revision repeats the source (product, size),
+        # so the size must still be one the product sells and prices. This
+        # stops a revision when the size was unpriced (or disabled) after the
+        # approved revision was made. Food products are unaffected.
+        from .recipe_sizes import recipe_size_error
+
+        size_error = recipe_size_error(recipe.product, recipe.size)
+        if size_error:
+            raise RecipeConfigError(
+                f'This recipe cannot be revised. {size_error}'
+            )
+
         latest_revision = (
             Recipe.objects
             .filter(
@@ -1973,9 +2070,22 @@ def create_recipe_revision(recipe_id, user=None):
             product_id=recipe.product_id,
             size=recipe.size,
             order_type_scope=recipe.order_type_scope,
-            status=Recipe.STATUS_DRAFT,
+            status=status or Recipe.STATUS_DRAFT,
             revision=latest_revision + 1,
         )
+
+        if items is not None:
+            # Edited rows supplied by the caller: write them as given.  No
+            # inventory stock is touched here — a recipe line is configuration.
+            RecipeItem.objects.bulk_create([
+                RecipeItem(
+                    recipe=draft,
+                    inventory_item=inv_item,
+                    quantity=quantity,
+                )
+                for inv_item, quantity in items
+            ])
+            return draft
 
         source_items = list(
             RecipeItem.objects
@@ -2026,9 +2136,10 @@ def delete_draft_recipe(recipe_id):
             raise RecipeConfigError(
                 'Archived recipes cannot be deleted — they are retained as history.'
             )
-        if recipe.status != Recipe.STATUS_DRAFT:
+        if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
             raise RecipeConfigError(
-                f'Only draft recipes can be deleted (found "{recipe.status}").'
+                'Only draft or "Needs Approval" recipes can be deleted '
+                f'(found "{recipe.status}").'
             )
 
         # ── Level 2: Lock the Product row (Rev 3 §H.9) ───────────────────────
@@ -2036,10 +2147,11 @@ def delete_draft_recipe(recipe_id):
 
         # ── Post-lock TOCTOU guard ────────────────────────────────────────────
         recipe.refresh_from_db(fields=['status'])
-        if recipe.status != Recipe.STATUS_DRAFT:
+        if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
             raise RecipeConfigError(
                 'Recipe status changed while waiting for the configuration lock: '
-                f'found "{recipe.status}". Only drafts can be deleted.'
+                f'found "{recipe.status}". Only drafts and recipes that need '
+                'approval can be deleted.'
             )
 
         # ── Dependency check: historical order reservations ──────────────────
@@ -2098,9 +2210,10 @@ def update_recipe_item(recipe_id, item_id, inventory_item, quantity):
 
     with transaction.atomic():
         recipe = Recipe.objects.get(pk=recipe_id)
-        if recipe.status != Recipe.STATUS_DRAFT:
+        if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
             raise RecipeConfigError(
-                'Ingredient lines can only be edited on a draft recipe.'
+                'Ingredient lines can only be edited on a draft recipe or on a '
+                'recipe that needs approval.'
             )
 
         # ── Level 2: Lock the Product row (Rev 3 §H.9) ───────────────────────
@@ -2108,7 +2221,7 @@ def update_recipe_item(recipe_id, item_id, inventory_item, quantity):
 
         # ── Post-lock TOCTOU guard ────────────────────────────────────────────
         recipe.refresh_from_db(fields=['status'])
-        if recipe.status != Recipe.STATUS_DRAFT:
+        if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
             raise RecipeConfigError(
                 'Recipe status changed while waiting for the configuration lock: '
                 f'found "{recipe.status}". Ingredient lines are immutable once approved.'
@@ -2185,10 +2298,20 @@ def approve_packaging_profile(profile_id, approved_by, approval_note):
     repointed.
 
     Validation:
-      - Profile must be draft.
-      - No other revision with the same name may be approved.
+      - Profile must be draft or pending ("Needs Approval").
       - Profile must have at least one PackagingProfileItem.
       - All items must be active packaging items.
+
+    Retirement of the previous revision:
+      The previously approved revision of the same name is retired in this
+      same transaction.  Every packaging rule that used it is first moved to
+      this revision.  A rule keeps its product, size and order type, and a
+      No Packaging rule (profile is NULL) is never touched.
+
+      If any step fails, the transaction rolls back: the rules still point at
+      the old revision and the old revision stays approved.  One exception
+      keeps the old behaviour: when the new revision has no items or an
+      inactive item, the approval fails before any rule is changed.
 
     Returns the approved profile.
     """
@@ -2200,6 +2323,11 @@ def approve_packaging_profile(profile_id, approved_by, approval_note):
         raise PackagingConfigError(
             'An approval note is required to confirm the client approved this packaging profile.'
         )
+
+    # Only the Owner may approve.  Enforced here as well as in the view so a
+    # crafted request cannot approve by opening the URL directly.
+    require_owner(approved_by, PackagingConfigError,
+                  'approve packaging profiles')
 
     with transaction.atomic():
         # ── Step 1: read the profile name without a lock ──────────────────────
@@ -2259,24 +2387,11 @@ def approve_packaging_profile(profile_id, approved_by, approval_note):
             )
 
         # ── Step 4: validate status under lock ────────────────────────────────
-        if profile.status != PackagingProfile.STATUS_DRAFT:
+        if profile.status not in (PackagingProfile.STATUS_DRAFT,
+                                  PackagingProfile.STATUS_PENDING):
             raise PackagingConfigError(
-                f'Only draft profiles can be approved. '
+                f'Only draft or "Needs Approval" profiles can be approved. '
                 f'This profile has status="{profile.status}".'
-            )
-
-        # ── Step 5: check for an already-approved sibling ─────────────────────
-        already_approved = next(
-            (p for p in same_name_locked
-             if p.pk != profile_id
-             and p.status == PackagingProfile.STATUS_APPROVED),
-            None,
-        )
-        if already_approved:
-            raise PackagingConfigError(
-                f'An approved packaging profile named "{profile.name}" '
-                f'(revision {already_approved.revision}) already exists. '
-                'Retire it before approving a new revision.'
             )
 
         # ── Step 6: validate items ────────────────────────────────────────────
@@ -2311,7 +2426,49 @@ def approve_packaging_profile(profile_id, approved_by, approval_note):
                     'Packaging profile lines must reference packaging items only.'
                 )
 
-        # ── Step 7: approve with savepoint backstop ───────────────────────────
+        # ── Step 7: repoint the rules, then retire the old revision ───────────
+        # Every packaging rule that used the previous approved revision is moved
+        # to this revision.  Each rule keeps its product, size and order type;
+        # a rule with no_packaging=True has profile=NULL, so it is never
+        # selected and stays exactly as it is.
+        #
+        # All of this happens in this one transaction together with the
+        # approval below.  If any step fails, the rules still point at the old
+        # revision and the old revision stays approved.
+        #
+        # The old revision is retired before the new one is approved because
+        # the pp_one_approved_per_name constraint allows only one approved
+        # revision per name.
+        from apps.inventory.models import ProductPackagingRule
+
+        already_approved = next(
+            (p for p in same_name_locked
+             if p.pk != profile_id
+             and p.status == PackagingProfile.STATUS_APPROVED),
+            None,
+        )
+        retired = None
+        repointed_rules = []
+        if already_approved is not None:
+            rules = list(
+                ProductPackagingRule.objects
+                .select_for_update()
+                .filter(profile=already_approved)
+                .order_by('pk')
+            )
+            repointed_at = timezone.now()
+            for rule in rules:
+                rule.profile = profile          # product/size/order_type unchanged
+                rule.updated_by = approved_by
+                rule.updated_at = repointed_at
+                rule.save(update_fields=['profile', 'updated_by', 'updated_at'])
+                repointed_rules.append(rule)
+
+            already_approved.status = PackagingProfile.STATUS_RETIRED
+            already_approved.save(update_fields=['status', 'updated_at'])
+            retired = already_approved
+
+        # ── Step 8: approve with savepoint backstop ───────────────────────────
         # The savepoint catches the narrow window where two transactions both
         # pass the sibling check and attempt to commit approved status for the
         # same name.  The pp_one_approved_per_name constraint fires for the
@@ -2338,19 +2495,48 @@ def approve_packaging_profile(profile_id, approved_by, approval_note):
                 ) from exc
             raise
 
+        # Audit: record who caused the automatic repointing and retirement.
+        if retired is not None or repointed_rules:
+            from apps.audit.services import log_action
+
+            for rule in repointed_rules:
+                log_action(
+                    approved_by, 'inventory.packaging_rule_repoint', rule,
+                    detail=(
+                        f'Moved to revision {profile.revision} of '
+                        f'"{profile.name}" when that revision was approved. '
+                        f'Kept product "{rule.product.name}", size '
+                        f'{rule.get_size_display()}, order type '
+                        f'{rule.get_order_type_display()}.'
+                    ),
+                )
+            if retired is not None:
+                log_action(
+                    approved_by, 'inventory.packaging_profile_retire', retired,
+                    detail=(
+                        f'Automatically retired revision {retired.revision} when '
+                        f'revision {profile.revision} was approved.'
+                    ),
+                )
+
     return profile
 
 
-def retire_packaging_profile(profile_id):
+def retire_packaging_profile(profile_id, user=None):
     """
     Retire an approved PackagingProfile.
 
     Rev 3 §H.9: lock PackagingProfile.  Refused while any ProductPackagingRule
     references it (counted under the lock).
 
+    ``user``, when given, must be an Owner: a Cashier may not retire.
+
     Returns the retired profile.
     """
     from apps.inventory.models import PackagingProfile, ProductPackagingRule
+
+    if user is not None:
+        require_owner(user, PackagingConfigError, 'retire packaging profiles')
 
     with transaction.atomic():
         profile = PackagingProfile.objects.select_for_update().get(pk=profile_id)
@@ -2360,6 +2546,11 @@ def retire_packaging_profile(profile_id):
         if profile.status == PackagingProfile.STATUS_DRAFT:
             raise PackagingConfigError(
                 'Draft profiles are not retired — delete them instead.'
+            )
+        if profile.status == PackagingProfile.STATUS_PENDING:
+            raise PackagingConfigError(
+                'A profile that needs approval is not retired — approve it '
+                'instead.'
             )
 
         # Check under the lock that no rule still references this profile.
@@ -2374,6 +2565,94 @@ def retire_packaging_profile(profile_id):
         profile.save(update_fields=['status', 'updated_at'])
 
     return profile
+
+
+def create_packaging_profile_revision(profile_id, user=None, status=None):
+    """
+    Create a new draft revision copied from an approved PackagingProfile.
+
+    Rev 3 §H.9: lock PackagingProfile rows sharing the same name (ascending
+    pk).  This matches the lock set used by approve_packaging_profile(), so a
+    revision copy cannot race with an approval and reuse a revision number.
+
+    Validation (after the lock is acquired):
+      - The source profile must still be approved.
+      - The next revision is ``max(revision) + 1`` across all statuses
+        (draft, approved, retired) for the same name, so a revision number is
+        never reused.
+
+    The new draft copies the header and every packaging item line.  Approval
+    metadata is left empty.  The source approved profile is not modified and
+    stays live until the new revision is approved.
+
+    Returns the new draft PackagingProfile.
+
+    Raises
+    ------
+    PackagingConfigError
+    """
+    from django.db.models import Max
+
+    from apps.inventory.models import PackagingProfile, PackagingProfileItem
+
+    with transaction.atomic():
+        profile = PackagingProfile.objects.get(pk=profile_id)
+
+        if profile.status == PackagingProfile.STATUS_RETIRED:
+            raise PackagingConfigError(
+                'Cannot create a revision from a retired profile. '
+                'Create a new profile header instead.'
+            )
+        if profile.status != PackagingProfile.STATUS_APPROVED:
+            raise PackagingConfigError(
+                'Only approved packaging profiles can be revised. A draft can '
+                'be edited in place before it is approved.'
+            )
+
+        # ── Lock every revision sharing this name (ascending pk) ─────────────
+        locked = list(
+            PackagingProfile.objects
+            .select_for_update()
+            .filter(name__iexact=profile.name)
+            .order_by('pk')
+        )
+        target = next((p for p in locked if p.pk == profile.pk), None)
+        if target is None:
+            raise PackagingConfigError(
+                'The profile name changed while waiting for the configuration '
+                'lock. Please try again.'
+            )
+        if target.status != PackagingProfile.STATUS_APPROVED:
+            raise PackagingConfigError(
+                'Profile status changed while waiting for the configuration '
+                f'lock: found "{target.status}". Cannot create a revision.'
+            )
+
+        latest_revision = (
+            PackagingProfile.objects
+            .filter(name__iexact=target.name)
+            .aggregate(latest=Max('revision'))['latest']
+        ) or 0
+
+        draft = PackagingProfile.objects.create(
+            name=target.name,
+            status=status or PackagingProfile.STATUS_DRAFT,
+            revision=latest_revision + 1,
+        )
+
+        source_items = list(
+            PackagingProfileItem.objects
+            .filter(profile=target)
+            .values_list('inventory_item_id', 'quantity')
+        )
+        if source_items:
+            PackagingProfileItem.objects.bulk_create([
+                PackagingProfileItem(profile=draft, inventory_item_id=item_id,
+                                     quantity=quantity)
+                for item_id, quantity in source_items
+            ])
+
+    return draft
 
 
 def save_packaging_rule(product_id, size, order_type,

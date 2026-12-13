@@ -901,8 +901,14 @@ class Recipe(models.Model):
 
     Lifecycle:
       draft    — work in progress; never used for order placement.
+      pending  — created or revised by a Cashier; waiting for Owner approval.
+                 Never used for order placement.
       approved — live and immutable; used by resolve_plan() to build plans.
       retired  — superseded by a newer revision; never used for new orders.
+
+    Approval policy: a Recipe saved by the Owner is approved immediately. A
+    Recipe saved by a Cashier is stored as ``pending`` ("Needs Approval") and
+    stays unusable until the Owner approves it.
 
     Immutability: an approved recipe cannot be edited. A change creates a new
     draft revision (copied from the approved one), which is then approved in
@@ -947,11 +953,17 @@ class Recipe(models.Model):
     ]
 
     # ── Status ────────────────────────────────────────────────────────────────
+    # draft    — work in progress, still being prepared (never used by orders).
+    # pending  — submitted by a Cashier and waiting for Owner approval.
+    # approved — live and immutable.
+    # retired  — superseded by a newer revision.
     STATUS_DRAFT    = 'draft'
+    STATUS_PENDING  = 'pending'
     STATUS_APPROVED = 'approved'
     STATUS_RETIRED  = 'retired'
     STATUS_CHOICES = [
         (STATUS_DRAFT,    'Draft'),
+        (STATUS_PENDING,  'Needs Approval'),
         (STATUS_APPROVED, 'Approved'),
         (STATUS_RETIRED,  'Retired'),
     ]
@@ -985,7 +997,11 @@ class Recipe(models.Model):
         max_length=10,
         choices=STATUS_CHOICES,
         default=STATUS_DRAFT,
-        help_text='Draft: editable. Approved: live and immutable. Retired: superseded.',
+        help_text=(
+            'Draft: editable work in progress. Needs Approval: submitted by a '
+            'Cashier, waiting for the Owner. Approved: live and immutable. '
+            'Retired: superseded.'
+        ),
     )
     revision = models.PositiveIntegerField(
         help_text=(
@@ -1060,7 +1076,9 @@ class Recipe(models.Model):
             ),
             # ── recipe_status_valid ───────────────────────────────────────────
             models.CheckConstraint(
-                **_check(condition=Q(status__in=['draft', 'approved', 'retired'])),
+                **_check(condition=Q(
+                    status__in=['draft', 'pending', 'approved', 'retired']
+                )),
                 name='recipe_status_valid',
             ),
             # ── recipe_size_valid ─────────────────────────────────────────────
@@ -1200,26 +1218,36 @@ class PackagingProfile(models.Model):
 
     Lifecycle mirrors Recipe (§D.4):
       draft    — work in progress; cannot be pointed to by a rule.
+      pending  — submitted by a Cashier; waiting for Owner approval. No rule
+                 may reference it.
       approved — live and immutable; rules may reference it.
       retired  — superseded; no new rule may reference it.
 
-    Approving a new profile revision changes no rule: each rule is
-    repointed explicitly by staff, one product at a time, under the
-    Product lock (Rev 3 §H.9). Retiring a profile is only allowed when
-    no ProductPackagingRule references it (checked under the profile row
+    Approval policy: a profile saved by the Owner is approved immediately. A
+    profile saved by a Cashier is stored as ``pending`` ("Needs Approval")
+    until the Owner approves it.
+
+    Approving a new profile revision retires the previously approved revision
+    of the same name in the same transaction, and moves every product
+    packaging rule that used it to the new revision. Each rule keeps its
+    product, size and order type. Retiring a profile by hand is only allowed
+    when no ProductPackagingRule references it (checked under the profile row
     lock at the time of retirement — enforced by the service, not the DB).
 
     Immutability: once approved, a profile's items cannot be changed. A
-    change creates a new draft revision; approving it does not retire the
-    old one automatically.
+    change creates a new revision.
     """
 
     # ── Status ────────────────────────────────────────────────────────────────
+    # Same four statuses as Recipe: draft, pending ("Needs Approval"),
+    # approved, retired.
     STATUS_DRAFT    = 'draft'
+    STATUS_PENDING  = 'pending'
     STATUS_APPROVED = 'approved'
     STATUS_RETIRED  = 'retired'
     STATUS_CHOICES = [
         (STATUS_DRAFT,    'Draft'),
+        (STATUS_PENDING,  'Needs Approval'),
         (STATUS_APPROVED, 'Approved'),
         (STATUS_RETIRED,  'Retired'),
     ]
@@ -1237,7 +1265,11 @@ class PackagingProfile(models.Model):
         max_length=10,
         choices=STATUS_CHOICES,
         default=STATUS_DRAFT,
-        help_text='Draft: editable. Approved: live and immutable. Retired: superseded.',
+        help_text=(
+            'Draft: editable work in progress. Needs Approval: submitted by a '
+            'Cashier, waiting for the Owner. Approved: live and immutable. '
+            'Retired: superseded.'
+        ),
     )
     revision = models.PositiveIntegerField(
         help_text=(
@@ -1314,7 +1346,9 @@ class PackagingProfile(models.Model):
             ),
             # ── pp_status_valid ───────────────────────────────────────────────
             models.CheckConstraint(
-                **_check(condition=Q(status__in=['draft', 'approved', 'retired'])),
+                **_check(condition=Q(
+                    status__in=['draft', 'pending', 'approved', 'retired']
+                )),
                 name='pp_status_valid',
             ),
             # ── pp_revision_positive ──────────────────────────────────────────

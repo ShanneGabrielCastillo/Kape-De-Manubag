@@ -72,14 +72,14 @@ def _category(name='Coffee'):
     return Category.objects.create(name=name, slug=name.lower())
 
 
-def _product(price, category=None, packaging=False):
+def _product(price, category=None, packaging_fee=Decimal('0.00')):
+    """A product with an optional PER-PRODUCT takeout packaging fee."""
     if category is None:
         category = _category()
-        category.is_packaging_required = packaging
-        category.save()
     return Product.objects.create(
         category=category, name='Test Product',
         price=price, stock_quantity=100,
+        takeout_packaging_fee=packaging_fee,
     )
 
 
@@ -244,30 +244,19 @@ class TakeoutPrecisionTest(TestCase):
         self.assertEqual(fee_per_item, Decimal('6.00'))
 
     def test_packaging_fee_calculation_exact(self):
-        from apps.orders.services import calculate_packaging_fee_for_items, get_packaging_fee_per_item
-        cat = _category('Meals')
-        cat.is_packaging_required = True
-        cat.save()
-        prod = _product(Decimal('100.00'), category=cat, packaging=True)
-        fee_per_item = get_packaging_fee_per_item()
-        total_fee, eligible = calculate_packaging_fee_for_items(
-            [(prod, 3)], fee_per_item
-        )
+        from apps.orders.services import calculate_packaging_fee_for_items
+        prod = _product(Decimal('100.00'), packaging_fee=Decimal('6.00'))
+        total_fee, charged = calculate_packaging_fee_for_items([(prod, 3)])
         # 3 × ₱6.00 = ₱18.00 exactly
         self.assertEqual(total_fee, Decimal('18.00'))
+        self.assertEqual(charged, 3)
         self.assertIsInstance(total_fee, Decimal)
 
     def test_packaging_fee_many_items_exact(self):
-        """10 eligible items × ₱6.00 = ₱60.00 — no float drift."""
-        from apps.orders.services import calculate_packaging_fee_for_items, get_packaging_fee_per_item
-        cat = _category('Food')
-        cat.is_packaging_required = True
-        cat.save()
-        prod = _product(Decimal('50.00'), category=cat, packaging=True)
-        fee_per_item = get_packaging_fee_per_item()
-        total_fee, _ = calculate_packaging_fee_for_items(
-            [(prod, 10)], fee_per_item
-        )
+        """10 charged items × ₱6.00 = ₱60.00 — no float drift."""
+        from apps.orders.services import calculate_packaging_fee_for_items
+        prod = _product(Decimal('50.00'), packaging_fee=Decimal('6.00'))
+        total_fee, _ = calculate_packaging_fee_for_items([(prod, 10)])
         self.assertEqual(total_fee, Decimal('60.00'))
 
 

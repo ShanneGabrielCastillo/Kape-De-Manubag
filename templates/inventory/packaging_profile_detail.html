@@ -7,6 +7,7 @@
     <h1 class="page-title">{{ profile.name }}</h1>
     <p class="page-subtitle">Rev {{ profile.revision }} &middot;
       {% if profile.status == 'approved' %}<span class="badge badge-success">Approved</span>
+      {% elif profile.status == 'pending' %}<span class="badge badge-warning">Needs Approval</span>
       {% elif profile.status == 'draft' %}<span class="badge badge-warning">Draft</span>
       {% else %}<span class="badge badge-secondary">Retired</span>{% endif %}
     </p>
@@ -16,11 +17,16 @@
       <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
       Profiles
     </a>
-    {% if profile.status == 'draft' %}
-    <a href="{% url 'inventory:packaging_profile_edit' profile.pk %}" class="btn btn-outline">Edit Header</a>
+    {% if profile.status == 'draft' or profile.status == 'pending' %}
+    <a href="{% url 'inventory:packaging_profile_edit' profile.pk %}" class="btn btn-outline">Edit Profile</a>
+    {% if user.is_admin_user %}
     <a href="{% url 'inventory:packaging_profile_approve' profile.pk %}" class="btn btn-primary">Approve</a>
+    {% endif %}
     {% elif profile.status == 'approved' %}
+    <a href="{% url 'inventory:packaging_profile_revision_create' profile.pk %}" class="btn btn-outline">New Revision</a>
+    {% if user.is_admin_user %}
     <a href="{% url 'inventory:packaging_profile_retire' profile.pk %}" class="btn btn-outline" style="color:#e74c3c;border-color:#e74c3c">Retire</a>
+    {% endif %}
     {% endif %}
   </div>
 </div>
@@ -31,7 +37,17 @@
   {% endfor %}
 {% endif %}
 
-{% if profile.status != 'draft' %}
+{% if profile.status == 'draft' or profile.status == 'pending' %}
+<div class="alert alert-info" role="status" style="max-width:760px">
+  {% if profile.status == 'pending' %}
+  This packaging profile needs the Owner's approval. No product packaging rule can use it until the Owner approves it.
+  {% else %}
+  This packaging profile is a draft. Finish its packaging items, then ask the Owner to approve it.
+  {% endif %}
+</div>
+{% endif %}
+
+{% if profile.status == 'approved' or profile.status == 'retired' %}
 <div class="card" style="max-width:560px;margin-bottom:1.5rem">
   <div class="card-body">
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;font-size:0.85rem">
@@ -48,14 +64,14 @@
   {% if items %}
   <div class="table-wrapper">
     <table class="table">
-      <thead><tr><th>Item</th><th>Base Unit</th><th>Qty per Unit</th>{% if profile.status == 'draft' %}<th>Remove</th>{% endif %}</tr></thead>
+      <thead><tr><th>Item</th><th>Base Unit</th><th>Qty per Unit</th>{% if profile.status == 'draft' or profile.status == 'pending' %}<th>Remove</th>{% endif %}</tr></thead>
       <tbody>
         {% for ppi in items %}
         <tr>
           <td>{{ ppi.inventory_item.name }}</td>
           <td>{{ ppi.inventory_item.get_base_unit_display }}</td>
           <td>{{ ppi.quantity }}</td>
-          {% if profile.status == 'draft' %}
+          {% if profile.status == 'draft' or profile.status == 'pending' %}
           <td>
             <form method="post" action="{% url 'inventory:packaging_profile_item_delete' profile.pk ppi.pk %}" style="display:inline">
               {% csrf_token %}
@@ -69,11 +85,16 @@
     </table>
   </div>
   {% else %}
-  <div style="padding:2rem;text-align:center;color:#aaa">No packaging items yet.{% if profile.status == 'draft' %} Add one below.{% endif %}</div>
+  <div style="padding:2rem;text-align:center;color:#aaa">No packaging items yet.{% if profile.status == 'draft' or profile.status == 'pending' %} Use "Edit Profile" or the form below to add packaging items.{% endif %}</div>
+  {% endif %}
+  {% if profile.status == 'approved' %}
+  <div style="padding:.9rem 1.25rem;border-top:1px solid #f0ece8;font-size:0.85rem;color:#777">
+    An approved profile is read-only. Use <strong>New Revision</strong> to create an editable draft copy.
+  </div>
   {% endif %}
 </div>
 
-{% if profile.status == 'draft' and item_form %}
+{% if item_form and profile.status != 'approved' and profile.status != 'retired' %}
 <div class="card" style="max-width:560px">
   <div style="padding:1rem 1.25rem;border-bottom:1px solid #f0ece8;font-weight:700">Add Packaging Item</div>
   <div class="card-body">

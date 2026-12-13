@@ -2,8 +2,8 @@
 {% load static %}
 {% load product_images %}
 {% block page_title %}POS Terminal{% endblock %}
-{# C3: no data-live-resync="reload" here. The POS keeps unsaved order state,
-   so a forced feed resynchronisation must never reload this page. #}
+{# C3: no data-live-resync="reload" here. The POS keeps unsaved order #}
+{# state, so a forced feed resynchronisation must never reload this page. #}
 {% block body_attrs %}data-realtime="true" data-page-max-order-id="{{ page_max_order_id|default:0 }}" data-page-rendered-at="{{ page_rendered_at|date:'c' }}"{% endblock %}
 
 {% block extra_css %}
@@ -206,8 +206,8 @@
         {# exist through supported workflows).                                #}
         {% if product.inventory_tracking_mode == 'ingredient' %}
         {% with ingredient_sellable=product.ingredient_sellable %}
-        {# Click handling is attached with addEventListener in the page script.
-           No product name is ever interpolated into an inline handler. #}
+        {# Click handling is attached with addEventListener in the page script. #}
+        {# No product name is ever interpolated into an inline handler.          #}
         <div class="pos-item {% if not ingredient_sellable %}pos-item--out{% endif %}"
              data-product-id="{{ product.pk }}" data-name="{{ product.name|escape }}" data-base-price="{{ product.price }}"
              data-has-sizes="{% if product.has_sizes %}1{% else %}0{% endif %}"

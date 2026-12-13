@@ -682,6 +682,15 @@ tbody tr:last-child { border-bottom: none; }
   gap: 10px;
 }
 
+.menu-section-desc {
+  font-size: 0.9rem;
+  color: #8a7b6c;
+  line-height: 1.5;
+  margin: -10px 0 20px;
+  max-width: 70ch;
+  overflow-wrap: anywhere;
+}
+
 .products-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -750,16 +759,19 @@ tbody tr:last-child { border-bottom: none; }
   overflow-wrap: break-word;
   min-height: 2.6em;
 }
-.product-card-cat {
+.product-card-desc {
   font-size: 0.75rem;
-  color: #aaa;
+  color: #8a7b6c;
   margin-bottom: 8px;
-  /* Descriptions share a consistent two-line block too. */
+  line-height: 1.45;
+  /* Descriptions share a consistent block too. Long text clamps instead of
+     stretching the card, and unbroken strings wrap instead of overflowing. */
   display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .product-card-footer {
   display: flex;

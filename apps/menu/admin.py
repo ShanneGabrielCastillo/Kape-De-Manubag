@@ -11,9 +11,9 @@ from .services import annotate_order_reference_counts, renumber_categories
 
 @admin.register(Category)
 class CategoryAdmin(admin.ModelAdmin):
-    list_display  = ['name', 'icon', 'category_type', 'is_packaging_required', 'is_active', 'order']
-    list_editable = ['category_type', 'is_packaging_required', 'is_active']
-    list_filter   = ['category_type', 'is_packaging_required', 'is_active']
+    list_display  = ['name', 'icon', 'category_type', 'is_active', 'order']
+    list_editable = ['category_type', 'is_active']
+    list_filter   = ['category_type', 'is_active']
     prepopulated_fields = {'slug': ('name',)}
     # Display order is automatic (see apps.menu.services); showing it here
     # read-only keeps it out of the admin form too, so an ordinary admin save

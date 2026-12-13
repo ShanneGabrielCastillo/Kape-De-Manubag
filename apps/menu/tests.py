@@ -7,7 +7,7 @@ These tests cover:
 3. Omitting category_type raises a validation error.
 4. Editing an existing category retains and allows changing its type.
 5. The chatbot correctly uses stored category_type for filtering.
-6. is_packaging_required behaviour is independent of category_type.
+6. Categories expose no packaging settings (packaging is per product).
 """
 from decimal import Decimal
 
@@ -39,7 +39,6 @@ def _category_post_data(**kwargs):
         'description':          '',
         'is_active':            True,
         'category_type':        'drink',
-        'is_packaging_required': False,
         'order':                99,
     }
     defaults.update(kwargs)
@@ -105,31 +104,15 @@ class CategoryFormTest(TestCase):
         form = CategoryForm()
         self.assertIn('category_type', form.fields)
 
-    def test_packaging_required_independent_of_type(self):
-        """Drink with packaging required = True — both fields independent."""
-        data = _category_post_data(
-            name='Bottled Drink',
-            category_type='drink',
-            is_packaging_required=True,
+    def test_category_form_has_no_packaging_fields(self):
+        """Packaging is configured per product, never per category."""
+        form = CategoryForm()
+        self.assertNotIn('is_packaging_required', form.fields)
+        self.assertNotIn('is_packaging_required', CategoryForm.Meta.fields)
+        self.assertFalse(
+            any('packaging' in name for name in form.fields),
+            "CategoryForm must not expose any packaging setting",
         )
-        form = CategoryForm(data=data)
-        self.assertTrue(form.is_valid(), form.errors)
-        instance = form.save()
-        self.assertEqual(instance.category_type, 'drink')
-        self.assertTrue(instance.is_packaging_required)
-
-    def test_food_with_no_packaging_required(self):
-        """Food with is_packaging_required=False — both fields independent."""
-        data = _category_post_data(
-            name='Free Appetizer',
-            category_type='food',
-            is_packaging_required=False,
-        )
-        form = CategoryForm(data=data)
-        self.assertTrue(form.is_valid(), form.errors)
-        instance = form.save()
-        self.assertEqual(instance.category_type, 'food')
-        self.assertFalse(instance.is_packaging_required)
 
 
 # ── 2. Edit form retains and allows changing type ─────────────────────────────
@@ -140,7 +123,6 @@ class CategoryFormEditTest(TestCase):
         self.cat = Category.objects.create(
             name='Old Drink',
             category_type='drink',
-            is_packaging_required=False,
         )
 
     def test_edit_form_prepopulates_category_type(self):
@@ -169,7 +151,6 @@ class CategoryFormEditTest(TestCase):
         existing = Category.objects.create(
             name='Appetizers',
             category_type='food',
-            is_packaging_required=False,
         )
         # Simulate a POST that omits category_type → form invalid, not saved
         data = _category_post_data(name='Appetizers', category_type='')
@@ -219,7 +200,6 @@ class CategoryViewTest(TestCase):
         cat = Category.objects.create(
             name='Mystery Cat',
             category_type='other',
-            is_packaging_required=False,
         )
         url = reverse('menu:category_edit', args=[cat.pk])
         data = _category_post_data(name='Mystery Cat', category_type='food')
@@ -249,7 +229,6 @@ class CategoryTypeChatbotIntegrationTest(TestCase):
         self.fruit_tea = Category.objects.create(
             name='Fruit Tea',
             category_type='drink',
-            is_packaging_required=False,
             is_active=True,
         )
         Product.objects.create(
@@ -288,14 +267,15 @@ class CategoryTypeChatbotIntegrationTest(TestCase):
         ctx_food, _ = get_filtered_menu_context({}, 'meal')
         self.assertIn('Lemon Tea', ctx_food)
 
-    def test_is_packaging_required_unchanged_after_type_change(self):
-        """Changing category_type must not affect is_packaging_required."""
-        original_pkg = self.fruit_tea.is_packaging_required
-        self.fruit_tea.category_type = 'food'
-        self.fruit_tea.save(update_fields=['category_type'])
-        self.fruit_tea.refresh_from_db()
-        self.assertEqual(self.fruit_tea.is_packaging_required, original_pkg,
-            "is_packaging_required must not change when category_type changes")
+    def test_category_model_has_no_packaging_field(self):
+        """The retired category-level packaging flag is gone from the model."""
+        from django.core.exceptions import FieldDoesNotExist
+        with self.assertRaises(FieldDoesNotExist):
+            Category._meta.get_field('is_packaging_required')
+        self.assertNotIn(
+            'is_packaging_required',
+            {field.name for field in Category._meta.fields},
+        )
 
 
 # ── 5. ProductListFilterTests ─────────────────────────────────────────────────
@@ -319,12 +299,10 @@ class ProductListFilterTests(TestCase):
         cls.drinks = Category.objects.create(
             name='Drinks',
             category_type='drink',
-            is_packaging_required=False,
         )
         cls.food = Category.objects.create(
             name='Food',
             category_type='food',
-            is_packaging_required=False,
         )
         # 6 Iced Coffee products in Drinks
         for i in range(1, 7):
