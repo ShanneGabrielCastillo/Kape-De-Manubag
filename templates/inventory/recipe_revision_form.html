@@ -1,13 +1,17 @@
 {% extends "base_admin.html" %}
+{% load static %}
 {% block page_title %}{{ title }}{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/searchable-select.css' %}">
+{% endblock %}
 
 {% block content %}
 <div class="page-header">
   <div>
     <h1 class="page-title">New Revision</h1>
     <p class="page-subtitle">
-      {{ recipe.product.name }} — {{ recipe.get_size_display }} / {{ recipe.get_order_type_scope_display }} —
-      Rev {{ recipe.revision }} (approved)
+      {{ recipe.product.name }} — {{ recipe.get_size_display }}
     </p>
   </div>
   <a href="{% url 'inventory:recipe_detail' recipe.pk %}" class="btn btn-outline">
@@ -16,20 +20,14 @@
   </a>
 </div>
 
-{% if messages %}
-  {% for message in messages %}
-  <div class="alert alert-{{ message.tags }}" role="alert">{{ message }}</div>
-  {% endfor %}
-{% endif %}
-
 <div class="alert alert-info" role="status" style="max-width:860px">
-  You are editing a copy of revision {{ recipe.revision }}. Change the ingredients and
+  You are editing a copy of the approved recipe. Change the ingredients and
   quantities below, then submit. Nothing is saved until you submit.
   {% if is_owner %}
-  As the Owner, your saved revision is approved at once and revision {{ recipe.revision }}
+  As the Owner, your saved revision is approved at once and the current revision
   is retired. Older revisions are kept.
   {% else %}
-  Your revision needs the Owner's approval. Revision {{ recipe.revision }} stays active
+  Your revision needs the Owner's approval. The current revision stays active
   until then.
   {% endif %}
 </div>
@@ -50,14 +48,6 @@
         <div class="form-label">Size</div>
         <div class="form-control" style="background:#faf8f6">{{ recipe.get_size_display }}</div>
       </div>
-      <div class="form-group" style="margin-bottom:1rem">
-        <div class="form-label">Order Type</div>
-        <div class="form-control" style="background:#faf8f6">{{ recipe.get_order_type_scope_display }}</div>
-      </div>
-      <div class="form-group" style="margin-bottom:0">
-        <div class="form-label">Revision</div>
-        <div class="form-control" style="background:#faf8f6">New revision of rev {{ recipe.revision }}</div>
-      </div>
     </div>
   </div>
 
@@ -68,4 +58,8 @@
     <a href="{% url 'inventory:recipe_detail' recipe.pk %}" class="btn btn-outline">Cancel</a>
   </div>
 </form>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'js/searchable-select.js' %}"></script>
 {% endblock %}

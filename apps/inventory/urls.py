@@ -45,7 +45,6 @@ urlpatterns = [
     path('recipes/', views.recipe_list, name='recipe_list'),
     path('recipes/add/', views.recipe_create, name='recipe_create'),
     path('recipes/<int:pk>/', views.recipe_detail, name='recipe_detail'),
-    path('recipes/<int:pk>/edit/', views.recipe_edit, name='recipe_edit'),
     path('recipes/<int:pk>/approve/', views.recipe_approve, name='recipe_approve'),
     path('recipes/<int:pk>/retire/', views.recipe_retire, name='recipe_retire'),
     path('recipes/<int:pk>/revision/', views.recipe_revision_create, name='recipe_revision_create'),

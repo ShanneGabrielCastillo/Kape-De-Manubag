@@ -124,7 +124,7 @@ def _make_ready_product(name, on_hand='1000.000', mode='legacy'):
     )
     for size in ('none',):   # unsized product: single configured size
         recipe = Recipe.objects.create(
-            product=product, size=size, order_type_scope=Recipe.SCOPE_ALL,
+            product=product, size=size,
             status=Recipe.STATUS_APPROVED, revision=1,
             approved_at=timezone.now(), approval_note='P11 PG fixture',
         )
@@ -371,7 +371,6 @@ class OverlappingInventoryCutoverTests(TransactionTestCase):
             )
             recipe = Recipe.objects.create(
                 product=product, size='none',
-                order_type_scope=Recipe.SCOPE_ALL,
                 status=Recipe.STATUS_APPROVED, revision=1,
                 approved_at=timezone.now(), approval_note='P11 PG fixture',
             )

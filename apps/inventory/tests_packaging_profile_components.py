@@ -112,7 +112,6 @@ def _recipe_with_items(product, items):
     recipe = Recipe.objects.create(
         product=product,
         size='none',
-        order_type_scope='all',
         status=Recipe.STATUS_APPROVED,
         revision=1,
         approved_at=timezone.now(),

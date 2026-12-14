@@ -367,33 +367,30 @@ def assess_cutover_readiness(product):
          if already_ingredient else ''),
     )
 
-    # 3. Exactly one applicable approved recipe per (size, order type).
+    # 3. Exactly one approved recipe per size (it serves both order types).
     recipe_slot_issues = []
     for size in sizes:
-        for order_type in CUTOVER_ORDER_TYPES:
-            matching = list(
-                Recipe.objects
-                .filter(
-                    product=product,
-                    size=size,
-                    status=Recipe.STATUS_APPROVED,
-                    order_type_scope__in=[Recipe.SCOPE_ALL, order_type],
-                )
-                .order_by('pk')
-                .values_list('pk', flat=True)
+        matching = list(
+            Recipe.objects
+            .filter(
+                product=product,
+                size=size,
+                status=Recipe.STATUS_APPROVED,
             )
-            if len(matching) == 0:
-                recipe_slot_issues.append(
-                    f'{size}/{order_type}: no approved recipe')
-            elif len(matching) > 1:
-                recipe_slot_issues.append(
-                    f'{size}/{order_type}: {len(matching)} matching approved '
-                    f'recipes (ids {matching})')
+            .order_by('pk')
+            .values_list('pk', flat=True)
+        )
+        if len(matching) == 0:
+            recipe_slot_issues.append(f'{size}: no approved recipe')
+        elif len(matching) > 1:
+            recipe_slot_issues.append(
+                f'{size}: {len(matching)} matching approved '
+                f'recipes (ids {matching})')
     _add_check(
         checks, 'approved_recipes',
-        'Exactly one applicable approved recipe per size/order type',
+        'Exactly one approved recipe per size',
         not recipe_slot_issues,
-        ('All configured size/order-type slots resolve to one approved recipe.'
+        ('Every configured size resolves to one approved recipe.'
          if not recipe_slot_issues else '; '.join(recipe_slot_issues)),
     )
 

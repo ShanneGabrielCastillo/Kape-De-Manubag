@@ -141,7 +141,7 @@ def _ingredient_item(name=None, on_hand=Decimal('1000.000')):
 
 def _approved_recipe(product, size='none', scope='all'):
     return Recipe.objects.create(
-        product=product, size=size, order_type_scope=scope,
+        product=product, size=size,
         status=Recipe.STATUS_APPROVED, revision=1,
         approved_at=timezone.now(),
         approval_note='5B test approval',

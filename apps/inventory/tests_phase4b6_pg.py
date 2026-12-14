@@ -130,18 +130,18 @@ def _make_packaging_inv(name=None, on_hand=Decimal('200.000')):
     )
 
 
-def _make_draft_recipe(product, size='none', scope='all', revision=1):
+def _make_draft_recipe(product, size='none', revision=1):
     from apps.inventory.models import Recipe
     return Recipe.objects.create(
-        product=product, size=size, order_type_scope=scope,
+        product=product, size=size,
         status=Recipe.STATUS_DRAFT, revision=revision,
     )
 
 
-def _make_approved_recipe(product, size='none', scope='all', revision=1):
+def _make_approved_recipe(product, size='none', revision=1):
     from apps.inventory.models import Recipe
     return Recipe.objects.create(
-        product=product, size=size, order_type_scope=scope,
+        product=product, size=size,
         status=Recipe.STATUS_APPROVED, revision=revision,
         approved_at=timezone.now(), approval_note='Test approval',
     )
@@ -592,7 +592,7 @@ def _assert_no_unexpected(test_case, results, context=''):
 
 
 # =============================================================================
-# Scenario A - Concurrent recipe approval (same product / size / scope)
+# Scenario A - Concurrent recipe approval (same product / size)
 # =============================================================================
 
 class ConcurrentRecipeApprovalTests(TransactionTestCase):
@@ -600,21 +600,21 @@ class ConcurrentRecipeApprovalTests(TransactionTestCase):
     Rev 3 §H.9: "Approve recipe revision -> Product -> referenced InventoryItems"
 
     Two transactions attempt to approve different draft recipes for the same
-    (product, size, scope) simultaneously.  The Product lock serialises them.
-    Only one revision can end up approved; the other must fail via the TOCTOU
-    status recheck or the partial unique constraint backstop.
+    (product, size) simultaneously.  The Product lock serialises them. Only one
+    revision can end up approved; the other is retired in the same transaction
+    or fails via the TOCTOU status recheck.
     """
 
     @_require_postgresql
-    def test_concurrent_approval_same_scope_only_one_wins(self):
+    def test_concurrent_approval_same_size_only_one_wins(self):
         """
-        Two drafts for the same (product, size, scope) approved concurrently.
+        Two drafts for the same (product, size) approved concurrently.
 
         Both service calls legitimately return 'ok'.  The Product lock
         serialises the two transactions:
 
           - The winner acquires the lock, finds no existing approved recipe
-            for this scope, approves its own revision, and commits.
+            for this size, approves its own revision, and commits.
           - The loser acquires the lock next.  It refreshes its recipe's
             status (still draft — it is a different row).  It finds the
             winner's recipe already approved via the existing_approved query,
@@ -624,16 +624,17 @@ class ConcurrentRecipeApprovalTests(TransactionTestCase):
           - Exactly one recipe is 'approved' (the loser's, since it ran second
             and retired the winner's).
           - The other recipe is 'retired'.
-          - The partial unique index recipe_one_approved_per_scope is never
-            violated because the loser retires the winner before approving.
+          - The partial unique index recipe_one_approved_per_product_size is
+            never violated because the loser retires the winner before
+            approving.
         """
         prod = _make_product()
         ing  = _make_ingredient()
         user = _make_user()
 
-        rec1 = _make_draft_recipe(prod, size='none', scope='all', revision=1)
+        rec1 = _make_draft_recipe(prod, size='none', revision=1)
         _make_recipe_item(rec1, ing)
-        rec2 = _make_draft_recipe(prod, size='none', scope='all', revision=2)
+        rec2 = _make_draft_recipe(prod, size='none', revision=2)
         _make_recipe_item(rec2, ing)
 
         results = [None, None]
@@ -667,14 +668,14 @@ class ConcurrentRecipeApprovalTests(TransactionTestCase):
         from apps.inventory.models import Recipe
         # Exactly one recipe remains approved.
         approved = Recipe.objects.filter(
-            product=prod, size='none', order_type_scope='all',
+            product=prod, size='none',
             status=Recipe.STATUS_APPROVED,
         )
         self.assertEqual(approved.count(), 1,
             'Exactly one approved recipe must exist after concurrent approval.')
         # The other recipe is retired (not deleted).
         retired = Recipe.objects.filter(
-            product=prod, size='none', order_type_scope='all',
+            product=prod, size='none',
             status=Recipe.STATUS_RETIRED,
         )
         self.assertEqual(retired.count(), 1,
@@ -707,7 +708,7 @@ class ConcurrentRecipeApprovalTests(TransactionTestCase):
         ing   = _make_ingredient()
         user  = _make_user()
 
-        rec1 = _make_draft_recipe(prod, size='none', scope='all', revision=1)
+        rec1 = _make_draft_recipe(prod, size='none', revision=1)
         _make_recipe_item(rec1, ing)
 
         results       = [None, None]
@@ -807,35 +808,31 @@ class ConcurrentRecipeApprovalTests(TransactionTestCase):
 
 
 # =============================================================================
-# Scenario B - Concurrent mixed-scope recipe approval
+# Scenario B - Concurrent approval of two revisions
 # =============================================================================
 
-class ConcurrentMixedScopeRecipeTests(TransactionTestCase):
+class ConcurrentRevisionApprovalTests(TransactionTestCase):
     """
-    Rev 3 §D.4: "No mixed scopes ... Enforced at approval."
-
-    Two transactions simultaneously approve an 'all' scope recipe and a
-    'dine_in' scope recipe for the same (product, size).  The Product lock
-    serialises them; the mixed-scope guard inside approve_recipe() rejects
-    the losing transaction.
+    Two transactions simultaneously approve two draft revisions for the same
+    (product, size). The Product lock serialises them; each approval retires
+    the other approved revision, so one approved row remains.
     """
 
     @_require_postgresql
-    def test_all_and_dine_in_concurrent_approval_one_rejected(self):
+    def test_two_revisions_concurrent_approval_leaves_one_approved(self):
         """
-        Approving scope='all' and scope='dine_in' concurrently for the same
-        (product, size): exactly one must be approved; the other rejected.
+        Approving revisions 1 and 2 concurrently for the same (product, size)
+        must leave exactly one approved recipe and one retired recipe.
 
-        The Product lock serialises the two transactions.  The winner commits;
-        the loser detects the conflict via the mixed-scope check performed
-        under the Product lock and raises RecipeConfigError.
+        The Product lock serialises the two transactions. Whichever runs
+        second retires the first approved revision before approving its own.
         """
         prod  = _make_product()
         ing   = _make_ingredient()
         user  = _make_user()
 
-        rec_all    = _make_draft_recipe(prod, size='none', scope='all',    revision=1)
-        rec_dine_in = _make_draft_recipe(prod, size='none', scope='dine_in', revision=1)
+        rec_all     = _make_draft_recipe(prod, size='none', revision=1)
+        rec_dine_in = _make_draft_recipe(prod, size='none', revision=2)
         _make_recipe_item(rec_all,     ing)
         _make_recipe_item(rec_dine_in, ing)
 
@@ -846,78 +843,13 @@ class ConcurrentMixedScopeRecipeTests(TransactionTestCase):
             threading.Thread(
                 name='approve-all',
                 target=_worker_approve_recipe,
-                args=(rec_all.pk, user.pk, 'All-scope approval', barrier, results, 0),
+                args=(rec_all.pk, user.pk, 'Revision 1 approval', barrier, results, 0),
                 daemon=True,
             ),
             threading.Thread(
                 name='approve-dine-in',
                 target=_worker_approve_recipe,
-                args=(rec_dine_in.pk, user.pk, 'Dine-in approval', barrier, results, 1),
-                daemon=True,
-            ),
-        ]
-        timed_out = _run_threads(threads)
-        self.assertFalse(timed_out, f'Threads timed out: {timed_out}')
-        _assert_no_unexpected(self, results)
-
-        ok_count    = sum(1 for r in results if r[0] == 'ok')
-        error_count = sum(1 for r in results if r[0] == 'config_error')
-        self.assertEqual(ok_count, 1,
-            f'Expected exactly 1 approval to succeed; got {ok_count}. '
-            f'Results: {results}')
-        self.assertEqual(error_count, 1,
-            f'Expected exactly 1 config_error; got {error_count}. '
-            f'Results: {results}')
-
-        from apps.inventory.models import Recipe
-        approved_q = Recipe.objects.filter(
-            product=prod, size='none', status=Recipe.STATUS_APPROVED,
-        )
-        self.assertEqual(approved_q.count(), 1,
-            'Exactly one approved recipe must exist after concurrent '
-            'mixed-scope attempt.')
-
-        # The winning recipe must have no other approved recipe for same size.
-        winning = approved_q.first()
-        conflicting = Recipe.objects.filter(
-            product=prod, size='none', status=Recipe.STATUS_APPROVED,
-        ).exclude(pk=winning.pk)
-        self.assertEqual(conflicting.count(), 0,
-            'No conflicting approved recipe must exist.')
-
-    @_require_postgresql
-    def test_dine_in_and_takeout_coexist_concurrently(self):
-        """
-        Approving scope='dine_in' and scope='takeout' concurrently for the
-        same (product, size) must allow both to succeed.
-
-        Rev 3 §D.4: {dine_in, takeout} is a valid approved set.  Both share
-        the same Product lock, so they serialise, but neither conflicts with
-        the other's scope.
-        """
-        prod  = _make_product()
-        ing   = _make_ingredient()
-        user  = _make_user()
-
-        rec_d = _make_draft_recipe(prod, size='none', scope='dine_in', revision=1)
-        rec_t = _make_draft_recipe(prod, size='none', scope='takeout',  revision=1)
-        _make_recipe_item(rec_d, ing)
-        _make_recipe_item(rec_t, ing)
-
-        results = [None, None]
-        barrier  = threading.Barrier(2, timeout=_BARRIER_TIMEOUT)
-
-        threads = [
-            threading.Thread(
-                name='approve-dine-in',
-                target=_worker_approve_recipe,
-                args=(rec_d.pk, user.pk, 'Dine-in approved', barrier, results, 0),
-                daemon=True,
-            ),
-            threading.Thread(
-                name='approve-takeout',
-                target=_worker_approve_recipe,
-                args=(rec_t.pk, user.pk, 'Takeout approved', barrier, results, 1),
+                args=(rec_dine_in.pk, user.pk, 'Revision 2 approval', barrier, results, 1),
                 daemon=True,
             ),
         ]
@@ -927,17 +859,23 @@ class ConcurrentMixedScopeRecipeTests(TransactionTestCase):
 
         ok_count = sum(1 for r in results if r[0] == 'ok')
         self.assertEqual(ok_count, 2,
-            f'Both dine_in and takeout approvals must succeed. '
+            f'Both revision approvals must succeed; got {ok_count}. '
             f'Results: {results}')
 
         from apps.inventory.models import Recipe
-        approved = Recipe.objects.filter(
+        approved_q = Recipe.objects.filter(
             product=prod, size='none', status=Recipe.STATUS_APPROVED,
         )
-        self.assertEqual(approved.count(), 2)
-        scopes = set(approved.values_list('order_type_scope', flat=True))
-        self.assertEqual(scopes, {'dine_in', 'takeout'})
-
+        self.assertEqual(approved_q.count(), 1,
+            'Exactly one approved recipe must exist after concurrent '
+            'revision approvals.')
+        self.assertEqual(
+            Recipe.objects.filter(
+                product=prod, size='none', status=Recipe.STATUS_RETIRED,
+            ).count(),
+            1,
+            'The earlier approved revision must be retired.',
+        )
 
 # =============================================================================
 # Scenario C - Recipe approval versus retirement (status staleness)
@@ -961,7 +899,7 @@ class ConcurrentApprovalAndRetirementTests(TransactionTestCase):
         """
         prod = _make_product()
         ing  = _make_ingredient()
-        rec  = _make_approved_recipe(prod, size='none', scope='all', revision=1)
+        rec  = _make_approved_recipe(prod, size='none', revision=1)
         _make_recipe_item(rec, ing)
 
         results = [None, None]
@@ -1002,8 +940,8 @@ class ConcurrentApprovalAndRetirementTests(TransactionTestCase):
         refreshes status, and proceeds to approve the draft successfully.
 
         Scenario:
-          - rec_approved: already approved (revision 1, scope='all').
-          - rec_draft:    a separate draft (revision 2, scope='all').
+          - rec_approved: already approved (revision 1).
+          - rec_draft:    a separate draft (revision 2).
 
         Thread A (holder): acquires the Product lock, signals hold_event,
           waits to be released, then calls retire_recipe(rec_approved) while
@@ -1031,9 +969,9 @@ class ConcurrentApprovalAndRetirementTests(TransactionTestCase):
         ing   = _make_ingredient()
         user  = _make_user()
 
-        rec_approved = _make_approved_recipe(prod, size='none', scope='all', revision=1)
+        rec_approved = _make_approved_recipe(prod, size='none', revision=1)
         _make_recipe_item(rec_approved, ing)
-        rec_draft = _make_draft_recipe(prod, size='none', scope='all', revision=2)
+        rec_draft = _make_draft_recipe(prod, size='none', revision=2)
         _make_recipe_item(rec_draft, ing)
 
         results       = [None, None]

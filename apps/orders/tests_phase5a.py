@@ -133,7 +133,7 @@ def _order(order_type='dine_in', cashier=None):
 
 def _approved_recipe(product, size='none', scope='all'):
     return Recipe.objects.create(
-        product=product, size=size, order_type_scope=scope,
+        product=product, size=size,
         status=Recipe.STATUS_APPROVED, revision=1,
         approved_at=timezone.now(),
         approval_note='5A test approval',

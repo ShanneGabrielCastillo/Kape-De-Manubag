@@ -107,7 +107,6 @@ def _recipe(product, ledger_item, quantity_per_unit='250.000', size='none',
         username='e3b_recipe_approver', defaults={'role': 'admin'})
     recipe = Recipe.objects.create(
         product=product, size=size,
-        order_type_scope=Recipe.SCOPE_ALL,
         status=status, revision=1,
         approved_by=approver if status == 'approved' else None,
         approved_at=timezone.now() if status == 'approved' else None,
@@ -331,7 +330,6 @@ class CartCheckoutE3BTests(E3BTestBase):
             username='e3b_recipe_approver', defaults={'role': 'admin'})
         recipe = Recipe.objects.create(
             product=product, size='none',
-            order_type_scope=Recipe.SCOPE_ALL,
             status='approved', revision=1,
             approved_by=approver, approved_at=timezone.now(),
         )

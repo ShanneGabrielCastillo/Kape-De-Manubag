@@ -7,7 +7,7 @@ to the quantity instead of being chosen.
 <style>
   .ri-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 150px 70px 44px;
+    grid-template-columns: minmax(0, 1fr) 130px 110px 44px;
     gap: 0.75rem;
     align-items: start;
     padding: 0.85rem 0;
@@ -23,6 +23,7 @@ to the quantity instead of being chosen.
     font-size: 0.9rem;
     color: #5c534d;
     font-weight: 600;
+    white-space: nowrap;
   }
   .ri-remove {
     margin-top: 1.55rem;
@@ -45,6 +46,58 @@ to the quantity instead of being chosen.
     padding: 1rem 1.25rem;
   }
   .ri-errors { color: #e74c3c; font-size: 0.82rem; margin-top: 2px; }
+
+  /* ── Custom quantity stepper ── */
+  .qty-stepper {
+    display: flex;
+    align-items: stretch;
+    border: 1px solid #dee2e6;
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .qty-stepper .quantity-stepper-input {
+    /* Override .form-control border so the stepper wrapper is the visible border */
+    border: none;
+    border-radius: 0;
+    text-align: center;
+    min-width: 0;
+    flex: 1;
+    /* Remove browser-native spinner arrows; keep the input clean */
+    -moz-appearance: textfield;
+  }
+  .qty-stepper .quantity-stepper-input::-webkit-inner-spin-button,
+  .qty-stepper .quantity-stepper-input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  .qty-stepper .quantity-stepper-input:focus {
+    outline: none;
+    box-shadow: none;
+    z-index: 1;
+  }
+  .qty-stepper:focus-within {
+    border-color: #86b7fe;
+    box-shadow: 0 0 0 0.25rem rgba(13, 110, 253, 0.25);
+  }
+  .qty-step-btn {
+    width: 32px;
+    min-width: 32px;
+    padding: 0;
+    border: none;
+    background: #f7f0e8;
+    color: var(--brown-dark, #2c1810);
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.1s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .qty-step-btn:hover { background: #ede4d8; }
+  .qty-step-btn:active { background: #e0d4c4; }
+
   @media (max-width: 640px) {
     .ri-row { grid-template-columns: 1fr 1fr; gap: 0.5rem; }
     .ri-row .ri-ingredient { grid-column: 1 / -1; }
@@ -52,7 +105,7 @@ to the quantity instead of being chosen.
   }
 </style>
 
-<div class="card" style="margin-bottom:1rem">
+<div class="card recipe-ingredients-card" style="margin-bottom:1rem">
   <div style="padding:1rem 1.25rem;border-bottom:1px solid #f0ece8;font-weight:700">
     Ingredients
     <div class="form-text text-muted" style="font-size:0.82rem;margin-top:2px;font-weight:400">
@@ -82,7 +135,11 @@ to the quantity instead of being chosen.
         </div>
         <div class="form-group">
           <label for="{{ f.quantity.id_for_label }}" class="form-label">Quantity <span style="color:#e74c3c">*</span></label>
-          {{ f.quantity }}
+          <div class="qty-stepper">
+            <button type="button" class="qty-step-btn qty-step-down" aria-label="Decrease quantity by 1" tabindex="-1">−</button>
+            {{ f.quantity }}
+            <button type="button" class="qty-step-btn qty-step-up" aria-label="Increase quantity by 1" tabindex="-1">+</button>
+          </div>
           {% for err in f.quantity.errors %}<div class="ri-errors">{{ err }}</div>{% endfor %}
         </div>
         <div class="form-group">
@@ -123,7 +180,11 @@ to the quantity instead of being chosen.
     </div>
     <div class="form-group">
       <label for="{{ formset.empty_form.quantity.id_for_label }}" class="form-label">Quantity <span style="color:#e74c3c">*</span></label>
-      {{ formset.empty_form.quantity }}
+      <div class="qty-stepper">
+        <button type="button" class="qty-step-btn qty-step-down" aria-label="Decrease quantity by 1" tabindex="-1">−</button>
+        {{ formset.empty_form.quantity }}
+        <button type="button" class="qty-step-btn qty-step-up" aria-label="Increase quantity by 1" tabindex="-1">+</button>
+      </div>
     </div>
     <div class="form-group">
       <span class="form-label" aria-hidden="true">Unit</span>
@@ -172,11 +233,64 @@ to the quantity instead of being chosen.
       }
     }
 
+    function rowIngredientSelect(row) {
+      return row.querySelector('select[name$="-inventory_item"]');
+    }
+
+    // Rows that exist on page load are upgraded by searchable-select.js's own
+    // DOMContentLoaded boot. Rows added later call this explicitly.
+    function initRowSearchable(row) {
+      var select = rowIngredientSelect(row);
+      if (!select || !window.SearchableSelect) { return null; }
+      return window.SearchableSelect.init(select);
+    }
+
+    // ── Quantity stepper ──────────────────────────────────────────────────────
+    // The +/- buttons change the integer part by 1, leaving any decimal
+    // fraction unchanged (e.g. 12.50 → 13.50 or 11.50).  Clicking down
+    // from 0 (or any value where the result would be negative) is blocked
+    // because the server rejects qty ≤ 0.  Users may still type any decimal
+    // directly into the input.
+    function bindSteppers(row) {
+      var input = row.querySelector('input[data-qty-stepper]');
+      if (!input) { return; }
+
+      var downBtn = row.querySelector('.qty-step-down');
+      var upBtn   = row.querySelector('.qty-step-up');
+      if (!downBtn || !upBtn) { return; }
+
+      function step(delta) {
+        var current = parseFloat(input.value);
+        if (isNaN(current)) { current = 0; }
+        var next = current + delta;
+        // Do not go below 0 (server enforces > 0; prevent obviously invalid values).
+        if (next < 0) { next = 0; }
+        // Preserve decimal places from the original value so "12.50 − 1 = 11.50".
+        var decStr = String(current).split('.')[1] || '';
+        var decPlaces = decStr.length;
+        input.value = decPlaces > 0 ? next.toFixed(decPlaces) : String(next);
+        // Fire a native input event so any external validation feedback reacts.
+        var evt;
+        if (typeof Event === 'function') {
+          evt = new Event('input', { bubbles: true });
+        } else if (document.createEvent) {
+          evt = document.createEvent('HTMLEvents');
+          evt.initEvent('input', true, false);
+        }
+        if (input.dispatchEvent && evt) { input.dispatchEvent(evt); }
+      }
+
+      downBtn.addEventListener('click', function () { step(-1); });
+      upBtn.addEventListener('click',   function () { step(+1); });
+    }
+    // ─────────────────────────────────────────────────────────────────────────
+
     function bindRow(row) {
-      var select = row.querySelector('select[name$="-inventory_item"]');
+      var select = rowIngredientSelect(row);
       if (select) {
         select.addEventListener('change', function () { updateUnit(row); });
       }
+      bindSteppers(row);
       updateUnit(row);
 
       var removeButton = row.querySelector('.ri-remove');
@@ -184,6 +298,11 @@ to the quantity instead of being chosen.
       var idInput = row.querySelector('input[type="hidden"][name$="-id"]');
       if (!removeButton) { return; }
       removeButton.addEventListener('click', function () {
+        // Tear down the searchable control before clearing/hiding the row so
+        // its document listener and wrapper elements do not linger.
+        if (select) {
+          if (window.SearchableSelect) window.SearchableSelect.destroy(select);
+        }
         if (deleteBox) { deleteBox.checked = true; }
         if (!idInput || !idInput.value) {
           // A row that was never saved: clear it so it is not stored.
@@ -212,9 +331,13 @@ to the quantity instead of being chosen.
       container.appendChild(row);
       totalInput.value = index + 1;
       bindRow(row);
+      var searchable = initRowSearchable(row);
       updateEmptyHint();
-      var select = row.querySelector('select');
-      if (select) { select.focus(); }
+      if (searchable) { searchable.focus(); }
+      else {
+        var select = rowIngredientSelect(row);
+        if (select) { select.focus(); }
+      }
     });
 
     Array.prototype.forEach.call(container.querySelectorAll('.ri-row'), bindRow);

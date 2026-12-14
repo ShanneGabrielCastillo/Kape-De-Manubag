@@ -89,7 +89,6 @@ def _recipe(status=Recipe.STATUS_RETIRED):
     return Recipe.objects.create(
         product=_product(),
         size='none',
-        order_type_scope=Recipe.SCOPE_ALL,
         status=status,
         revision=1,
     )

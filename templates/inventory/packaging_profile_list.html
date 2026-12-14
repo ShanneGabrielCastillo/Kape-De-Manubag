@@ -13,12 +13,6 @@
   </a>
 </div>
 
-{% if messages %}
-  {% for message in messages %}
-  <div class="alert alert-{{ message.tags }}" role="alert">{{ message }}</div>
-  {% endfor %}
-{% endif %}
-
 <div class="card" style="margin-bottom:1rem">
   <form method="get" style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;padding:1rem">
     <input type="text" name="q" value="{{ q }}" placeholder="Search by name…" class="form-control" style="max-width:240px" aria-label="Search">

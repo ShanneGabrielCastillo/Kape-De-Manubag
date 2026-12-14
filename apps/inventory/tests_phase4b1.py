@@ -9,17 +9,14 @@ Covers (Rev 3 §D.4–D.5):
   ────────────
   1. Creation / field defaults
   2. All 5 valid SIZE_CHOICES values accepted
-  3. All 3 valid SCOPE_CHOICES values accepted
   4. All 3 valid STATUS_CHOICES values accepted
-  5. DB constraint: recipe_one_approved_per_scope   (partial unique on approved)
+  5. DB constraint: recipe_one_approved_per_product_size (partial unique on approved)
   6. DB constraint: recipe_revision_unique          (no duplicate revisions)
   7. DB constraint: recipe_approved_has_approval    (approved → approved_at not null)
   8. DB constraint: recipe_status_valid             (unknown status rejected)
   9. DB constraint: recipe_size_valid               (unknown size rejected)
-  10. DB constraint: recipe_scope_valid             (unknown scope rejected)
   11. DB constraint: recipe_revision_positive       (revision 0 rejected)
   12. Draft + retired coexist freely (no unique constraint fires)
-  13. Partial unique allows two approved rows for different scopes
   14. __str__ smoke-test
 
   RecipeItem model
@@ -99,7 +96,7 @@ def _inventory_item(name=None, item_type='ingredient', base_unit='g',
     )
 
 
-def _recipe(product=None, size='none', scope='all', status='draft',
+def _recipe(product=None, size='none', status='draft',
             revision=1, approved_by=None, approved_at=None, approval_note=''):
     """
     Create and return a Recipe.  Caller is responsible for providing a valid
@@ -109,7 +106,6 @@ def _recipe(product=None, size='none', scope='all', status='draft',
     return Recipe.objects.create(
         product=prod,
         size=size,
-        order_type_scope=scope,
         status=status,
         revision=revision,
         approved_by=approved_by,
@@ -138,7 +134,6 @@ class RecipeCreationTests(TestCase):
         r = Recipe.objects.create(
             product=prod,
             size=Recipe.SIZE_NONE,
-            order_type_scope=Recipe.SCOPE_ALL,
             status=Recipe.STATUS_DRAFT,
             revision=1,
         )
@@ -150,7 +145,6 @@ class RecipeCreationTests(TestCase):
         r = Recipe.objects.create(
             product=prod,
             size=Recipe.SIZE_NONE,
-            order_type_scope=Recipe.SCOPE_ALL,
             revision=1,
         )
         self.assertEqual(r.status, Recipe.STATUS_DRAFT)
@@ -169,11 +163,10 @@ class RecipeCreationTests(TestCase):
 
     def test_str_smoke(self):
         prod = _product(name='Espresso')
-        r = _recipe(product=prod, size='none', scope='all',
+        r = _recipe(product=prod, size='none',
                     status='draft', revision=1)
         s = str(r)
         self.assertIn('none', s)
-        self.assertIn('all', s)
         self.assertIn('draft', s)
         self.assertIn('1', s)
 
@@ -216,28 +209,6 @@ class RecipeSizeChoicesTests(TestCase):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 3. Recipe — all valid SCOPE_CHOICES accepted
-# ═════════════════════════════════════════════════════════════════════════════
-
-class RecipeScopeChoicesTests(TestCase):
-    """All three SCOPE_CHOICES values pass the DB constraint."""
-
-    def _assert_scope_accepted(self, scope_value):
-        r = _recipe(scope=scope_value)
-        r.refresh_from_db()
-        self.assertEqual(r.order_type_scope, scope_value)
-
-    def test_scope_all_accepted(self):
-        self._assert_scope_accepted(Recipe.SCOPE_ALL)
-
-    def test_scope_dine_in_accepted(self):
-        self._assert_scope_accepted(Recipe.SCOPE_DINE_IN)
-
-    def test_scope_takeout_accepted(self):
-        self._assert_scope_accepted(Recipe.SCOPE_TAKEOUT)
-
-
-# ═════════════════════════════════════════════════════════════════════════════
 # 4. Recipe — all valid STATUS_CHOICES accepted
 # ═════════════════════════════════════════════════════════════════════════════
 
@@ -261,13 +232,13 @@ class RecipeStatusChoicesTests(TestCase):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 5. DB constraint: recipe_one_approved_per_scope
+# 5. DB constraint: recipe_one_approved_per_product_size
 # ═════════════════════════════════════════════════════════════════════════════
 
-class RecipeOneApprovedPerScopeConstraintTests(TestCase):
+class RecipeOneApprovedPerProductSizeConstraintTests(TestCase):
     """
-    recipe_one_approved_per_scope: at most one approved recipe per
-    (product, size, order_type_scope).
+    recipe_one_approved_per_product_size: at most one approved recipe per
+    (product, size).
 
     This is a partial UniqueConstraint with condition=Q(status='approved').
     It fires only when status='approved'.
@@ -276,46 +247,39 @@ class RecipeOneApprovedPerScopeConstraintTests(TestCase):
     def setUp(self):
         self.prod = _product()
         # First approved recipe — should succeed.
-        self.r1 = _approved_recipe(product=self.prod, size='none', scope='all',
+        self.r1 = _approved_recipe(product=self.prod, size='none',
                                    revision=1)
 
-    def test_second_approved_same_scope_rejected(self):
-        """A second approved recipe for the same (product, size, scope)
+    def test_second_approved_same_size_rejected(self):
+        """A second approved recipe for the same (product, size)
         must be rejected with IntegrityError."""
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                _approved_recipe(product=self.prod, size='none', scope='all',
+                _approved_recipe(product=self.prod, size='none',
                                  revision=2)
 
     def test_draft_does_not_trigger_partial_unique(self):
-        """A draft for the same (product, size, scope) must be allowed —
+        """A draft for the same (product, size) must be allowed —
         the partial unique is scoped to approved only."""
-        r = _recipe(product=self.prod, size='none', scope='all',
+        r = _recipe(product=self.prod, size='none',
                     status='draft', revision=2)
         self.assertIsNotNone(r.pk)
 
     def test_retired_does_not_trigger_partial_unique(self):
-        """A retired recipe for the same (product, size, scope) must be
-        allowed."""
-        r = _recipe(product=self.prod, size='none', scope='all',
+        """A retired recipe for the same (product, size) must be allowed."""
+        r = _recipe(product=self.prod, size='none',
                     status='retired', revision=3)
         self.assertIsNotNone(r.pk)
 
     def test_approved_different_size_allowed(self):
         """An approved recipe for a different size is independent."""
-        r = _approved_recipe(product=self.prod, size='small', scope='all',
-                             revision=1)
-        self.assertIsNotNone(r.pk)
-
-    def test_approved_different_scope_allowed(self):
-        """An approved recipe for a different scope is independent."""
-        r = _approved_recipe(product=self.prod, size='none', scope='dine_in',
+        r = _approved_recipe(product=self.prod, size='small',
                              revision=1)
         self.assertIsNotNone(r.pk)
 
     def test_constraint_name_is_correct(self):
         names = [c.name for c in Recipe._meta.constraints]
-        self.assertIn('recipe_one_approved_per_scope', names)
+        self.assertIn('recipe_one_approved_per_product_size', names)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -324,35 +288,30 @@ class RecipeOneApprovedPerScopeConstraintTests(TestCase):
 
 class RecipeRevisionUniqueConstraintTests(TestCase):
     """
-    recipe_revision_unique: (product, size, order_type_scope, revision) must
-    be unique regardless of status.
+    recipe_revision_unique: (product, size, revision) must be unique
+    regardless of status.
     """
 
     def setUp(self):
         self.prod = _product()
-        self.r1 = _recipe(product=self.prod, size='none', scope='all',
+        self.r1 = _recipe(product=self.prod, size='none',
                           status='draft', revision=1)
 
-    def test_same_revision_same_scope_rejected(self):
-        """Creating a second recipe with the same (product, size, scope,
+    def test_same_revision_same_size_rejected(self):
+        """Creating a second recipe with the same (product, size,
         revision) — even with a different status — must raise IntegrityError."""
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                _recipe(product=self.prod, size='none', scope='all',
+                _recipe(product=self.prod, size='none',
                         status='retired', revision=1)
 
-    def test_different_revision_same_scope_accepted(self):
-        r = _recipe(product=self.prod, size='none', scope='all',
+    def test_different_revision_same_size_accepted(self):
+        r = _recipe(product=self.prod, size='none',
                     status='draft', revision=2)
         self.assertIsNotNone(r.pk)
 
-    def test_same_revision_different_scope_accepted(self):
-        r = _recipe(product=self.prod, size='none', scope='dine_in',
-                    status='draft', revision=1)
-        self.assertIsNotNone(r.pk)
-
     def test_same_revision_different_size_accepted(self):
-        r = _recipe(product=self.prod, size='large', scope='all',
+        r = _recipe(product=self.prod, size='large',
                     status='draft', revision=1)
         self.assertIsNotNone(r.pk)
 
@@ -416,7 +375,6 @@ class RecipeStatusValidConstraintTests(TestCase):
                 Recipe.objects.create(
                     product=_product(),
                     size='none',
-                    order_type_scope='all',
                     status='archived',   # invalid
                     revision=1,
                 )
@@ -427,7 +385,6 @@ class RecipeStatusValidConstraintTests(TestCase):
                 Recipe.objects.create(
                     product=_product(),
                     size='none',
-                    order_type_scope='all',
                     status='',
                     revision=1,
                 )
@@ -450,7 +407,6 @@ class RecipeSizeValidConstraintTests(TestCase):
                 Recipe.objects.create(
                     product=_product(),
                     size='jumbo',       # invalid
-                    order_type_scope='all',
                     status='draft',
                     revision=1,
                 )
@@ -461,7 +417,6 @@ class RecipeSizeValidConstraintTests(TestCase):
                 Recipe.objects.create(
                     product=_product(),
                     size='',
-                    order_type_scope='all',
                     status='draft',
                     revision=1,
                 )
@@ -469,40 +424,6 @@ class RecipeSizeValidConstraintTests(TestCase):
     def test_constraint_name_is_correct(self):
         names = [c.name for c in Recipe._meta.constraints]
         self.assertIn('recipe_size_valid', names)
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-# 10. DB constraint: recipe_scope_valid
-# ═════════════════════════════════════════════════════════════════════════════
-
-class RecipeScopeValidConstraintTests(TestCase):
-    """recipe_scope_valid rejects any scope value not in {all, dine_in, takeout}."""
-
-    def test_unknown_scope_rejected(self):
-        with self.assertRaises(Exception):
-            with transaction.atomic():
-                Recipe.objects.create(
-                    product=_product(),
-                    size='none',
-                    order_type_scope='delivery',  # invalid
-                    status='draft',
-                    revision=1,
-                )
-
-    def test_empty_scope_rejected(self):
-        with self.assertRaises(Exception):
-            with transaction.atomic():
-                Recipe.objects.create(
-                    product=_product(),
-                    size='none',
-                    order_type_scope='',
-                    status='draft',
-                    revision=1,
-                )
-
-    def test_constraint_name_is_correct(self):
-        names = [c.name for c in Recipe._meta.constraints]
-        self.assertIn('recipe_scope_valid', names)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -524,7 +445,6 @@ class RecipeRevisionPositiveConstraintTests(TestCase):
                 Recipe.objects.create(
                     product=_product(),
                     size='none',
-                    order_type_scope='all',
                     status='draft',
                     revision=0,
                 )
@@ -539,74 +459,53 @@ class RecipeRevisionPositiveConstraintTests(TestCase):
 # ═════════════════════════════════════════════════════════════════════════════
 
 class RecipeDraftRetiredCoexistenceTests(TestCase):
-    """Multiple draft and retired recipes for the same (product, size, scope)
+    """Multiple draft and retired recipes for the same (product, size)
     can coexist, as they are not subject to the partial unique constraint."""
 
     def setUp(self):
         self.prod = _product()
 
-    def test_multiple_drafts_same_scope_allowed(self):
+    def test_multiple_drafts_same_size_allowed(self):
         """Multiple drafts (revision 1, 2, 3) must all save successfully."""
-        r1 = _recipe(product=self.prod, size='none', scope='all',
+        r1 = _recipe(product=self.prod, size='none',
                      status='draft', revision=1)
-        r2 = _recipe(product=self.prod, size='none', scope='all',
+        r2 = _recipe(product=self.prod, size='none',
                      status='draft', revision=2)
-        r3 = _recipe(product=self.prod, size='none', scope='all',
+        r3 = _recipe(product=self.prod, size='none',
                      status='draft', revision=3)
         self.assertIsNotNone(r1.pk)
         self.assertIsNotNone(r2.pk)
         self.assertIsNotNone(r3.pk)
 
-    def test_draft_and_retired_same_scope_allowed(self):
-        r1 = _recipe(product=self.prod, size='small', scope='all',
+    def test_draft_and_retired_same_size_allowed(self):
+        r1 = _recipe(product=self.prod, size='small',
                      status='retired', revision=1)
-        r2 = _recipe(product=self.prod, size='small', scope='all',
+        r2 = _recipe(product=self.prod, size='small',
                      status='draft', revision=2)
         self.assertIsNotNone(r1.pk)
         self.assertIsNotNone(r2.pk)
 
-    def test_multiple_retired_same_scope_allowed(self):
+    def test_multiple_retired_same_size_allowed(self):
         for rev in range(1, 5):
-            r = _recipe(product=self.prod, size='medium', scope='all',
+            r = _recipe(product=self.prod, size='medium',
                         status='retired', revision=rev)
             self.assertIsNotNone(r.pk)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 13. Partial unique: two approved rows for different scopes allowed
 # ═════════════════════════════════════════════════════════════════════════════
-
-class RecipeApprovedDifferentScopeTests(TestCase):
-    """
-    Two approved recipes for the same (product, size) but different
-    order_type_scope values must both be accepted.
-    """
-
-    def test_approved_dine_in_and_takeout_coexist(self):
-        prod = _product()
-        r1 = _approved_recipe(product=prod, size='none', scope='dine_in',
-                              revision=1)
-        r2 = _approved_recipe(product=prod, size='none', scope='takeout',
-                              revision=1)
-        self.assertIsNotNone(r1.pk)
-        self.assertIsNotNone(r2.pk)
-        self.assertNotEqual(r1.pk, r2.pk)
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-# 14. Recipe constraint names — all seven present
+# 14. Recipe constraint names — all six present
 # ═════════════════════════════════════════════════════════════════════════════
 
 class RecipeAllConstraintNamesTests(TestCase):
-    """All seven constraint names required by Rev3 must exist on Recipe."""
+    """All six constraint names required by Rev3 must exist on Recipe."""
 
     _REQUIRED = {
-        'recipe_one_approved_per_scope',
+        'recipe_one_approved_per_product_size',
         'recipe_revision_unique',
         'recipe_approved_has_approval',
         'recipe_status_valid',
         'recipe_size_valid',
-        'recipe_scope_valid',
         'recipe_revision_positive',
     }
 

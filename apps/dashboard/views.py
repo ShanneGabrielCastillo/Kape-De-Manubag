@@ -23,7 +23,7 @@ from apps.audit.services import log_action
 from apps.inventory.models import IngredientMovementLog, InventoryItem
 from apps.orders.models import Order, OrderItem
 
-from .models import SystemSetting, GCashSettings
+from .models import GCashSettings
 
 logger = logging.getLogger(__name__)
 
@@ -724,73 +724,4 @@ def gcash_settings(request):
 
     return render(request, 'dashboard/gcash_settings.html', {
         'gcash': settings_obj,
-    })
-
-
-@login_required
-@admin_required
-def system_settings(request):
-    """Settings page — admin only. Manage configurable system values."""
-    # Legacy rate: READ-ONLY audit reference. No pricing path reads it.
-    # New orders use product-level fee snapshots, and historical orders keep
-    # the packaging fee stored on the order (see
-    # apps.orders.services.calculate_packaging_fee), so editing this value
-    # could never reproduce or change what an old order was charged. It is
-    # kept (not deleted) so existing data and audit history stay intact.
-    legacy_key = 'PACKAGING_FEE_PER_ITEM'
-    SystemSetting.objects.get_or_create(
-        key=legacy_key,
-        defaults={
-            'value': '6.00',
-            'description': (
-                'Read-only legacy takeout packaging rate in PHP, kept for '
-                'audit reference only. New orders use the product-level fee '
-                '(Product.takeout_packaging_fee) and historical orders keep '
-                'their stored fee, so this value does not reconstruct or '
-                'change what any order was charged.'
-            ),
-        }
-    )
-
-    settings_list = SystemSetting.objects.all().order_by('key')
-
-    if request.method == 'POST':
-        updated = 0
-        errors = []
-        updated_keys = []
-        for setting in settings_list:
-            if setting.key == legacy_key:
-                # Retired and read-only: any posted value is ignored so the
-                # legacy rate cannot be changed (and cannot be mistaken for a
-                # way to re-price historical orders).
-                continue
-            new_value = request.POST.get(f'value_{setting.key}', '').strip()
-            if new_value == '':
-                errors.append(f'"{setting.key}" cannot be empty.')
-                continue
-            if setting.value != new_value:
-                setting.value = new_value
-                setting.save(update_fields=['value', 'updated_at'])
-                updated += 1
-                updated_keys.append(setting.key)
-
-        if updated:
-            log_action(
-                request.user, 'settings.update',
-                object_type='SystemSetting', object_repr='System Settings',
-                detail='Changed: ' + ', '.join(sorted(updated_keys)),
-            )
-
-        if errors:
-            for err in errors:
-                messages.error(request, err)
-        else:
-            if updated:
-                messages.success(request, f'{updated} setting{"s" if updated != 1 else ""} updated successfully.')
-            else:
-                messages.info(request, 'No changes were made.')
-        return redirect('dashboard:system_settings')
-
-    return render(request, 'dashboard/settings.html', {
-        'settings_list': settings_list,
     })

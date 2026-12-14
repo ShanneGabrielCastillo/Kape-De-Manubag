@@ -1,10 +1,11 @@
 {% extends "base_admin.html" %}
+{% load inventory_extras static %}
 {% block page_title %}Recipe — {{ recipe.product.name }}{% endblock %}
 
 {% block content %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">{{ recipe.product.name }} — {{ recipe.get_size_display }} / {{ recipe.get_order_type_scope_display }}</h1>
+    <h1 class="page-title">{{ recipe.product.name }} — {{ recipe.get_size_display }}</h1>
     <p class="page-subtitle">Rev {{ recipe.revision }} &middot;
       {% if recipe.status == 'approved' %}<span class="badge badge-success">Approved</span>
       {% elif recipe.status == 'pending' %}<span class="badge badge-warning">Needs Approval</span>
@@ -18,9 +19,11 @@
       Recipes
     </a>
     {% if recipe.status == 'draft' or recipe.status == 'pending' %}
-    <a href="{% url 'inventory:recipe_edit' recipe.pk %}" class="btn btn-outline">Edit Header</a>
     {% if user.is_admin_user %}
-    <a href="{% url 'inventory:recipe_approve' recipe.pk %}" class="btn btn-primary">Approve</a>
+    <form method="post" action="{% url 'inventory:recipe_approve' recipe.pk %}" style="display:inline">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-primary">Approve</button>
+    </form>
     <a href="{% url 'inventory:recipe_delete' recipe.pk %}" class="btn btn-outline" style="color:#e74c3c;border-color:#e74c3c">Delete</a>
     {% endif %}
     {% elif recipe.status == 'approved' %}
@@ -31,12 +34,6 @@
     {% endif %}
   </div>
 </div>
-
-{% if messages %}
-  {% for message in messages %}
-  <div class="alert alert-{{ message.tags }}" role="alert">{{ message }}</div>
-  {% endfor %}
-{% endif %}
 
 {# Approval info #}
 {% if recipe.status == 'draft' or recipe.status == 'pending' %}
@@ -53,9 +50,8 @@
 <div class="card" style="max-width:560px;margin-bottom:1.5rem">
   <div class="card-body">
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;font-size:0.85rem">
-      <div><div style="color:#aaa;font-size:0.75rem">Approved by</div><div>{{ recipe.approved_by.username|default:"—" }}</div></div>
+      <div><div style="color:#aaa;font-size:0.75rem">Approved by</div><div>{% if recipe.approved_by %}{{ recipe.approved_by.first_name|default:recipe.approved_by.username }}{% else %}—{% endif %}</div></div>
       <div><div style="color:#aaa;font-size:0.75rem">Approved at</div><div>{{ recipe.approved_at|date:"M d, Y g:i A"|default:"—" }}</div></div>
-      <div style="grid-column:span 2"><div style="color:#aaa;font-size:0.75rem">Approval note</div><div>{{ recipe.approval_note|default:"—" }}</div></div>
     </div>
   </div>
 </div>
@@ -73,14 +69,16 @@
         <tr>
           <td>{{ ri.inventory_item.name }}</td>
           <td>{{ ri.inventory_item.get_base_unit_display }}</td>
-          <td>{{ ri.quantity }}</td>
+          <td>{{ ri.quantity|format_qty }}</td>
           {% if recipe.status == 'draft' or recipe.status == 'pending' %}
           <td>
             <div style="display:flex;gap:.35rem">
               <a href="{% url 'inventory:recipe_item_edit' recipe.pk ri.pk %}" class="btn btn-sm btn-outline">Edit</a>
-              <form method="post" action="{% url 'inventory:recipe_item_delete' recipe.pk ri.pk %}" style="display:inline">
+              <form method="post" action="{% url 'inventory:recipe_item_delete' recipe.pk ri.pk %}" class="ri-remove-form" style="display:inline">
                 {% csrf_token %}
-                <button type="submit" class="btn btn-sm" style="color:#e74c3c;background:none;border:1px solid #e74c3c" onclick="return confirm('Remove this ingredient?')">Remove</button>
+                <button type="submit" class="btn btn-sm"
+                        style="color:#e74c3c;background:none;border:1px solid #e74c3c"
+                        data-ingredient="{{ ri.inventory_item.name }}">Remove</button>
               </form>
             </div>
           </td>
@@ -97,26 +95,323 @@
 
 {# Add ingredient form (until the recipe is approved) #}
 {% if item_form and recipe.status != 'approved' and recipe.status != 'retired' %}
-<div class="card" style="max-width:560px">
+<style>
+  /* Reuse the exact ri-row grid from _recipe_items.html — same 4 columns,
+     same proportions. Ingredient/qty/unit/action with identical pixel widths.
+     The Add button is placed below the grid, aligned under the Ingredient
+     column, so the grid uses only the first 3 columns. */
+  .add-ri-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 130px 110px;
+    gap: 0.75rem;
+    align-items: start;
+    padding: 0.85rem 1.25rem 0.5rem;
+  }
+  .add-ri-row .form-group { margin: 0; min-width: 0; }
+  .add-ri-row .form-label { font-size: 0.8rem; }
+  .add-ri-unit {
+    padding: 0.55rem 0;
+    font-size: 0.9rem;
+    color: #5c534d;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  /* Add button sits below the row, left edge flush with the Ingredient field */
+  .add-ri-submit {
+    padding: 0.5rem 1.25rem 0.85rem;
+  }
+  /* Allow the searchable ingredient dropdown to extend outside the card.
+     main.css sets overflow:hidden on .card, which clips position:absolute
+     children regardless of z-index. Same fix as recipe-details-card and
+     recipe-ingredients-card; scoped to this card only. */
+  .add-ingredient-card {
+    overflow: visible;
+  }
+  /* qty-stepper styles — identical copy from _recipe_items.html so this
+     card renders correctly even when that partial is not on the page. */
+  .add-ri-row .qty-stepper {
+    display: flex; align-items: stretch;
+    border: 1px solid #dee2e6; border-radius: 8px; overflow: hidden;
+  }
+  .add-ri-row .quantity-stepper-input {
+    border: none; border-radius: 0; text-align: center;
+    min-width: 0; flex: 1; -moz-appearance: textfield;
+  }
+  .add-ri-row .quantity-stepper-input::-webkit-inner-spin-button,
+  .add-ri-row .quantity-stepper-input::-webkit-outer-spin-button {
+    -webkit-appearance: none; margin: 0;
+  }
+  .add-ri-row .quantity-stepper-input:focus { outline: none; box-shadow: none; z-index: 1; }
+  .add-ri-row .qty-stepper:focus-within {
+    border-color: #86b7fe;
+    box-shadow: 0 0 0 0.25rem rgba(13,110,253,.25);
+  }
+  .add-ri-row .qty-step-btn {
+    width: 32px; min-width: 32px; padding: 0; border: none;
+    background: #f7f0e8; color: var(--brown-dark,#2c1810);
+    font-size: 1.1rem; line-height: 1; cursor: pointer;
+    flex-shrink: 0; transition: background .1s;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .add-ri-row .qty-step-btn:hover  { background: #ede4d8; }
+  .add-ri-row .qty-step-btn:active { background: #e0d4c4; }
+  @media (max-width: 640px) {
+    .add-ri-row {
+      grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
+      padding: 0.85rem 1rem 0.5rem;
+    }
+    .add-ri-row .add-ri-ingredient { grid-column: 1 / -1; }
+    .add-ri-submit { padding: 0.5rem 1rem 0.85rem; }
+  }
+</style>
+<div class="card add-ingredient-card" style="max-width:860px;margin-bottom:1rem">
   <div style="padding:1rem 1.25rem;border-bottom:1px solid #f0ece8;font-weight:700">Add Ingredient Line</div>
-  <div class="card-body">
-    <form method="post" novalidate>
-      {% csrf_token %}
-      <input type="hidden" name="add_item" value="1">
-      {% for field in item_form %}
-      <div class="form-group" style="margin-bottom:1rem">
-        <label for="{{ field.id_for_label }}" class="form-label">{{ field.label }}</label>
-        {{ field }}
-        {% if field.help_text %}<div class="form-text" style="font-size:0.8rem">{{ field.help_text }}</div>{% endif %}
-        {% for err in field.errors %}<div style="color:#e74c3c;font-size:0.82rem">{{ err }}</div>{% endfor %}
+  <form method="post" novalidate id="add-ingredient-form">
+    {% csrf_token %}
+    <input type="hidden" name="add_item" value="1">
+    <div class="add-ri-row">
+      <div class="form-group add-ri-ingredient">
+        <label for="{{ item_form.inventory_item.id_for_label }}" class="form-label">Ingredient <span style="color:#e74c3c">*</span></label>
+        {{ item_form.inventory_item }}
+        {% for err in item_form.inventory_item.errors %}<div style="color:#e74c3c;font-size:0.82rem">{{ err }}</div>{% endfor %}
       </div>
-      {% endfor %}
-      {% if item_form.non_field_errors %}
-        {% for err in item_form.non_field_errors %}<div style="color:#e74c3c;font-size:0.82rem;margin-bottom:.5rem">{{ err }}</div>{% endfor %}
-      {% endif %}
+      <div class="form-group">
+        <label for="{{ item_form.quantity.id_for_label }}" class="form-label">Quantity <span style="color:#e74c3c">*</span></label>
+        <div class="qty-stepper">
+          <button type="button" class="qty-step-btn qty-step-down" aria-label="Decrease quantity by 1" tabindex="-1">−</button>
+          {{ item_form.quantity }}
+          <button type="button" class="qty-step-btn qty-step-up" aria-label="Increase quantity by 1" tabindex="-1">+</button>
+        </div>
+        {% for err in item_form.quantity.errors %}<div style="color:#e74c3c;font-size:0.82rem">{{ err }}</div>{% endfor %}
+      </div>
+      <div class="form-group">
+        <span class="form-label" aria-hidden="true">Unit</span>
+        <div class="add-ri-unit" id="add-ri-unit-display" aria-live="polite"></div>
+      </div>
+    </div>
+    <div class="add-ri-submit">
       <button type="submit" class="btn btn-primary">Add Ingredient</button>
-    </form>
+    </div>
+    {% if item_form.non_field_errors %}
+    <div style="padding:0 1.25rem 0.75rem">
+      {% for err in item_form.non_field_errors %}<div style="color:#e74c3c;font-size:0.82rem">{{ err }}</div>{% endfor %}
+    </div>
+    {% endif %}
+  </form>
+</div>
+
+{{ unit_map|json_script:"add-ri-unit-map" }}
+<link rel="stylesheet" href="{% static 'css/searchable-select.css' %}">
+<script src="{% static 'js/searchable-select.js' %}"></script>
+<script>
+(function () {
+  var form = document.getElementById('add-ingredient-form');
+  if (!form) { return; }
+
+  // ── Unit auto-update ──────────────────────────────────────────────────────
+  var mapEl  = document.getElementById('add-ri-unit-map');
+  var unitEl = document.getElementById('add-ri-unit-display');
+  // Target the native <select> (hidden by searchable-select widget).
+  var select = form.querySelector('select[name="inventory_item"]');
+  if (mapEl && unitEl && select) {
+    var unitMap = {};
+    try { unitMap = JSON.parse(mapEl.textContent) || {}; } catch (e) {}
+    function updateUnit() { unitEl.textContent = unitMap[select.value] || ''; }
+    select.addEventListener('change', updateUnit);
+    updateUnit();
+  }
+
+  // ── Quantity stepper (scoped to this form only) ───────────────────────────
+  var input   = form.querySelector('input[data-qty-stepper]');
+  var downBtn = form.querySelector('.qty-step-down');
+  var upBtn   = form.querySelector('.qty-step-up');
+  if (input && downBtn && upBtn) {
+    function step(delta) {
+      var current = parseFloat(input.value);
+      if (isNaN(current)) { current = 0; }
+      var next = current + delta;
+      if (next < 0) { next = 0; }
+      var dec = (String(current).split('.')[1] || '').length;
+      input.value = dec > 0 ? next.toFixed(dec) : String(next);
+      var evt = typeof Event === 'function'
+        ? new Event('input', { bubbles: true })
+        : (function(){ var e=document.createEvent('HTMLEvents'); e.initEvent('input',true,false); return e; })();
+      input.dispatchEvent(evt);
+    }
+    downBtn.addEventListener('click', function () { step(-1); });
+    upBtn.addEventListener('click',   function () { step(+1); });
+  }
+})();
+</script>
+{% endif %}
+
+{# ── Revision history ────────────────────────────────────────────────────── #}
+{% if pending_revisions or retired_revisions %}
+<style>
+  /* Revision history section — scoped to this page */
+  .rev-history { max-width:860px; margin-top:2rem }
+  .rev-history-title {
+    font-size:0.75rem;
+    font-weight:700;
+    text-transform:uppercase;
+    letter-spacing:0.05em;
+    color:#8a7a6d;
+    margin-bottom:0.5rem;
+  }
+  .rev-table { width:100%; border-collapse:collapse; font-size:0.875rem }
+  .rev-table th {
+    background:var(--brown-mid,#5c3d2e);
+    color:#fff;
+    padding:0.5rem 0.75rem;
+    font-weight:600;
+    text-align:left;
+    white-space:nowrap;
+  }
+  .rev-table td {
+    padding:0.5rem 0.75rem;
+    border-bottom:1px solid #f0ece8;
+    vertical-align:middle;
+  }
+  .rev-table tr:last-child td { border-bottom:none }
+  .rev-table tr:hover td { background:#faf8f6 }
+
+  /* <details> wrapper for retired revisions */
+  .rev-details {
+    border:1px solid #e8ddd0;
+    border-radius:10px;
+    overflow:hidden;
+    margin-top:0.5rem;
+  }
+  .rev-details[open] { overflow:visible }
+  .rev-summary {
+    display:flex;
+    align-items:center;
+    gap:0.5rem;
+    padding:0.75rem 1rem;
+    cursor:pointer;
+    background:#faf8f6;
+    font-weight:600;
+    font-size:0.9rem;
+    color:var(--brown-dark,#2c1810);
+    list-style:none;
+    user-select:none;
+  }
+  .rev-summary::-webkit-details-marker { display:none }
+  .rev-summary::marker { display:none }
+  .rev-chevron {
+    display:inline-block;
+    transition:transform 0.18s;
+    color:#8a7a6d;
+    flex-shrink:0;
+    line-height:1;
+  }
+  .rev-details[open] .rev-chevron { transform:rotate(90deg) }
+  .rev-summary:hover { background:#f2ece4 }
+  .rev-details-body { border-top:1px solid #e8ddd0; overflow-x:auto }
+
+  @media (max-width:640px) {
+    .rev-table th, .rev-table td { padding:0.4rem 0.5rem; font-size:0.8rem }
+  }
+</style>
+
+<div class="rev-history" aria-label="Revision history">
+
+  {% if pending_revisions %}
+  <div style="margin-bottom:1.25rem">
+    <div class="rev-history-title">Other Open Revisions</div>
+    <div class="card" style="overflow:visible">
+      <div class="rev-details-body" style="border-top:none">
+        <table class="rev-table" aria-label="Open revisions">
+          <thead>
+            <tr>
+              <th>Rev</th>
+              <th>Status</th>
+              <th>Created by</th>
+              <th aria-label="Actions"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for rev in pending_revisions %}
+            <tr>
+              <td style="font-weight:600">{{ rev.revision }}</td>
+              <td>
+                {% if rev.status == 'pending' %}
+                  <span class="badge badge-warning">Needs Approval</span>
+                {% else %}
+                  <span class="badge badge-warning">Draft</span>
+                {% endif %}
+              </td>
+              <td style="color:#6f6258">{{ rev.approved_by.username|default:"—" }}</td>
+              <td>
+                <a href="{% url 'inventory:recipe_detail' rev.pk %}" class="btn btn-sm btn-outline">View</a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
   </div>
+  {% endif %}
+
+  {% if retired_revisions %}
+  <div>
+    <div class="rev-history-title">Previous Revisions</div>
+    <details class="rev-details">
+      <summary class="rev-summary" aria-label="Toggle previous revisions">
+        <span class="rev-chevron" aria-hidden="true">&#9658;</span>
+        Previous Revisions
+        <span style="color:#8a7a6d;font-weight:400;font-size:0.82rem">({{ retired_revisions|length }})</span>
+      </summary>
+      <div class="rev-details-body">
+        <table class="rev-table" aria-label="Previous (retired) revisions">
+          <thead>
+            <tr>
+              <th>Rev</th>
+              <th>Status</th>
+              <th>Approved by</th>
+              <th>Approved</th>
+              <th aria-label="Actions"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for rev in retired_revisions %}
+            <tr>
+              <td style="font-weight:600">{{ rev.revision }}</td>
+              <td><span class="badge badge-secondary">Retired</span></td>
+              <td style="color:#6f6258">{{ rev.approved_by.username|default:"—" }}</td>
+              <td style="color:#6f6258;white-space:nowrap">{{ rev.approved_at|date:"M d, Y"|default:"—" }}</td>
+              <td>
+                <a href="{% url 'inventory:recipe_detail' rev.pk %}" class="btn btn-sm btn-outline">View</a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+  {% endif %}
+
 </div>
 {% endif %}
+<script>
+/* ── Remove ingredient confirmation ──────────────────────────────────────── */
+document.querySelectorAll('.ri-remove-form').forEach(function (form) {
+  form.addEventListener('submit', function (evt) {
+    evt.preventDefault();
+    var btn  = form.querySelector('button[data-ingredient]');
+    var name = btn ? btn.dataset.ingredient : 'this ingredient';
+    kdmConfirm('Remove \u201c' + name + '\u201d from this recipe?', {
+      title:        'Remove ingredient?',
+      variant:      'danger',
+      icon:         '\uD83D\uDDD1',
+      confirmLabel: 'Remove',
+    }).then(function (ok) {
+      if (ok) { form.submit(); }
+    });
+  });
+});
+</script>
 {% endblock %}

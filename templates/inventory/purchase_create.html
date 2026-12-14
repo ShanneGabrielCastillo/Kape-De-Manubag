@@ -38,12 +38,6 @@
 </div>
 {% endif %}
 
-{% if messages %}
-{% for msg in messages %}
-<div class="alert {% if msg.tags == 'error' %}alert-danger{% else %}alert-warning{% endif %}" role="alert" style="margin-bottom:1rem">{{ msg }}</div>
-{% endfor %}
-{% endif %}
-
 {% if header_form.non_field_errors %}
 <div class="alert alert-danger" role="alert" style="margin-bottom:1rem">
   {% for err in header_form.non_field_errors %}{{ err }}{% endfor %}

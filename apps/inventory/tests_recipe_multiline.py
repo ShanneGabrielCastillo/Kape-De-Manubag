@@ -69,7 +69,7 @@ def _ingredient(unit=InventoryItem.BASE_UNIT_G):
 
 def _recipe(product, status=Recipe.STATUS_DRAFT, revision=1):
     return Recipe.objects.create(
-        product=product, size='none', order_type_scope='all',
+        product=product, size='none',
         status=status, revision=revision,
         approved_at=timezone.now() if status == Recipe.STATUS_APPROVED else None,
         approval_note='Synthetic' if status == Recipe.STATUS_APPROVED else '',
@@ -110,7 +110,6 @@ class RecipeMultiRowCreateTests(TestCase):
         data = {
             'product': self.product.pk,
             'size': 'none',
-            'order_type_scope': 'all',
             'revision': '1',
         }
         data.update(_formset_data(rows))

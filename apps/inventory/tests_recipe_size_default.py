@@ -26,13 +26,6 @@ Covers:
   9.  POST for a sized product without a size is rejected
   10. duplicate revision is still rejected (uniqueness unchanged)
 
-  Edit view
-  ─────────
-  11. unsized product: page renders "Regular (Default)" and hides the dropdown
-  12. sized product: page keeps the dropdown visible
-  13. changing an unsized draft to a sized product requires a size
-  14. changing a sized draft to an unsized product saves Regular
-
 All tests use synthetic fixtures.
 """
 
@@ -77,9 +70,9 @@ def _product(has_sizes=False):
     )
 
 
-def _recipe(product, size=Recipe.SIZE_NONE, scope=Recipe.SCOPE_ALL, revision=1):
+def _recipe(product, size=Recipe.SIZE_NONE, revision=1):
     return Recipe.objects.create(
-        product=product, size=size, order_type_scope=scope,
+        product=product, size=size,
         status=Recipe.STATUS_DRAFT, revision=revision,
     )
 
@@ -91,7 +84,6 @@ class RecipeFormSizeTests(TestCase):
         product = _product(has_sizes=False)
         form = RecipeForm(data={
             'product': product.pk,
-            'order_type_scope': Recipe.SCOPE_ALL,
             'revision': 1,
         })
         self.assertTrue(form.is_valid(), form.errors)
@@ -104,7 +96,6 @@ class RecipeFormSizeTests(TestCase):
         form = RecipeForm(data={
             'product': product.pk,
             'size': Recipe.SIZE_LARGE,
-            'order_type_scope': Recipe.SCOPE_ALL,
             'revision': 1,
         })
         self.assertTrue(form.is_valid(), form.errors)
@@ -123,7 +114,6 @@ class RecipeFormSizeTests(TestCase):
         product = _product(has_sizes=True)
         form = RecipeForm(data={
             'product': product.pk,
-            'order_type_scope': Recipe.SCOPE_ALL,
             'revision': 1,
         })
         self.assertFalse(form.is_valid())
@@ -137,7 +127,6 @@ class RecipeFormSizeTests(TestCase):
         form = RecipeForm(data={
             'product': product.pk,
             'size': Recipe.SIZE_LARGE,
-            'order_type_scope': Recipe.SCOPE_ALL,
             'revision': 1,
         })
         self.assertTrue(form.is_valid(), form.errors)
@@ -160,7 +149,6 @@ class RecipeCreateSizeTests(TestCase):
         product = _product(has_sizes=False)
         response = self.client.post(reverse('inventory:recipe_create'), {
             'product':          product.pk,
-            'order_type_scope': Recipe.SCOPE_ALL,
             'revision':         1,
         })
         recipe = Recipe.objects.get(product=product)
@@ -174,7 +162,6 @@ class RecipeCreateSizeTests(TestCase):
         self.client.post(reverse('inventory:recipe_create'), {
             'product':          product.pk,
             'size':             Recipe.SIZE_HOT,
-            'order_type_scope': Recipe.SCOPE_ALL,
             'revision':         1,
         })
         self.assertEqual(
@@ -186,7 +173,6 @@ class RecipeCreateSizeTests(TestCase):
         self.client.post(reverse('inventory:recipe_create'), {
             'product':          product.pk,
             'size':             Recipe.SIZE_MEDIUM,
-            'order_type_scope': Recipe.SCOPE_ALL,
             'revision':         1,
         })
         self.assertEqual(
@@ -197,7 +183,6 @@ class RecipeCreateSizeTests(TestCase):
         product = _product(has_sizes=True)
         response = self.client.post(reverse('inventory:recipe_create'), {
             'product':          product.pk,
-            'order_type_scope': Recipe.SCOPE_ALL,
             'revision':         1,
         })
         self.assertEqual(response.status_code, 200)
@@ -209,73 +194,7 @@ class RecipeCreateSizeTests(TestCase):
         _recipe(product, revision=1)
         response = self.client.post(reverse('inventory:recipe_create'), {
             'product':          product.pk,
-            'order_type_scope': Recipe.SCOPE_ALL,
             'revision':         1,
         })
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Recipe.objects.filter(product=product).count(), 1)
-
-
-class RecipeEditSizeTests(TestCase):
-    """recipe_edit view rendering and product switching."""
-
-    def setUp(self):
-        self.client.force_login(_admin())
-
-    def test_unsized_recipe_page_shows_regular_and_hides_dropdown(self):
-        recipe = _recipe(_product(has_sizes=False))
-        response = self.client.get(
-            reverse('inventory:recipe_edit', args=[recipe.pk]),
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'Regular (Default)')
-        self.assertContains(response, 'id="recipe-size-select-wrap" hidden')
-        self.assertContains(response, 'recipe-product-size-flags')
-        # Regular is pre-selected in the (hidden) select.
-        self.assertEqual(
-            response.context['form'].initial['size'], Recipe.SIZE_NONE,
-        )
-
-    def test_sized_recipe_page_keeps_dropdown(self):
-        recipe = _recipe(_product(has_sizes=True), size=Recipe.SIZE_LARGE)
-        response = self.client.get(
-            reverse('inventory:recipe_edit', args=[recipe.pk]),
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertNotContains(response, 'id="recipe-size-select-wrap" hidden')
-        self.assertContains(response, 'id="recipe-size-select-wrap"')
-
-    def test_switching_unsized_to_sized_requires_size(self):
-        draft = _recipe(_product(has_sizes=False))
-        original_product_id = draft.product_id
-        sized = _product(has_sizes=True)
-        response = self.client.post(
-            reverse('inventory:recipe_edit', args=[draft.pk]),
-            {
-                'product':          sized.pk,
-                'order_type_scope': Recipe.SCOPE_ALL,
-                'revision':         draft.revision,
-            },
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('size', response.context['form'].errors)
-        draft.refresh_from_db()
-        self.assertEqual(draft.product_id, original_product_id)
-
-    def test_switching_sized_to_unsized_saves_regular(self):
-        unsized = _product(has_sizes=False)
-        draft = _recipe(_product(has_sizes=True), size=Recipe.SIZE_LARGE)
-        response = self.client.post(
-            reverse('inventory:recipe_edit', args=[draft.pk]),
-            {
-                'product':          unsized.pk,
-                'order_type_scope': Recipe.SCOPE_ALL,
-                'revision':         draft.revision,
-            },
-        )
-        self.assertRedirects(
-            response, reverse('inventory:recipe_detail', args=[draft.pk]),
-        )
-        draft.refresh_from_db()
-        self.assertEqual(draft.product_id, unsized.pk)
-        self.assertEqual(draft.size, Recipe.SIZE_NONE)

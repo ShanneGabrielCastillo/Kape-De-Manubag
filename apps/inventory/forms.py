@@ -11,7 +11,7 @@ Authorization: all form-bearing views use @cashier_or_admin_required.
 """
 
 from django import forms
-from django.db.models import Q
+from django.db.models import Max, Q
 
 from .models import InventoryItem
 
@@ -335,6 +335,7 @@ class PackagingItemForm(forms.Form):
     base_unit = forms.ChoiceField(
         label='Base Unit',
         choices=InventoryItem.BASE_UNIT_CHOICES,
+        initial=InventoryItem.BASE_UNIT_PCS,
         widget=forms.Select(attrs={'class': 'form-control'}),
         help_text=(
             'The unit for all stock quantities. '
@@ -587,35 +588,149 @@ from .models import (
 )
 
 
+# ── Duplicate-recipe protection ───────────────────────────────────────────────
+#
+# A recipe covers one (product, size, order-type scope) configuration.  Any
+# recipe that is not retired already owns that configuration: a draft is being
+# prepared, a pending one is waiting for approval, and an approved one is live.
+# Creating a second recipe for the same configuration would leave staff with
+# two competing headers for one configuration, so it is refused and staff are
+# directed to the New Revision flow instead.  Revisions deliberately add rows
+# for the same configuration (revision 2, 3, ...), so this rule applies only to
+# new recipes, never to the revision service.
+
+_ACTIVE_RECIPE_STATUSES = (
+    _Recipe.STATUS_DRAFT,
+    _Recipe.STATUS_PENDING,
+    _Recipe.STATUS_APPROVED,
+)
+
+def conflicting_recipe(product, size, exclude_pk=None):
+    """Return an existing recipe that already owns this (product, size).
+
+    Only non-retired recipes count.  Returns ``None`` when the configuration
+    is free.
+    """
+    if product is None or not size:
+        return None
+    qs = _Recipe.objects.filter(
+        product=product,
+        size=size,
+        status__in=_ACTIVE_RECIPE_STATUSES,
+    ).select_related('product')
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    return qs.order_by('-revision').first()
+
+
+def existing_recipe_configurations(products=None):
+    """Map product pk (str) -> [{size, revision, status}] for live recipes.
+
+    The recipe form renders this as JSON so the searchable Product dropdown can
+    mark products that already own the selected size.
+    """
+    qs = _Recipe.objects.filter(status__in=_ACTIVE_RECIPE_STATUSES)
+    if products is not None:
+        qs = qs.filter(product__in=products)
+    configs = {}
+    for product_id, size, revision, status in qs.values_list(
+        'product_id', 'size', 'revision', 'status',
+    ):
+        configs.setdefault(str(product_id), []).append({
+            'size': size,
+            'revision': revision,
+            'status': status,
+        })
+    return configs
+
+
+def duplicate_recipe_message(recipe):
+    """Clear validation message pointing at the New Revision workflow."""
+    size = dict(_Recipe.SIZE_CHOICES).get(recipe.size, recipe.size)
+    return (
+        f'A recipe already exists for {recipe.product.name} — {size} '
+        f'(revision {recipe.revision}, '
+        f'{recipe.get_status_display()}). Use New Revision on the existing '
+        'recipe to change it instead of creating another recipe.'
+    )
+
+
+def _recipe_size_price_display(product, size):
+    """Price text for one size in the Product field, never ``₱None``.
+
+    Beverages follow their existing per-size prices (Small/Medium/Large).
+    Every other product keeps its base listing price, as before.
+    """
+    if _is_beverage_product(product):
+        price = product.get_price_for_size(size)
+        return 'No price set' if price is None else f'₱{price}'
+    return product.listing_price_display
+
+
+class ProductSearchSelect(forms.Select):
+    """Product <select> upgraded by static/js/searchable-select.js.
+
+    Each option carries the product name and its staff-facing price, so the
+    searchable dropdown can show price information without parsing the
+    option label, and the native (no-JS) list still has useful text.
+
+    Every product carries a product-wide status so the native list (and a
+    client without JavaScript) shows the same information the script does:
+
+      - "Available"            no size is occupied;
+      - "Partially configured" some sizes are occupied, but at least one is free;
+      - "Already has recipe"   every size is occupied.
+
+    Only a fully configured product is disabled.  The status does not depend
+    on the current Size selection.
+    """
+
+    def create_option(self, name, value, label, selected, index,
+                      subindex=None, attrs=None):
+        option = super().create_option(
+            name, value, label, selected, index, subindex=subindex, attrs=attrs,
+        )
+        product = getattr(value, 'instance', None)
+        if product is not None:
+            pk = str(product.pk)
+            option['attrs']['data-name'] = product.name
+            option['attrs']['data-price'] = product.listing_price_display
+            status = getattr(self, 'product_statuses', {}).get(pk)
+            if status:
+                option['attrs']['data-status'] = status
+                option['label'] = f'{option["label"]} — {status}'
+            if pk in getattr(self, 'disabled_product_pks', ()):
+                option['attrs']['disabled'] = True
+        return option
+
+
 class RecipeForm(forms.ModelForm):
     """Create or edit a draft Recipe header (no items)."""
 
     class Meta:
         model = _Recipe
-        fields = ['product', 'size', 'order_type_scope', 'revision']
+        # Revision is assigned by the server; it is not an editable field, so
+        # a submitted value can never override the calculated number.
+        fields = ['product', 'size']
         widgets = {
-            'product':          forms.Select(attrs={'class': 'form-control'}),
-            'size':             forms.Select(attrs={'class': 'form-control'}),
-            'order_type_scope': forms.Select(attrs={'class': 'form-control'}),
-            'revision':         forms.NumberInput(attrs={'class': 'form-control', 'min': '1'}),
+            'product': ProductSearchSelect(attrs={
+                'class': 'form-control',
+                'data-searchable-select': 'product',
+                'data-empty-label': 'No product selected',
+            }),
+            'size':    forms.Select(attrs={'class': 'form-control'}),
         }
         labels = {
-            'product':          'Product',
-            'size':             'Size',
-            'order_type_scope': 'Order-Type Scope',
-            'revision':         'Revision Number',
+            'product': 'Product',
+            'size':    'Size',
         }
         help_texts = {
+            'product': (
+                'Products that already have a recipe for every size are marked '
+                '“Already has recipe”. Use New Revision on the existing recipe '
+                'to change it.'
+            ),
             'size': 'The product size this recipe covers.',
-            'order_type_scope': (
-                '"All" applies to both dine-in and takeout. '
-                'Use "Dine-in only" or "Takeout only" when ingredient '
-                'quantities differ by order type.'
-            ),
-            'revision': (
-                'Monotonically increasing per (product, size, scope). '
-                'Revision numbers cannot be reused.'
-            ),
         }
 
     def __init__(self, *args, **kwargs):
@@ -629,6 +744,11 @@ class RecipeForm(forms.ModelForm):
             .order_by('name')
         )
         self.fields['product'].queryset = product_qs
+        # Native-fallback option text: name plus the same price the listing
+        # shows (a beverage without a Small price shows its Medium/Large one).
+        self.fields['product'].label_from_instance = (
+            lambda product: f'{product.name} — {product.listing_price_display}'
+        )
         products = list(product_qs)
 
         # Products without size variations (Product.has_sizes=False) only ever
@@ -643,7 +763,14 @@ class RecipeForm(forms.ModelForm):
         }
         self._product_sizes = {
             str(p.pk): [
-                {'value': value, 'label': label}
+                {
+                    'value': value,
+                    'label': label,
+                    # Price shown for this size in the Product field.  The
+                    # listing rules are unchanged: a beverage uses its own
+                    # per-size price, and other products keep the base price.
+                    'price': _recipe_size_price_display(p, value),
+                }
                 for value, label in _available_recipe_sizes(p)
             ]
             for p in products
@@ -655,13 +782,28 @@ class RecipeForm(forms.ModelForm):
             if not self.is_bound:
                 self.initial.setdefault('size', _Recipe.SIZE_NONE)
 
-        # New recipes start on "All order types" instead of the blank option.
-        # An existing recipe keeps its saved scope: the instance supplies it
-        # through self.initial, so only unbound new forms get the default.
-        if not self.instance.pk:
-            self.fields['order_type_scope'].initial = _Recipe.SCOPE_ALL
-            if not self.is_bound:
-                self.initial.setdefault('order_type_scope', _Recipe.SCOPE_ALL)
+        # Existing configurations drive both the disabled options and the
+        # script that keeps them current as size/order type change.  Editing an
+        # existing recipe (including a pending revision) is never blocked: its
+        # own configuration and its predecessor are expected to exist.
+        self._existing_configs = existing_recipe_configurations(product_qs)
+        self._guard_enabled = not (self.instance and self.instance.pk)
+        # Capture the stored identity before a bound form can mutate the
+        # instance, so the revision display can tell whether the configuration
+        # changed on the Edit form.
+        self._initial_config = None
+        self._initial_revision = None
+        if self.instance and self.instance.pk:
+            self._initial_config = {
+                'product': str(self.instance.product_id),
+                'size': self.instance.size,
+            }
+            self._initial_revision = self.instance.revision
+        product_statuses, disabled_product_pks = self._product_status_map()
+        self.fields['product'].widget.product_statuses = product_statuses
+        self.fields['product'].widget.disabled_product_pks = (
+            disabled_product_pks if self._guard_enabled else ()
+        )
 
     # ── Size-control helpers (used by the template and its JS) ────────────────
 
@@ -721,12 +863,151 @@ class RecipeForm(forms.ModelForm):
             for pk in self._product_size_flags
         }
 
+    def _sizes_for_product(self, pk):
+        """The size values the product can offer, in display order."""
+        return [entry['value'] for entry in self._product_sizes.get(pk, [])]
+
+    def _configuration_conflicts(self, pk, size):
+        """True when a live recipe owns this (product, size)."""
+        if not size:
+            return False
+        return any(
+            entry['size'] == size
+            for entry in self._existing_configs.get(pk, ())
+        )
+
+    def _occupied_configuration_count(self, pk):
+        """Count occupied Product + valid Size combinations."""
+        return sum(
+            1
+            for size in self._sizes_for_product(pk)
+            if self._configuration_conflicts(pk, size)
+        )
+
+    def _product_status_map(self):
+        """Return ({pk: status label}, fully-configured pks) for the dropdown.
+
+        Labels are product-wide, so they do not change with the current Size
+        selection:
+
+          - Available            no size is occupied;
+          - Partially configured some sizes are occupied, but at least one is free;
+          - Already has recipe   every size is occupied.
+
+        Only a fully-configured product is disabled.  Retired recipes are not
+        in ``_existing_configs`` and cannot occupy a configuration.
+        """
+        statuses = {}
+        disabled = set()
+        for pk in self._product_size_flags:
+            total = len(self._sizes_for_product(pk))
+            occupied = self._occupied_configuration_count(pk)
+            if occupied == 0:
+                status = 'Available'
+            elif total and occupied >= total:
+                status = 'Already has recipe'
+                disabled.add(pk)
+            else:
+                status = 'Partially configured'
+            statuses[pk] = status
+        return statuses, disabled
+
+    @property
+    def existing_recipe_configs(self):
+        """JSON-serialisable {product pk: [configuration, ...]} for the script."""
+        return self._existing_configs
+
+    @property
+    def duplicate_guard_data(self):
+        """JSON for the live dropdown guard (static/js/recipe-form.js).
+
+        ``sizes`` mirrors the Size control's options per product: when no size
+        has been chosen yet (the initial state of the Add form), the script can
+        still resolve a product whose only possible size already has a recipe,
+        exactly like ``_initial_disabled_product_pks`` does server-side.
+        """
+        return {
+            'enabled': self._guard_enabled,
+            'configs': self._existing_configs,
+            'sizes': {
+                pk: [entry['value'] for entry in entries]
+                for pk, entries in self._product_sizes.items()
+            },
+            'sizeLabels': dict(_Recipe.SIZE_CHOICES),
+            'statusLabel': 'Already has recipe',
+            'partialLabel': 'Partially configured',
+            'availableLabel': 'Available',
+            # Retired recipes must never block a replacement.  The server
+            # already filters them out, but the script checks the status of
+            # every configuration it is given so a stale payload cannot mark
+            # a retired configuration as taken.
+            'activeStatuses': list(_ACTIVE_RECIPE_STATUSES),
+        }
+
+    @property
+    def revision_data(self):
+        """JSON for the automatic revision-number display.
+
+        ``numbers`` maps product pk -> size -> next revision, using the
+        highest revision across *all* statuses (draft, pending, approved,
+        retired).  Retired rows therefore still move the sequence forward and
+        a number is never reused.
+        """
+        numbers = {}
+        rows = (
+            _Recipe.objects
+            .filter(product_id__in=list(self._product_size_flags))
+            .values('product_id', 'size')
+            .annotate(latest=Max('revision'))
+            .order_by()
+        )
+        for row in rows:
+            product_numbers = numbers.setdefault(str(row['product_id']), {})
+            product_numbers[row['size']] = row['latest'] + 1
+
+        editing = bool(self.instance and self.instance.pk)
+        return {
+            'mode': 'edit' if editing else 'create',
+            'revision': self._initial_revision,
+            'initial': self._initial_config,
+            'numbers': numbers,
+            'sizes': {
+                pk: [entry['value'] for entry in entries]
+                for pk, entries in self._product_sizes.items()
+            },
+        }
+
+    def save(self, commit=True):
+        """Save with a server-assigned revision number.
+
+        A new recipe always starts at the configuration's next number.  An
+        existing draft keeps its number unless its Product or Size changed, in
+        which case it now represents another configuration and gets that
+        configuration's next number.  The views acquire the Product row lock
+        before calling this so concurrent saves serialise; the DB unique
+        constraint is the final backstop.
+        """
+        from .services import next_recipe_revision
+
+        instance = super().save(commit=False)
+        config = (instance.product_id, instance.size)
+        if not self._initial_config:
+            instance.revision = next_recipe_revision(*config)
+        else:
+            initial = (
+                self._initial_config['product'],
+                self._initial_config['size'],
+            )
+            if (str(config[0]), config[1]) != initial:
+                instance.revision = next_recipe_revision(*config)
+        if commit:
+            instance.save()
+        return instance
+
     def clean(self):
         cleaned = super().clean()
         product = cleaned.get('product')
         size    = cleaned.get('size')
-        scope   = cleaned.get('order_type_scope')
-        revision = cleaned.get('revision')
 
         if product is not None and _is_beverage_product(product):
             # Beverages: never Regular/Hot, never an unpriced or disabled
@@ -746,19 +1027,17 @@ class RecipeForm(forms.ModelForm):
         elif product is not None and not size:
             self.add_error('size', 'Select a size for this product.')
 
-        if product and size and scope and revision:
-            # Reject duplicate (product, size, scope, revision).
-            qs = _Recipe.objects.filter(
-                product=product, size=size,
-                order_type_scope=scope, revision=revision,
-            )
-            if self.instance and self.instance.pk:
-                qs = qs.exclude(pk=self.instance.pk)
-            if qs.exists():
-                raise forms.ValidationError(
-                    f'Revision {revision} already exists for this product/'
-                    f'size/scope combination. Choose a higher revision number.'
-                )
+        if self._guard_enabled and product is not None and size:
+            # One recipe per live Product + Size.  Drafts, recipes waiting for
+            # approval and approved recipes all own their configuration, so a
+            # second header cannot be created even without JavaScript or by
+            # crafting the POST directly.  Revisions use their own service and
+            # are not affected.
+            existing = conflicting_recipe(product, size)
+            if existing is not None:
+                self.add_error('product', duplicate_recipe_message(existing))
+                return cleaned
+
         return cleaned
 
 
@@ -786,6 +1065,25 @@ class RecipeApprovalForm(forms.Form):
         return note
 
 
+class IngredientSearchSelect(forms.Select):
+    """Ingredient <select> upgraded by static/js/searchable-select.js.
+
+    Each option carries only the ingredient's name as its search text and
+    label. The base unit is shown in the row's UNIT column, not repeated in
+    the dropdown.
+    """
+
+    def create_option(self, name, value, label, selected, index,
+                      subindex=None, attrs=None):
+        option = super().create_option(
+            name, value, label, selected, index, subindex=subindex, attrs=attrs,
+        )
+        item = getattr(value, 'instance', None)
+        if item is not None:
+            option['attrs']['data-name'] = item.name
+        return option
+
+
 class RecipeItemForm(forms.ModelForm):
     """Add or edit a single RecipeItem line on a draft Recipe."""
 
@@ -793,12 +1091,24 @@ class RecipeItemForm(forms.ModelForm):
         model = _RecipeItem
         fields = ['inventory_item', 'quantity']
         widgets = {
-            'inventory_item': forms.Select(attrs={'class': 'form-control'}),
-            'quantity':       forms.NumberInput(attrs={
+            'inventory_item': IngredientSearchSelect(attrs={
                 'class': 'form-control',
-                'step': '0.001',
-                'min': '0.001',
-                'placeholder': '0.000',
+                'data-searchable-select': 'ingredient',
+                'data-noun': 'ingredients',
+                'data-empty-label': 'No ingredient selected',
+                'data-placeholder': 'Search ingredients…',
+            }),
+            'quantity':       forms.NumberInput(attrs={
+                'class': 'form-control quantity-stepper-input',
+                # 'any' lets the browser accept any decimal (e.g. 12.50, 0.25,
+                # 100.125) without triggering a step-mismatch validation error.
+                # Custom +/- buttons in _recipe_items.html increment by 1
+                # while preserving whatever decimal part is already typed.
+                # The server-side clean_quantity enforces qty > 0.
+                'step': 'any',
+                'min': '0',
+                'placeholder': '0',
+                'data-qty-stepper': 'true',
             }),
         }
         labels = {
@@ -826,6 +1136,92 @@ class RecipeItemForm(forms.ModelForm):
                 | Q(pk=self.instance.inventory_item_id)
             )
         self.fields['inventory_item'].queryset = item_qs.order_by('name')
+        # The dropdown shows the ingredient name only; its base unit appears
+        # in the row's UNIT column.
+        self.fields['inventory_item'].label_from_instance = (
+            lambda item: item.name
+        )
+        # Reset the quantity field's initial to None so that BoundField.initial
+        # returns None (not the model default Decimal('0.000')) when no form-
+        # level initial is set.  This matters for has_changed(): an empty POST
+        # value '' makes DecimalField.has_changed(None, '') → False, which
+        # allows empty_permitted=True to suppress required-field validation on
+        # a blank extra row.  Without this, has_changed(Decimal('0.000'), '')
+        # → True, so validation fires on every blank row and blocks submission.
+        # This applies to both bound (POST) and unbound (GET) forms; the
+        # block below then overwrites self.initial['quantity'] for display on
+        # unbound forms, but the field-level initial stays None.
+        self.fields['quantity'].initial = None
+        # A new row shows placeholder "0" (from the widget's placeholder
+        # attribute) instead of the model default "0.000".  The initial value
+        # is intentionally left empty ('') so that an unfilled extra row
+        # posts quantity='' which makes has_changed()=False.  Django then
+        # honours empty_permitted=True and skips the row entirely, so a blank
+        # extra row never triggers required-field errors on submit.
+        # Copied rows (revision form) show compact decimals — "12.5" instead
+        # of "12.500" — so the stepper's decimal-preservation logic works
+        # correctly and the display is not cluttered. The stored value and
+        # server-side validation are unaffected.
+        if not self.is_bound and not getattr(self.instance, 'pk', None):
+            quantity = self.initial.get('quantity')
+            if quantity is None or quantity == 0:
+                # Empty string renders as a blank input (placeholder="0" is
+                # shown by the browser).  On POST the blank value makes
+                # has_changed()=False so empty_permitted suppresses validation.
+                self.initial['quantity'] = ''
+            else:
+                # Strip trailing zeros: Decimal('12.500').normalize() →
+                # Decimal('12.5'); format(..., 'f') avoids scientific notation
+                # for whole numbers (Decimal('40.000').normalize() → '4E+1'
+                # without 'f').
+                try:
+                    self.initial['quantity'] = format(
+                        _Decimal(str(quantity)).normalize(), 'f'
+                    )
+                except Exception:
+                    pass  # leave as-is if the value cannot be parsed
+
+    def has_changed(self):
+        """Return False when both the ingredient and quantity are blank/zero.
+
+        Django calls this on extra forms to decide whether empty_permitted
+        should suppress required-field validation.  The default implementation
+        delegates to each field's own has_changed(), but DecimalField treats
+        '0' as a real value (Decimal('0') != None → has_changed=True), so a
+        blank row with quantity='0' would fire required validation on the
+        empty inventory_item and block submission.
+
+        Our rule: a row is considered unchanged (i.e. the user left it blank)
+        when BOTH of the following are true:
+          1. No ingredient was selected (inventory_item is empty).
+          2. The quantity is either empty or numerically zero.
+
+        For every other combination — positive quantity with no ingredient,
+        any ingredient selected, or non-numeric input — fall through to
+        super().has_changed() so Django's normal validation runs.
+        """
+        if not self.is_bound:
+            return super().has_changed()
+
+        raw_item = self.data.get(self.add_prefix('inventory_item'), '')
+        raw_qty  = self.data.get(self.add_prefix('quantity'), '')
+
+        # Condition 1: no ingredient selected.
+        if raw_item not in (None, ''):
+            return super().has_changed()
+
+        # Condition 2: quantity is empty or numerically zero.
+        if raw_qty in (None, ''):
+            return False
+        try:
+            if _Decimal(str(raw_qty)) == _Decimal('0'):
+                return False
+        except Exception:
+            # Non-numeric value (e.g. 'abc'): treat as changed so validation
+            # can surface a proper field error.
+            pass
+
+        return super().has_changed()
 
     def clean_quantity(self):
         qty = self.cleaned_data.get('quantity')

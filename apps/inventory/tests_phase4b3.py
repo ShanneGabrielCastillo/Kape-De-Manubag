@@ -7,11 +7,9 @@ Covers Rev 3 §I.2, §I.3, §M.1:
 
   Happy paths
   ───────────
-  1.  'all' scope recipe resolves for dine_in order type
-  2.  'all' scope recipe resolves for takeout order type
-  3.  scope-specific 'dine_in' recipe resolves for dine_in
-  4.  scope-specific 'takeout' recipe resolves for takeout
-  5.  scope-specific recipe does NOT resolve for the other order type
+  1.  one recipe resolves for dine_in order type
+  2.  the same recipe resolves for takeout order type
+  3.  both order types return the same recipe
   6.  resolve with explicit no_packaging rule (packaging components = empty)
   7.  resolve with packaging profile (packaging components populated)
   8.  ResolvedPlan fields are correct
@@ -26,7 +24,6 @@ Covers Rev 3 §I.2, §I.3, §M.1:
   14. Recipe missing — no Recipe row at all → RecipeMissingError
   15. Recipe missing — draft only → RecipeMissingError
   16. Recipe missing — retired only → RecipeMissingError
-  17. Recipe ambiguous — 'all' + specific scope both approved → AmbiguousRecipeError
   18. Packaging rule missing → PackagingRuleMissingError
   19. Inactive inventory item (recipe) → InactiveItemError
   20. Wrong item type — recipe item has item_type='packaging' → InactiveItemError
@@ -50,7 +47,6 @@ Covers Rev 3 §I.2, §I.3, §M.1:
   ──────────
   30. Different product same size/order_type resolves independently
   31. Same product different size resolves independently
-  32. AmbiguousRecipeError carries the matching recipe ids
 
 All tests use synthetic fixtures.
 No PostgreSQL-specific behaviour is tested here (resolver is read-only,
@@ -132,10 +128,10 @@ def _packaging_item(name=None, is_active=True, item_type='packaging'):
     )
 
 
-def _approved_recipe(product, size='none', scope='all', revision=1,
+def _approved_recipe(product, size='none', revision=1,
                      approved_at=None):
     return Recipe.objects.create(
-        product=product, size=size, order_type_scope=scope,
+        product=product, size=size,
         status=Recipe.STATUS_APPROVED, revision=revision,
         approved_at=approved_at or timezone.now(),
         approval_note='Test approval',
@@ -165,15 +161,15 @@ def _no_packaging_rule(product, size='none', order_type='takeout'):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Shared setup helper: one product with one approved all-scope recipe and one
-# takeout no-packaging rule — the minimal happy-path fixture.
+# Shared setup helper: one product with one approved recipe and one takeout
+# no-packaging rule — the minimal happy-path fixture.
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _minimal_setup():
     """Return (product, ingredient, recipe, rule) for the simplest happy path."""
     prod = _product()
     ing  = _ingredient()
-    rec  = _approved_recipe(prod, size='none', scope='all')
+    rec  = _approved_recipe(prod, size='none')
     RecipeItem.objects.create(
         recipe=rec, inventory_item=ing, quantity=Decimal('50.000'),
     )
@@ -182,7 +178,7 @@ def _minimal_setup():
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 1–4. Happy paths — scope resolution
+# 1–4. Happy paths — one recipe serves both order types
 # ═════════════════════════════════════════════════════════════════════════════
 
 class ResolvePlanScopeTests(TestCase):
@@ -190,73 +186,26 @@ class ResolvePlanScopeTests(TestCase):
     def setUp(self):
         self.prod = _product()
         self.ing  = _ingredient()
-
-    def _make_all_scope_recipe(self):
-        rec = _approved_recipe(self.prod, size='none', scope='all')
+        self.rec  = _approved_recipe(self.prod, size='none')
         RecipeItem.objects.create(
-            recipe=rec, inventory_item=self.ing, quantity=Decimal('30.000'),
+            recipe=self.rec, inventory_item=self.ing,
+            quantity=Decimal('30.000'),
         )
-        return rec
+        _no_packaging_rule(self.prod, size='none', order_type='dine_in')
+        _no_packaging_rule(self.prod, size='none', order_type='takeout')
 
-    def _make_dine_in_recipe(self):
-        rec = _approved_recipe(self.prod, size='none', scope='dine_in')
-        RecipeItem.objects.create(
-            recipe=rec, inventory_item=self.ing, quantity=Decimal('30.000'),
-        )
-        return rec
-
-    def _make_takeout_recipe(self):
-        rec = _approved_recipe(self.prod, size='none', scope='takeout')
-        RecipeItem.objects.create(
-            recipe=rec, inventory_item=self.ing, quantity=Decimal('30.000'),
-        )
-        return rec
-
-    def _make_rule(self, order_type):
-        return _no_packaging_rule(self.prod, size='none', order_type=order_type)
-
-    def test_all_scope_recipe_resolves_for_dine_in(self):
-        """'all' scope recipe is a valid match for dine_in order type."""
-        rec = self._make_all_scope_recipe()
-        self._make_rule('dine_in')
+    def test_recipe_resolves_for_dine_in(self):
         plan = resolve_plan(self.prod.pk, 'none', 'dine_in')
-        self.assertEqual(plan.recipe.pk, rec.pk)
+        self.assertEqual(plan.recipe.pk, self.rec.pk)
 
-    def test_all_scope_recipe_resolves_for_takeout(self):
-        """'all' scope recipe is a valid match for takeout order type."""
-        rec = self._make_all_scope_recipe()
-        self._make_rule('takeout')
+    def test_recipe_resolves_for_takeout(self):
         plan = resolve_plan(self.prod.pk, 'none', 'takeout')
-        self.assertEqual(plan.recipe.pk, rec.pk)
+        self.assertEqual(plan.recipe.pk, self.rec.pk)
 
-    def test_dine_in_scope_recipe_resolves_for_dine_in(self):
-        """'dine_in' scope recipe resolves for dine_in."""
-        rec = self._make_dine_in_recipe()
-        self._make_rule('dine_in')
-        plan = resolve_plan(self.prod.pk, 'none', 'dine_in')
-        self.assertEqual(plan.recipe.pk, rec.pk)
-
-    def test_takeout_scope_recipe_resolves_for_takeout(self):
-        """'takeout' scope recipe resolves for takeout."""
-        rec = self._make_takeout_recipe()
-        self._make_rule('takeout')
-        plan = resolve_plan(self.prod.pk, 'none', 'takeout')
-        self.assertEqual(plan.recipe.pk, rec.pk)
-
-    def test_dine_in_scope_recipe_does_not_resolve_for_takeout(self):
-        """A 'dine_in' scope recipe must NOT match a takeout request.
-        The takeout request would find zero candidates → RecipeMissingError."""
-        self._make_dine_in_recipe()
-        self._make_rule('takeout')
-        with self.assertRaises(RecipeMissingError):
-            resolve_plan(self.prod.pk, 'none', 'takeout')
-
-    def test_takeout_scope_recipe_does_not_resolve_for_dine_in(self):
-        """A 'takeout' scope recipe must NOT match a dine_in request."""
-        self._make_takeout_recipe()
-        self._make_rule('dine_in')
-        with self.assertRaises(RecipeMissingError):
-            resolve_plan(self.prod.pk, 'none', 'dine_in')
+    def test_both_order_types_use_the_same_recipe(self):
+        dine_in = resolve_plan(self.prod.pk, 'none', 'dine_in')
+        takeout = resolve_plan(self.prod.pk, 'none', 'takeout')
+        self.assertEqual(dine_in.recipe.pk, takeout.recipe.pk)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -299,7 +248,7 @@ class ResolvePlanFieldsTests(TestCase):
     def setUp(self):
         self.prod = _product()
         self.ing  = _ingredient(name=f'Coffee_{_uid()}')
-        self.rec  = _approved_recipe(self.prod, size='medium', scope='all',
+        self.rec  = _approved_recipe(self.prod, size='medium',
                                      revision=3)
         RecipeItem.objects.create(
             recipe=self.rec, inventory_item=self.ing, quantity=Decimal('18.000'),
@@ -384,7 +333,7 @@ class ResolvePlanDecimalPrecisionTests(TestCase):
         """Quantities in ResolvedPlanComponent must be exact Decimal values."""
         prod = _product()
         ing  = _ingredient()
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(
             recipe=rec, inventory_item=ing, quantity=Decimal('0.125'),
         )
@@ -398,7 +347,7 @@ class ResolvePlanDecimalPrecisionTests(TestCase):
         """quantity_per_unit × line.quantity must not lose precision."""
         prod = _product()
         ing  = _ingredient()
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(
             recipe=rec, inventory_item=ing, quantity=Decimal('3.333'),
         )
@@ -422,7 +371,7 @@ class ResolvePlanMultipleItemsTests(TestCase):
         ing1 = _ingredient(name=f'Coffee_{_uid()}')
         ing2 = _ingredient(name=f'Milk_{_uid()}')
         ing3 = _ingredient(name=f'Sugar_{_uid()}')
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing1, quantity=Decimal('18.000'))
         RecipeItem.objects.create(recipe=rec, inventory_item=ing2, quantity=Decimal('150.000'))
         RecipeItem.objects.create(recipe=rec, inventory_item=ing3, quantity=Decimal('5.000'))
@@ -439,7 +388,7 @@ class ResolvePlanMultipleItemsTests(TestCase):
     def test_multiple_packaging_items_all_in_components(self):
         prod    = _product()
         ing     = _ingredient()
-        rec     = _approved_recipe(prod, size='none', scope='all')
+        rec     = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing, quantity=Decimal('10.000'))
         profile = _approved_profile()
         p1 = _packaging_item(name=f'Cup_{_uid()}')
@@ -477,7 +426,7 @@ class ResolvePlanRecipeMissingTests(TestCase):
     def test_draft_only_recipe_raises_recipe_missing_error(self):
         """Only a draft recipe exists — drafts do not count (§I.2)."""
         Recipe.objects.create(
-            product=self.prod, size='none', order_type_scope='all',
+            product=self.prod, size='none',
             status=Recipe.STATUS_DRAFT, revision=1,
         )
         with self.assertRaises(RecipeMissingError):
@@ -486,7 +435,7 @@ class ResolvePlanRecipeMissingTests(TestCase):
     def test_retired_only_recipe_raises_recipe_missing_error(self):
         """Only a retired recipe exists — retired recipes do not count."""
         Recipe.objects.create(
-            product=self.prod, size='none', order_type_scope='all',
+            product=self.prod, size='none',
             status=Recipe.STATUS_RETIRED, revision=1,
         )
         with self.assertRaises(RecipeMissingError):
@@ -495,11 +444,11 @@ class ResolvePlanRecipeMissingTests(TestCase):
     def test_draft_and_retired_together_still_raises_recipe_missing_error(self):
         """Both draft AND retired — still no approved recipe."""
         Recipe.objects.create(
-            product=self.prod, size='none', order_type_scope='all',
+            product=self.prod, size='none',
             status=Recipe.STATUS_DRAFT, revision=1,
         )
         Recipe.objects.create(
-            product=self.prod, size='none', order_type_scope='all',
+            product=self.prod, size='none',
             status=Recipe.STATUS_RETIRED, revision=2,
         )
         with self.assertRaises(RecipeMissingError):
@@ -515,52 +464,6 @@ class ResolvePlanRecipeMissingTests(TestCase):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 17. Error: ambiguous recipe
-# ═════════════════════════════════════════════════════════════════════════════
-
-class ResolvePlanAmbiguousRecipeTests(TestCase):
-
-    def test_all_scope_plus_specific_scope_raises_ambiguous(self):
-        """
-        'all' scope AND 'dine_in' scope both approved for (product, size).
-        Rev 3 §I.2 RAISE AmbiguousRecipeError — §M.1: "ambiguous (all plus a specific scope)".
-        """
-        prod = _product()
-        ing  = _ingredient()
-        rec_all    = _approved_recipe(prod, size='none', scope='all', revision=1)
-        rec_dine   = _approved_recipe(prod, size='none', scope='dine_in', revision=1)
-        RecipeItem.objects.create(recipe=rec_all,  inventory_item=ing, quantity=Decimal('10.000'))
-        RecipeItem.objects.create(recipe=rec_dine, inventory_item=ing, quantity=Decimal('10.000'))
-        _no_packaging_rule(prod, size='none', order_type='dine_in')
-        with self.assertRaises(AmbiguousRecipeError) as ctx:
-            resolve_plan(prod.pk, 'none', 'dine_in')
-        err = ctx.exception
-        self.assertEqual(err.product_id, prod.pk)
-        self.assertEqual(err.size, 'none')
-        self.assertEqual(err.order_type, 'dine_in')
-        # Both matching recipe ids must be reported.
-        self.assertIn(rec_all.pk, err.matching_ids)
-        self.assertIn(rec_dine.pk, err.matching_ids)
-        self.assertEqual(len(err.matching_ids), 2)
-
-    def test_two_different_scope_specific_recipes_do_not_conflict_for_own_order_type(self):
-        """dine_in + takeout scopes for the same (product, size) are fine:
-        each resolves only for its own order_type."""
-        prod = _product()
-        ing  = _ingredient()
-        rec_d = _approved_recipe(prod, size='none', scope='dine_in', revision=1)
-        rec_t = _approved_recipe(prod, size='none', scope='takeout', revision=1)
-        RecipeItem.objects.create(recipe=rec_d, inventory_item=ing, quantity=Decimal('10.000'))
-        RecipeItem.objects.create(recipe=rec_t, inventory_item=ing, quantity=Decimal('10.000'))
-        _no_packaging_rule(prod, size='none', order_type='dine_in')
-        _no_packaging_rule(prod, size='none', order_type='takeout')
-        plan_d = resolve_plan(prod.pk, 'none', 'dine_in')
-        plan_t = resolve_plan(prod.pk, 'none', 'takeout')
-        self.assertEqual(plan_d.recipe.pk, rec_d.pk)
-        self.assertEqual(plan_t.recipe.pk, rec_t.pk)
-
-
-# ═════════════════════════════════════════════════════════════════════════════
 # 18. Error: packaging rule missing
 # ═════════════════════════════════════════════════════════════════════════════
 
@@ -570,7 +473,7 @@ class ResolvePlanPackagingRuleMissingTests(TestCase):
         """Approved recipe exists but no ProductPackagingRule → PackagingRuleMissingError."""
         prod = _product()
         ing  = _ingredient()
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing, quantity=Decimal('10.000'))
         # No ProductPackagingRule created.
         with self.assertRaises(PackagingRuleMissingError) as ctx:
@@ -584,7 +487,7 @@ class ResolvePlanPackagingRuleMissingTests(TestCase):
         """Rule for dine_in doesn't satisfy a takeout request."""
         prod = _product()
         ing  = _ingredient()
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing, quantity=Decimal('10.000'))
         _no_packaging_rule(prod, size='none', order_type='dine_in')  # only dine_in
         with self.assertRaises(PackagingRuleMissingError):
@@ -601,7 +504,7 @@ class ResolvePlanInactiveItemTests(TestCase):
         """Recipe item references inactive InventoryItem → InactiveItemError (§I.3)."""
         prod = _product()
         ing  = _ingredient(is_active=False)  # inactive
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing, quantity=Decimal('10.000'))
         _no_packaging_rule(prod, size='none', order_type='takeout')
         with self.assertRaises(InactiveItemError) as ctx:
@@ -616,7 +519,7 @@ class ResolvePlanInactiveItemTests(TestCase):
             name=f'WrongType_{_uid()}', item_type='packaging',
             base_unit='pcs', on_hand_quantity=Decimal('100.000'), is_active=True,
         )
-        rec = _approved_recipe(prod, size='none', scope='all')
+        rec = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=wrong_item,
                                   quantity=Decimal('1.000'))
         _no_packaging_rule(prod, size='none', order_type='takeout')
@@ -627,7 +530,7 @@ class ResolvePlanInactiveItemTests(TestCase):
         """Packaging profile item references inactive InventoryItem → InactiveItemError."""
         prod    = _product()
         ing     = _ingredient()
-        rec     = _approved_recipe(prod, size='none', scope='all')
+        rec     = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         profile = _approved_profile()
@@ -643,7 +546,7 @@ class ResolvePlanInactiveItemTests(TestCase):
         """Packaging profile item has item_type='ingredient' → InactiveItemError."""
         prod    = _product()
         ing     = _ingredient()
-        rec     = _approved_recipe(prod, size='none', scope='all')
+        rec     = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         profile  = _approved_profile()
@@ -663,7 +566,7 @@ class ResolvePlanInactiveItemTests(TestCase):
         """InactiveItemError.item is set for item-level failures."""
         prod = _product()
         ing  = _ingredient(is_active=False)
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         _no_packaging_rule(prod, size='none', order_type='takeout')
@@ -681,7 +584,7 @@ class ResolvePlanDraftRetiredProfileTests(TestCase):
     def _setup_with_profile_status(self, profile_status):
         prod = _product()
         ing  = _ingredient()
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         profile = PackagingProfile.objects.create(
@@ -792,12 +695,12 @@ class ResolvePlanIndependenceTests(TestCase):
         ing_a  = _ingredient(name=f'IngA_{_uid()}')
         ing_b  = _ingredient(name=f'IngB_{_uid()}')
 
-        rec_a = _approved_recipe(prod_a, size='none', scope='all')
+        rec_a = _approved_recipe(prod_a, size='none')
         RecipeItem.objects.create(recipe=rec_a, inventory_item=ing_a,
                                   quantity=Decimal('10.000'))
         _no_packaging_rule(prod_a, size='none', order_type='dine_in')
 
-        rec_b = _approved_recipe(prod_b, size='none', scope='all')
+        rec_b = _approved_recipe(prod_b, size='none')
         RecipeItem.objects.create(recipe=rec_b, inventory_item=ing_b,
                                   quantity=Decimal('20.000'))
         _no_packaging_rule(prod_b, size='none', order_type='dine_in')
@@ -813,26 +716,10 @@ class ResolvePlanIndependenceTests(TestCase):
         """A recipe for size='small' does not satisfy size='medium' resolution."""
         prod   = _product()
         ing    = _ingredient()
-        rec_sm = _approved_recipe(prod, size='small', scope='all')
+        rec_sm = _approved_recipe(prod, size='small')
         RecipeItem.objects.create(recipe=rec_sm, inventory_item=ing,
                                   quantity=Decimal('15.000'))
         _no_packaging_rule(prod, size='small', order_type='takeout')
         # No recipe for size='medium'
         with self.assertRaises(RecipeMissingError):
             resolve_plan(prod.pk, 'medium', 'takeout')
-
-    def test_ambiguous_error_carries_correct_matching_ids(self):
-        """AmbiguousRecipeError.matching_ids contains exactly the two conflicting pks."""
-        prod = _product()
-        ing  = _ingredient()
-        rec1 = _approved_recipe(prod, size='none', scope='all', revision=1)
-        rec2 = _approved_recipe(prod, size='none', scope='dine_in', revision=1)
-        RecipeItem.objects.create(recipe=rec1, inventory_item=ing,
-                                  quantity=Decimal('5.000'))
-        RecipeItem.objects.create(recipe=rec2, inventory_item=ing,
-                                  quantity=Decimal('5.000'))
-        _no_packaging_rule(prod, size='none', order_type='dine_in')
-        with self.assertRaises(AmbiguousRecipeError) as ctx:
-            resolve_plan(prod.pk, 'none', 'dine_in')
-        err = ctx.exception
-        self.assertCountEqual(err.matching_ids, [rec1.pk, rec2.pk])

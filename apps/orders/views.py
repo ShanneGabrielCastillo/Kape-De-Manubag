@@ -143,6 +143,12 @@ def cart_view(request):
             continue
         changed = False
         live_price = product.get_price_for_size(item.size)
+        if live_price is None:
+            # The product no longer prices this size (e.g. a beverage's Small
+            # price was cleared). The size is unavailable, and unit_price is
+            # NOT NULL, so the stale line cannot stay in the cart.
+            item.delete()
+            continue
         if item.unit_price != live_price:
             item.unit_price = live_price
             changed = True
@@ -185,6 +191,13 @@ def add_to_cart(request, product_id):
             return JsonResponse({'success': False, 'error': message})
         messages.error(request, message)
         return redirect('menu:index')
+
+    # A size the product does not price must never reach the cart: the menu
+    # hides it, but a crafted/stale POST could otherwise request it. Beverages
+    # without a Small price have no 'none' (Regular) size.
+    from apps.menu.views import configured_sizes_for_product  # noqa: E402
+    if size not in configured_sizes_for_product(product):
+        return _reject(f'{product.name} is not available in that size.')
 
     # Server-side availability guard (the menu already disables the button,
     # but a stale page or a direct request must never add an unorderable
@@ -567,6 +580,16 @@ def checkout_view(request):
                             raise ValueError(
                                 f'Invalid size "{cart_item.size}" for '
                                 f'"{live_product.name}".'
+                            )
+                        # The product must still price this size (e.g. a
+                        # beverage's Small price was cleared while the item
+                        # sat in the cart).
+                        from apps.menu.views import configured_sizes_for_product  # noqa: E402
+                        if cart_item.size not in configured_sizes_for_product(
+                                live_product):
+                            raise ValueError(
+                                f'Size "{cart_item.size}" is no longer '
+                                f'available for "{live_product.name}".'
                             )
 
                         # Authoritative price: always read from the live product

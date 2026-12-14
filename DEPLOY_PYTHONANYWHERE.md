@@ -280,7 +280,7 @@ Run through each item after deployment:
 - [ ] Staff management page loads
 - [ ] Product management — add/edit/delete works
 - [ ] Category management — packaging flag works
-- [ ] System Settings page (`/dashboard/settings/`) works
+- [ ] GCash Settings page (`/dashboard/settings/gcash/`) works
 - [ ] Django admin (`/admin/`) loads with correct styling
 
 ### Security

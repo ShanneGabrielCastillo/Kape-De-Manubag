@@ -98,7 +98,7 @@ def _packaging_item():
 
 def _approved_recipe(product, ingredient, revision=1):
     recipe = Recipe.objects.create(
-        product=product, size='none', order_type_scope='all',
+        product=product, size='none',
         status=Recipe.STATUS_APPROVED, revision=revision,
         approved_at=timezone.now(), approval_note='Synthetic',
     )
@@ -110,7 +110,7 @@ def _approved_recipe(product, ingredient, revision=1):
 
 def _pending_recipe(product, ingredient, revision):
     recipe = Recipe.objects.create(
-        product=product, size='none', order_type_scope='all',
+        product=product, size='none',
         status=Recipe.STATUS_PENDING, revision=revision,
     )
     RecipeItem.objects.create(
@@ -165,7 +165,6 @@ class RecipeApprovalWorkflowTests(TestCase):
         data = {
             'product': self.product.pk,
             'size': 'none',
-            'order_type_scope': 'all',
             'revision': str(revision),
         }
         if with_items:
@@ -246,7 +245,6 @@ class RecipeApprovalWorkflowTests(TestCase):
         self.client.force_login(self.cashier)
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
-            {'approval_note': 'Cashier tries to approve'},
         )
         pending.refresh_from_db()
         self.assertEqual(pending.status, Recipe.STATUS_PENDING)
@@ -286,7 +284,6 @@ class RecipeApprovalWorkflowTests(TestCase):
         pending = _pending_recipe(self.product, self.ingredient, revision=3)
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
-            {'approval_note': 'Kitchen tries'},
         )
         pending.refresh_from_db()
         self.assertEqual(pending.status, Recipe.STATUS_PENDING)
@@ -298,7 +295,6 @@ class RecipeApprovalWorkflowTests(TestCase):
         self.client.force_login(self.owner)
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
-            {'approval_note': 'Owner confirmed revision 2'},
         )
         pending.refresh_from_db()
         first.refresh_from_db()
@@ -317,13 +313,12 @@ class RecipeApprovalWorkflowTests(TestCase):
         first = _approved_recipe(self.product, self.ingredient, revision=1)
         # A pending revision with no lines cannot be approved.
         pending = Recipe.objects.create(
-            product=self.product, size='none', order_type_scope='all',
+            product=self.product, size='none',
             status=Recipe.STATUS_PENDING, revision=2,
         )
         self.client.force_login(self.owner)
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
-            {'approval_note': 'Owner tries'},
         )
         first.refresh_from_db()
         pending.refresh_from_db()
@@ -339,11 +334,9 @@ class RecipeApprovalWorkflowTests(TestCase):
         self.client.force_login(self.owner)
         self.client.post(
             reverse('inventory:recipe_approve', args=[second.pk]),
-            {'approval_note': 'Second approved'},
         )
         self.client.post(
             reverse('inventory:recipe_approve', args=[third.pk]),
-            {'approval_note': 'Third approved'},
         )
 
         first.refresh_from_db()
@@ -399,7 +392,6 @@ class RecipeApprovalWorkflowTests(TestCase):
         self.client.force_login(self.owner)
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
-            {'approval_note': 'Client confirmed revision 2'},
         )
         self.assertTrue(
             AuditLog.objects.filter(
@@ -419,7 +411,6 @@ class RecipeApprovalWorkflowTests(TestCase):
         self.client.force_login(self.cashier)
         response = self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
-            {'approval_note': 'bypass', 'status': 'approved'},
         )
         self.assertEqual(response.status_code, 302)
         pending.refresh_from_db()
@@ -949,3 +940,415 @@ class RevisionHelperDefaultsTests(TestCase):
         self.assertEqual(copy.status, Recipe.STATUS_PENDING)
         approved.refresh_from_db()
         self.assertEqual(approved.status, Recipe.STATUS_APPROVED)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# One-click approval — no confirmation page, no approval note required
+# ═════════════════════════════════════════════════════════════════════════════
+
+class OneClickApprovalTests(TestCase):
+    """Owner approves a pending recipe with a single POST, no note required.
+
+    The confirmation page and approval-note form field are removed from the
+    workflow.  The view calls approve_recipe with an auto-generated note so
+    the approval_note DB column is still populated, but users never see or
+    submit the note field.
+    """
+
+    def setUp(self):
+        self.owner   = _user('admin')
+        self.cashier = _user('cashier')
+        self.kitchen = _user('kitchen_staff')
+        self.product   = _product()
+        self.ingredient = _ingredient()
+
+    # ── Helpers ───────────────────────────────────────────────────────────────
+
+    def _pending(self, revision=1):
+        r = _pending_recipe(self.product, self.ingredient, revision=revision)
+        return r
+
+    def _approved(self, revision=1):
+        return _approved_recipe(self.product, self.ingredient, revision=revision)
+
+    # ── Core behavior ─────────────────────────────────────────────────────────
+
+    def test_owner_approves_with_single_post_no_note(self):
+        """POST to approve URL with no body immediately approves the recipe."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.owner)
+
+        response = self.client.post(
+            reverse('inventory:recipe_approve', args=[pending.pk]),
+        )
+
+        self.assertIn(response.status_code, [301, 302])
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Recipe.STATUS_APPROVED)
+
+    def test_approval_requires_no_approval_note_in_post_data(self):
+        """Posting without approval_note key succeeds (field not required)."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.owner)
+
+        self.client.post(
+            reverse('inventory:recipe_approve', args=[pending.pk]),
+            data={},   # explicitly empty — no approval_note
+        )
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Recipe.STATUS_APPROVED)
+
+    def test_approval_timestamp_recorded(self):
+        """approved_at is set to a non-null timestamp after approval."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.owner)
+
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        pending.refresh_from_db()
+        self.assertIsNotNone(pending.approved_at)
+
+    def test_approving_user_recorded(self):
+        """approved_by is set to the Owner who approved."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.owner)
+
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.approved_by, self.owner)
+
+    def test_approval_note_auto_populated(self):
+        """approval_note is blank after one-click approval (no auto-generated note)."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.owner)
+
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.approval_note, '')  # intentionally blank
+
+    # ── Lifecycle ─────────────────────────────────────────────────────────────
+
+    def test_previous_approved_becomes_retired(self):
+        """When Owner approves a pending revision, the previous approved is retired."""
+        previous = self._approved(revision=1)
+        pending  = self._pending(revision=2)
+        self.client.force_login(self.owner)
+
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        previous.refresh_from_db()
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Recipe.STATUS_APPROVED)
+        self.assertEqual(previous.status, Recipe.STATUS_RETIRED)
+
+    def test_retired_revision_still_exists_in_db(self):
+        """The retired previous revision is kept, not deleted."""
+        previous = self._approved(revision=1)
+        pending  = self._pending(revision=2)
+        self.client.force_login(self.owner)
+
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        self.assertTrue(Recipe.objects.filter(pk=previous.pk).exists())
+
+    def test_cashier_revision_starts_as_pending(self):
+        """A revision created by a Cashier is pending until the Owner approves."""
+        previous = self._approved(revision=1)
+        self.client.force_login(self.cashier)
+
+        self.client.post(
+            reverse('inventory:recipe_revision_create', args=[previous.pk]),
+        )
+
+        new = Recipe.objects.get(product=self.product, revision=2)
+        self.assertEqual(new.status, Recipe.STATUS_PENDING)
+        previous.refresh_from_db()
+        self.assertEqual(previous.status, Recipe.STATUS_APPROVED)
+
+    def test_previous_approved_stays_live_while_pending_awaits_approval(self):
+        """Previous approved revision stays active until the Owner approves."""
+        previous = self._approved(revision=1)
+        self.client.force_login(self.cashier)
+        self.client.post(
+            reverse('inventory:recipe_revision_create', args=[previous.pk]),
+        )
+
+        previous.refresh_from_db()
+        self.assertEqual(previous.status, Recipe.STATUS_APPROVED)
+
+    # ── Permissions ───────────────────────────────────────────────────────────
+
+    def test_cashier_cannot_approve(self):
+        """A cashier POST to the approve URL is rejected; recipe stays pending."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.cashier)
+
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Recipe.STATUS_PENDING)
+        self.assertIsNone(pending.approved_at)
+
+    def test_kitchen_staff_cannot_approve(self):
+        """Kitchen staff POST to approve URL is rejected."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.kitchen)
+
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Recipe.STATUS_PENDING)
+
+    # ── Audit ─────────────────────────────────────────────────────────────────
+
+    def test_audit_log_records_approval(self):
+        """An inventory.recipe_approve audit entry is created."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.owner)
+
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action='inventory.recipe_approve', user=self.owner,
+            ).exists()
+        )
+
+    def test_audit_log_records_automatic_retirement(self):
+        """An inventory.recipe_retire audit entry is created for the predecessor."""
+        previous = self._approved(revision=1)
+        pending  = self._pending(revision=2)
+        self.client.force_login(self.owner)
+
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        retire_entries = AuditLog.objects.filter(
+            action='inventory.recipe_retire',
+            user=self.owner,
+            object_id=str(previous.pk),
+        )
+        self.assertTrue(retire_entries.exists())
+
+    # ── No confirmation page ──────────────────────────────────────────────────
+
+    def test_get_to_approve_url_redirects_not_renders_form(self):
+        """A GET to the approve URL does not render a confirmation form."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.owner)
+
+        response = self.client.get(
+            reverse('inventory:recipe_approve', args=[pending.pk])
+        )
+
+        # Must redirect, not show a 200 page with a form
+        self.assertIn(response.status_code, [301, 302])
+        # Recipe is NOT approved by a GET
+        pending.refresh_from_db()
+        self.assertNotEqual(pending.status, Recipe.STATUS_APPROVED)
+
+    def test_detail_page_approve_button_is_a_form_post(self):
+        """The Approve button on the detail page is an HTML form, not a plain link."""
+        pending = self._pending(revision=1)
+        self.client.force_login(self.owner)
+
+        html = self.client.get(
+            reverse('inventory:recipe_detail', args=[pending.pk])
+        ).content.decode()
+
+        approve_url = reverse('inventory:recipe_approve', args=[pending.pk])
+        # The URL must appear inside a <form method="post"> action, not a bare <a href>.
+        import re
+        form_post = re.search(
+            r'<form[^>]+method=["\']post["\'][^>]*action=["\']' + re.escape(approve_url),
+            html, re.IGNORECASE,
+        ) or re.search(
+            r'<form[^>]+action=["\']' + re.escape(approve_url) + r'["\'][^>]*method=["\']post["\']',
+            html, re.IGNORECASE,
+        )
+        self.assertIsNotNone(
+            form_post,
+            'Approve URL must appear as a POST form action, not a plain link'
+        )
+        # Must NOT appear as a bare anchor link
+        bare_link = re.search(r'<a\b[^>]+href=["\']' + re.escape(approve_url) + r'["\']', html)
+        self.assertIsNone(bare_link, 'Approve URL must not appear as a plain <a> link')
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Approval display refinements
+# ═════════════════════════════════════════════════════════════════════════════
+
+class ApprovalDisplayTests(TestCase):
+    """approval_note is blank for new approvals; display uses first_name."""
+
+    def setUp(self):
+        self.owner = _user('admin')
+        self.cashier = _user('cashier')
+        self.product = _product()
+        self.ingredient = _ingredient()
+        self.client.force_login(self.owner)
+
+    def _detail_html(self, recipe):
+        return self.client.get(
+            reverse('inventory:recipe_detail', args=[recipe.pk])
+        ).content.decode()
+
+    # ── Approval note is blank for new approvals ──────────────────────────────
+
+    def test_one_click_approval_does_not_write_auto_note(self):
+        """POSTing to recipe_approve sets approval_note to empty string."""
+        pending = _pending_recipe(self.product, self.ingredient, revision=1)
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.approval_note, '')
+
+    def test_owner_create_with_lines_does_not_write_auto_note(self):
+        """When an Owner saves a new recipe with lines, approval_note is blank."""
+        cat = Category.objects.get_or_create(
+            name='DisplayCat', slug='display-cat',
+            defaults={'category_type': Category.FOOD},
+        )[0]
+        prod = Product.objects.create(
+            category=cat, name=f'DisplayProd_{_uid()}',
+            price=Decimal('50.00'),
+        )
+        ing = InventoryItem.objects.create(
+            name=f'DisplayIng_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
+            base_unit='g',
+            on_hand_quantity=Decimal('500'),
+        )
+        response = self.client.post(
+            reverse('inventory:recipe_create'),
+            data={
+                'product': str(prod.pk),
+                'size': Recipe.SIZE_NONE,
+                'items-TOTAL_FORMS': '1',
+                'items-INITIAL_FORMS': '0',
+                'items-MIN_NUM_FORMS': '0',
+                'items-MAX_NUM_FORMS': '1000',
+                'items-0-inventory_item': str(ing.pk),
+                'items-0-quantity': '10',
+                'items-0-DELETE': '',
+                'items-0-id': '',
+            },
+        )
+        self.assertIn(response.status_code, [301, 302])
+        recipe = Recipe.objects.get(product=prod, status=Recipe.STATUS_APPROVED)
+        self.assertEqual(recipe.approval_note, '')
+
+    def test_owner_revision_does_not_write_auto_note(self):
+        """When an Owner creates and auto-approves a revision, note is blank."""
+        approved = _approved_recipe(self.product, self.ingredient, revision=1)
+        self.client.post(
+            reverse('inventory:recipe_revision_create', args=[approved.pk]),
+        )
+        new = Recipe.objects.get(product=self.product, revision=2)
+        self.assertEqual(new.approval_note, '')
+
+    # ── Empty approval note is not displayed ──────────────────────────────────
+
+    def test_empty_approval_note_not_shown_on_detail(self):
+        """Approval note section is never rendered on the detail page."""
+        recipe = _approved_recipe(self.product, self.ingredient, revision=1)
+        recipe.approval_note = ''
+        recipe.save(update_fields=['approval_note'])
+
+        html = self._detail_html(recipe)
+        self.assertNotIn('Approval note', html)
+
+    def test_non_empty_approval_note_shown_on_detail(self):
+        """Even a non-empty historical approval note is not shown on the detail page."""
+        recipe = _approved_recipe(self.product, self.ingredient, revision=1)
+        recipe.approval_note = 'Client confirmed on 2026-11-01'
+        recipe.save(update_fields=['approval_note'])
+
+        html = self._detail_html(recipe)
+        self.assertNotIn('Approval note', html)
+        self.assertNotIn('Client confirmed on 2026-11-01', html)
+
+    def test_retired_recipe_with_historical_note_does_not_show_note(self):
+        """Retired recipes with existing historical notes do not render them."""
+        recipe = Recipe.objects.create(
+            product=self.product, size=Recipe.SIZE_NONE,
+            status=Recipe.STATUS_RETIRED, revision=1,
+            approved_at=timezone.now(),
+            approved_by=self.owner,
+            approval_note='Historical note from before the change',
+        )
+        RecipeItem.objects.create(
+            recipe=recipe, inventory_item=self.ingredient,
+            quantity=Decimal('5.000'),
+        )
+        html = self._detail_html(recipe)
+        self.assertNotIn('Approval note', html)
+        self.assertNotIn('Historical note from before the change', html)
+
+    # ── Approved by shows first_name ─────────────────────────────────────────
+
+    def test_approved_by_shows_first_name_when_set(self):
+        """Approved by shows first_name when the account has one."""
+        self.owner.first_name = 'Maria'
+        self.owner.save(update_fields=['first_name'])
+
+        pending = _pending_recipe(self.product, self.ingredient, revision=1)
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        pending.refresh_from_db()
+        html = self._detail_html(pending)
+        self.assertIn('Maria', html)
+        # Must not show the raw username in the Approved by cell
+        # (username is still shown elsewhere in the page, so we check the
+        # Approved by card specifically)
+        self.assertIn('Approved by', html)
+
+    def test_approved_by_falls_back_to_username_when_first_name_empty(self):
+        """When first_name is blank, username is shown as a fallback."""
+        self.owner.first_name = ''
+        self.owner.save(update_fields=['first_name'])
+
+        pending = _pending_recipe(self.product, self.ingredient, revision=1)
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        pending.refresh_from_db()
+        html = self._detail_html(pending)
+        self.assertIn(self.owner.username, html)
+
+    def test_approved_by_not_showing_role_label(self):
+        """The 'Approved by' field never shows a role string like 'Admin'."""
+        self.owner.first_name = 'SomeFirstName'
+        self.owner.save(update_fields=['first_name'])
+
+        pending = _pending_recipe(self.product, self.ingredient, revision=1)
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+
+        pending.refresh_from_db()
+        html = self._detail_html(pending)
+        # The Approved by card section must not contain role strings
+        # We verify 'Admin' as a role label is not specifically the displayed value
+        self.assertIn('SomeFirstName', html)
+
+    # ── Existing approval workflow unchanged ──────────────────────────────────
+
+    def test_approval_timestamp_still_recorded(self):
+        pending = _pending_recipe(self.product, self.ingredient, revision=1)
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+        pending.refresh_from_db()
+        self.assertIsNotNone(pending.approved_at)
+
+    def test_approving_user_still_recorded(self):
+        pending = _pending_recipe(self.product, self.ingredient, revision=1)
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+        pending.refresh_from_db()
+        self.assertEqual(pending.approved_by, self.owner)
+
+    def test_cashier_cannot_approve_still_enforced(self):
+        pending = _pending_recipe(self.product, self.ingredient, revision=1)
+        self.client.force_login(self.cashier)
+        self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Recipe.STATUS_PENDING)

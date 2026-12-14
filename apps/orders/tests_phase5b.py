@@ -781,7 +781,6 @@ def _approved_recipe(product, size='none', scope='all',
     r = Recipe.objects.create(
         product=product,
         size=size,
-        order_type_scope=scope,
         status=Recipe.STATUS_APPROVED,
         revision=revision,
         approved_by=approver,

@@ -77,7 +77,13 @@
               {% if product.has_sizes %}
               <div style="margin-top:8px">
                 <select class="form-control size-selector" id="size-select-{{ product.pk }}" data-product-id="{{ product.pk }}" data-url="{% url 'menu:product_price' product.pk %}" style="font-size:0.8rem;padding:6px 10px">
-                  <option value="none">Regular — ₱{{ product.price }}</option>
+                  {# The base price is the Small size for beverages (same     #}
+                  {# mapping as the product and recipe forms) and Regular for #}
+                  {# food/meal products. The card is grouped under its own    #}
+                  {# category, so cat.category_type is the product's type.    #}
+                  {# Only priced sizes are offered; a beverage without a     #}
+                  {# Small price simply has no Small option.                  #}
+                  {% if product.price is not None %}<option value="none">{% if cat.category_type == 'drink' %}Small{% else %}Regular{% endif %} — ₱{{ product.price }}</option>{% endif %}
                   {% if product.price_medium %}<option value="medium">Medium — ₱{{ product.price_medium }}</option>{% endif %}
                   {% if product.price_large %}<option value="large">Large — ₱{{ product.price_large }}</option>{% endif %}
                   {% if product.price_hot %}<option value="hot">Hot — ₱{{ product.price_hot }}</option>{% endif %}
@@ -86,7 +92,7 @@
               {% endif %}
             </div>
             <div class="product-card-footer">
-              <span class="product-price" id="price-{{ product.pk }}">₱{{ product.price }}</span>
+              <span class="product-price" id="price-{{ product.pk }}">₱{% if product.price is not None %}{{ product.price }}{% elif product.price_medium is not None %}{{ product.price_medium }}{% else %}{{ product.price_large }}{% endif %}</span>
               {# Phase 8B/7D-2B: availability derives from the ingredient    #}
               {# ledger (server-driven unavailable list) — the legacy        #}
               {# stock_quantity card branch was removed (unreachable since   #}
@@ -97,7 +103,7 @@
               <form class="add-to-cart-form" action="{% url 'orders:add_to_cart' product.pk %}" method="post" style="display:inline">
                 {% csrf_token %}
                 <input type="hidden" name="quantity" value="1">
-                <input type="hidden" name="size" id="size-input-{{ product.pk }}" value="none">
+                <input type="hidden" name="size" id="size-input-{{ product.pk }}" value="{% if product.price is not None %}none{% elif product.price_medium is not None %}medium{% else %}large{% endif %}">
                 <button type="submit" class="add-btn" title="Add to cart">+</button>
               </form>
               {% endif %}

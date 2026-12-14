@@ -95,12 +95,15 @@ def menu_index(request):
 def configured_sizes_for_product(product):
     """Size identifiers actually configured for this product.
 
-    Existing identifiers only (no invented sizes): every product has the
-    'none' (base-price) size; sized products add the sizes they price
-    (medium / large / hot) — the same set the menu card renders."""
+    Existing identifiers only (no invented sizes): the 'none' (base-price)
+    size exists when the product prices it; sized products add the sizes
+    they price (medium / large / hot) — the same set the menu card renders.
+    A beverage without a Small price has no 'none' size."""
     if not product.has_sizes:
         return ['none']
-    sizes = ['none']
+    sizes = []
+    if product.price is not None:
+        sizes.append('none')
     if product.price_medium:
         sizes.append('medium')
     if product.price_large:

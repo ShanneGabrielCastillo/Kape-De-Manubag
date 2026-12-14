@@ -84,6 +84,18 @@ md.txt
 me.txt
 mig_dry*.txt
 test_6a5_output.txt
+# Local database backups and generated test artifacts
+.backups/
+.test-media/
+home/
+
+# Local secrets and environment backups
+.kdm-local-env
+env.backup
+
+# Python generated files
+__pycache__/
+*.py[cod]
 
 # Local UI debugging screenshots
 final_*.png

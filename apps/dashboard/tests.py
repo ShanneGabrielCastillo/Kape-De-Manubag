@@ -1117,7 +1117,6 @@ ALL_NAV_LABELS = [
     'Stock Movements',
     'Sales Reports',
     'Staff Accounts',
-    'Settings',
     'GCash Settings',
     'Activity Log',
     'Finance',
@@ -1139,6 +1138,36 @@ def _active_labels(html: str) -> list[str]:
         if re.search(pattern, html, re.DOTALL):
             found.append(label)
     return found
+
+
+def _sidebar_icon(html: str, label: str) -> str | None:
+    """Return the data-lucide icon name inside the <a> for ``label``."""
+    match = re.search(
+        r'<a\b[^>]*\baria-label="' + re.escape(label) + r'"[^>]*>.*?</a>',
+        html, re.DOTALL,
+    )
+    if not match:
+        return None
+    icon = re.search(r'data-lucide="([^"]+)"', match.group(0))
+    return icon.group(1) if icon else None
+
+
+class SidebarIconTests(TestCase):
+    """Products and Packaging Inventory use different sidebar icons."""
+
+    def setUp(self):
+        self.admin = CustomUser.objects.create_user(
+            username='icon_admin', password=PASSWORD, role='admin',
+        )
+        self.client.force_login(self.admin)
+
+    def test_products_uses_boxes_icon(self):
+        html = self.client.get(reverse('dashboard:index')).content.decode()
+        self.assertEqual(_sidebar_icon(html, 'Products'), 'boxes')
+
+    def test_packaging_inventory_keeps_package_icon(self):
+        html = self.client.get(reverse('dashboard:index')).content.decode()
+        self.assertEqual(_sidebar_icon(html, 'Packaging Inventory'), 'package')
 
 
 class SidebarNavigationActiveStateTests(TestCase):
@@ -1175,12 +1204,19 @@ class SidebarNavigationActiveStateTests(TestCase):
             reverse('dashboard:index'), 'Dashboard',
         )
 
-    # ── Settings (the critical overlap cases) ─────────────────────────────
+    # ── Settings (the critical overlap case) ────────────────────────────────
 
-    def test_settings_activates_only_settings(self):
-        self._assert_only_active(
-            reverse('dashboard:system_settings'), 'Settings',
-        )
+    def test_settings_menu_item_is_removed(self):
+        """The general System Settings entry is gone from the sidebar."""
+        response = self.client.get(reverse('dashboard:index'))
+        html = response.content.decode()
+        self.assertNotIn('aria-label="Settings"', html)
+        self.assertNotIn('dashboard:system_settings', html)
+
+    def test_removed_system_settings_url_returns_404(self):
+        """The old System Settings URL no longer opens a page."""
+        response = self.client.get('/dashboard/settings/')
+        self.assertEqual(response.status_code, 404)
 
     def test_gcash_settings_activates_only_gcash_settings(self):
         """The main regression: GCash Settings must NOT also activate
@@ -1255,10 +1291,10 @@ class SidebarNavigationActiveStateTests(TestCase):
 
     # ── Navigation sequence regression ────────────────────────────────────
 
-    def test_navigation_sequence_settings_to_gcash(self):
-        """Navigating Settings → GCash Settings must shift active correctly."""
-        response = self.client.get(reverse('dashboard:system_settings'))
-        self.assertEqual(_active_labels(response.content.decode()), ['Settings'])
+    def test_navigation_sequence_dashboard_to_gcash(self):
+        """Navigating Dashboard → GCash Settings must shift active correctly."""
+        response = self.client.get(reverse('dashboard:index'))
+        self.assertEqual(_active_labels(response.content.decode()), ['Dashboard'])
 
         response = self.client.get(reverse('dashboard:gcash_settings'))
         self.assertEqual(_active_labels(response.content.decode()), ['GCash Settings'])
@@ -1275,7 +1311,6 @@ class SidebarNavigationActiveStateTests(TestCase):
         """Full navigation sequence: every page activates only its own item."""
         sequence = [
             (reverse('dashboard:index'),           'Dashboard'),
-            (reverse('dashboard:system_settings'), 'Settings'),
             (reverse('dashboard:gcash_settings'),  'GCash Settings'),
             (reverse('dashboard:index'),           'Dashboard'),
             (reverse('orders:order_list'),         'Order Management'),

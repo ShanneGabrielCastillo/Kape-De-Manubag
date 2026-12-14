@@ -81,7 +81,7 @@ class ProductListStockActionTests(TestCase):
             base_unit='g', on_hand_quantity=Decimal(str(on_hand)),
         )
         recipe = Recipe.objects.create(
-            product=product, size='none', order_type_scope=Recipe.SCOPE_ALL,
+            product=product, size='none',
             status=Recipe.STATUS_APPROVED, revision=1,
             approved_at=timezone.now(), approval_note='P4 fixture',
         )

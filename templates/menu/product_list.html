@@ -307,7 +307,7 @@
         <tr {% if not product.is_active %}style="opacity:.65"{% endif %}
             data-product-id="{{ product.pk }}"
             data-name="{{ product.name|escape }}"
-            data-price="₱{{ product.price }}"
+            data-price="{{ product.listing_price_display }}"
             data-category="{{ product.category.name|escape }}"
             data-tracking-mode="{{ product.inventory_tracking_mode }}"
             data-is-active="{{ product.is_active|yesno:'true,false' }}"
@@ -330,7 +330,7 @@
             </div>
           </td>
           <td>{{ product.category.name }}</td>
-          <td style="font-weight:700;color:var(--caramel)">₱{{ product.price }}</td>
+          <td style="font-weight:700;color:var(--caramel)">{{ product.listing_price_display }}</td>
           <td>
             <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-start">
               <span class="badge {% if product.is_active %}badge-ready{% else %}badge-cancelled{% endif %}">

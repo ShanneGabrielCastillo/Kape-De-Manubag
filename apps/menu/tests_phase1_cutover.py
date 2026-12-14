@@ -119,7 +119,7 @@ def _configure(product, quantities=None, on_hand='1000.000',
     recipes = {}
     for size in sizes:
         recipe = Recipe.objects.create(
-            product=product, size=size, order_type_scope='all',
+            product=product, size=size,
             status=Recipe.STATUS_APPROVED, revision=1,
             approved_at=timezone.now(), approval_note='Phase 1 test approval',
         )
@@ -739,26 +739,26 @@ class ReadinessRuleRegressionTests(TestCase):
         self.assertFalse(
             _check(report, 'no_outstanding_reservations').passed)
 
-    def test_mixed_scope_ambiguity_blocks(self):
-        # An approved scope='all' recipe AND an approved scope='dine_in'
-        # recipe for the same size match the same (size, dine_in) slot —
-        # resolve_plan() must never have to guess, so the readiness check
-        # counts two applicable recipes and blocks.
+    def test_second_approved_recipe_for_the_same_size_is_rejected(self):
+        # One approved recipe covers both order types. The DB partial unique
+        # constraint stops a second approved recipe for the same size, so the
+        # readiness check can never see an ambiguous pair.
+        from django.db import IntegrityError, transaction
+
         product = _product()
-        _configure(product)
         Recipe.objects.create(
             product=product, size='none',
-            order_type_scope=Recipe.SCOPE_DINE_IN,
             status=Recipe.STATUS_APPROVED, revision=1,
-            approved_at=timezone.now(), approval_note='Phase 1.1 ambiguity',
+            approved_at=timezone.now(), approval_note='Phase 1.1 first recipe',
         )
-
-        report = assess_cutover_readiness(product)
-
-        self.assertFalse(report.eligible)
-        recipes_check = _check(report, 'approved_recipes')
-        self.assertFalse(recipes_check.passed)
-        self.assertIn('2 matching approved recipes', recipes_check.detail)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Recipe.objects.create(
+                    product=product, size='none',
+                    status=Recipe.STATUS_APPROVED, revision=2,
+                    approved_at=timezone.now(),
+                    approval_note='Phase 1.1 duplicate',
+                )
 
     def test_open_order_statuses_block_individually(self):
         # Each of the three live workflow statuses blocks on its own,

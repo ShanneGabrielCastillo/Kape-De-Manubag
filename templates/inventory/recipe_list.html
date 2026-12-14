@@ -13,18 +13,11 @@
   </a>
 </div>
 
-{% if messages %}
-  {% for message in messages %}
-  <div class="alert alert-{{ message.tags }}" role="alert">{{ message }}</div>
-  {% endfor %}
-{% endif %}
-
 <div class="card" style="margin-bottom:1rem">
   <form method="get" style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;padding:1rem">
     <input type="text" name="q" value="{{ q }}" placeholder="Search by product name…" class="form-control" style="max-width:240px" aria-label="Search">
     <select name="status" class="form-control" style="max-width:160px" aria-label="Filter by status">
       <option value="">All Statuses</option>
-      <option value="draft"    {% if status_filter == 'draft'    %}selected{% endif %}>Draft</option>
       <option value="pending"  {% if status_filter == 'pending'  %}selected{% endif %}>Needs Approval</option>
       <option value="approved" {% if status_filter == 'approved' %}selected{% endif %}>Approved</option>
       <option value="retired"  {% if status_filter == 'retired'  %}selected{% endif %}>Retired</option>
@@ -41,7 +34,6 @@
         <tr>
           <th data-role="primary">Product</th>
           <th>Size</th>
-          <th>Scope</th>
           <th>Rev</th>
           <th>Status</th>
           <th>Approved by</th>
@@ -53,7 +45,6 @@
         <tr>
           <td style="font-weight:600">{{ recipe.product.name }}</td>
           <td>{{ recipe.get_size_display }}</td>
-          <td>{{ recipe.get_order_type_scope_display }}</td>
           <td>{{ recipe.revision }}</td>
           <td>
             {% if recipe.status == 'approved' %}
@@ -71,9 +62,11 @@
             <div style="display:flex;gap:.35rem;flex-wrap:wrap">
               <a href="{% url 'inventory:recipe_detail' recipe.pk %}" class="btn btn-sm btn-outline">View</a>
               {% if recipe.status == 'draft' or recipe.status == 'pending' %}
-                <a href="{% url 'inventory:recipe_edit' recipe.pk %}" class="btn btn-sm btn-outline">Edit</a>
                 {% if user.is_admin_user %}
-                <a href="{% url 'inventory:recipe_approve' recipe.pk %}" class="btn btn-sm btn-primary">Approve</a>
+                <form method="post" action="{% url 'inventory:recipe_approve' recipe.pk %}" style="display:inline">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-sm btn-primary">Approve</button>
+                </form>
                 <a href="{% url 'inventory:recipe_delete' recipe.pk %}" class="btn btn-sm" style="color:#e74c3c;background:none;border:1px solid #e74c3c">Delete</a>
                 {% endif %}
               {% elif recipe.status == 'approved' %}

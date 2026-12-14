@@ -84,7 +84,7 @@ def _configure_product(product, label):
         on_hand_quantity=Decimal('1000.000'),
     )
     recipe = Recipe.objects.create(
-        product=product, size='none', order_type_scope='all',
+        product=product, size='none',
         status=Recipe.STATUS_APPROVED, revision=1,
         approved_at=timezone.now(), approval_note='Test approval',
     )

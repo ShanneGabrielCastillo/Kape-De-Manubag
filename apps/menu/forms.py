@@ -55,6 +55,38 @@ class ProductForm(forms.ModelForm):
             self._selected_category_type() == Category.DRINK
         )
 
+        # ── Category-based size labels ───────────────────────────────────────
+        # Beverages have no "Regular" size: their base price is the Small
+        # size (the same mapping ``apps.inventory.recipe_sizes`` uses). The
+        # template renders the initial labels from this flag, and
+        # product-form.js keeps them in sync with the category dropdown via
+        # the same category_type map. Food/meal products keep "Regular Price".
+        self.beverage_pricing = self._selected_category_type() == Category.DRINK
+
+        # ── Beverage pricing rules ───────────────────────────────────────────
+        # A beverage may not sell a Small size, so its base price is optional.
+        # Medium is required only while the product has size variations on;
+        # Large stays optional. Both blanks mean "that size is unavailable" --
+        # no price is copied from another size. Food/meal products keep the
+        # model's original behaviour (base price required).
+        self.fields['price'].required = not self.beverage_pricing
+        self.fields['price_medium'].required = (
+            self.beverage_pricing and self._selected_has_sizes()
+        )
+
+        # Server-rendered required indicators, matching the rules above:
+        # a beverage needs the base (Small) price only while sizes are off,
+        # and needs Medium only while sizes are on. The template renders the
+        # initial asterisks from these flags; product-form.js updates them
+        # when the category or the has-sizes toggle changes.
+        sizes_selected = self._selected_has_sizes()
+        self.base_price_required_visible = not (
+            self.beverage_pricing and sizes_selected
+        )
+        self.medium_price_required_visible = (
+            self.beverage_pricing and sizes_selected
+        )
+
         # Take-Out packaging fee: optional on the form. A product form that
         # omits it (older clients, tests, quick API edits) means ₱0.00 rather
         # than an invalid form. The model default stays Decimal('0.00').
@@ -87,6 +119,16 @@ class ProductForm(forms.ModelForm):
                 self.fields[field_name].help_text = (
                     'Managed by the ingredient ledger — adjust stock through '
                     'the ingredient inventory screen.')
+
+    def _selected_has_sizes(self):
+        """Whether the form currently has size variations enabled.
+
+        Uses the submitted value for bound forms (so validation and a failed
+        POST follow the user's choice) and the saved product otherwise.
+        """
+        if self.is_bound:
+            return bool(self.data.get(self.add_prefix('has_sizes')))
+        return bool(self.instance.pk and self.instance.has_sizes)
 
     def _selected_category_type(self):
         """The ``category_type`` of the category this submission selects.
@@ -126,7 +168,36 @@ class ProductForm(forms.ModelForm):
         """
         cleaned_data = super().clean()
         category = cleaned_data.get('category')
-        if category is not None and category.category_type != Category.DRINK:
+        if category is not None and category.category_type == Category.DRINK:
+            # Beverages: Small is optional, Medium is required while sizes
+            # are enabled, Large is optional. A blank Medium/Large is left
+            # blank ("size unavailable"); it is never filled from another
+            # size's price.
+            if cleaned_data.get('has_sizes'):
+                if cleaned_data.get('price_medium') is None:
+                    self.add_error(
+                        'price_medium',
+                        'Medium price is required when beverage sizes are enabled.',
+                    )
+            else:
+                # No size variations: the base (Small) price is the only
+                # price the menu can charge, so it cannot be blank here.
+                if cleaned_data.get('price') is None:
+                    self.add_error(
+                        'price',
+                        'Small price is required when beverage sizes are disabled.',
+                    )
+            if (cleaned_data.get('price') is None
+                    and cleaned_data.get('price_medium') is None
+                    and cleaned_data.get('price_large') is None):
+                self.add_error(
+                    'price', 'Enter a price for at least one beverage size.',
+                )
+        elif category is not None:
+            # Non-beverage products still require a base price; making the
+            # model column nullable for beverages must not relax this.
+            if cleaned_data.get('price') is None:
+                self.add_error('price', 'This field is required.')
             cleaned_data['price_hot'] = None
         return cleaned_data
 

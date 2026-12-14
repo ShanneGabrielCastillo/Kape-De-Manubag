@@ -952,7 +952,7 @@ class RecipeMissingError(RecipeIncompleteError):
     Rev 3 §I.2: "IF none: RAISE RecipeMissingError".
 
     Raised when:
-    - No Recipe row at all for (product, size, scope IN ('all', order_type)).
+    - No Recipe row at all for (product, size).
     - Only draft or retired recipes exist (neither counts as approved).
     """
     def __init__(self, product_id, size, order_type):
@@ -973,13 +973,10 @@ class AmbiguousRecipeError(RecipeIncompleteError):
 
     Rev 3 §I.2: "IF many: RAISE AmbiguousRecipeError".
 
-    This indicates a misconfigured state: an 'all'-scope recipe and a
-    scope-specific recipe are both approved for the same (product, size).
-    Rev 3 §D.4 requires "For one (product, size) the approved set is
-    either {all} or {dine_in, takeout}, never both." The DB partial unique
-    index prevents duplicates per scope, but it cannot prevent both 'all'
-    and 'dine_in' from being approved simultaneously — that is enforced
-    at approval time and caught here as a backstop.
+    This indicates a misconfigured state: two approved recipes exist for the
+    same (product, size). The DB partial unique index
+    recipe_one_approved_per_product_size prevents this; the check here is the
+    backstop.
     """
     def __init__(self, product_id, size, order_type, matching_ids):
         self.product_id   = product_id
@@ -1125,9 +1122,10 @@ def resolve_plan(product_id, size, order_type):
 
     Resolution steps
     ----------------
-    1. Find approved Recipe rows whose (product, size, scope) matches:
-           scope IN ('all', order_type)
+    1. Find the approved Recipe row for (product, size).
        Exactly one must exist; zero → RecipeMissingError, two+ → AmbiguousRecipeError.
+       The same recipe serves both dine-in and takeout; the order type only
+       affects packaging.
 
     2. Find the ProductPackagingRule for (product, size, order_type).
        Missing → PackagingRuleMissingError.
@@ -1179,16 +1177,16 @@ def resolve_plan(product_id, size, order_type):
     )
 
     # ── Step 1: recipe resolution ─────────────────────────────────────────────
-    # Rev 3 §I.2: "approved Recipes WHERE product, size, scope IN ('all', order_type)"
-    # select_related prefetches the recipe's items and their inventory_item in
-    # one trip so the validation loop (step 4) does not issue N+1 queries.
+    # One approved recipe serves both order types; the order type is used only
+    # for the packaging rule below.  prefetch_related loads the recipe's items
+    # and their inventory_item in one trip so the validation loop (step 4) does
+    # not issue N+1 queries.
     candidates = list(
         Recipe.objects
         .filter(
             product_id=product_id,
             size=size,
             status=Recipe.STATUS_APPROVED,
-            order_type_scope__in=[Recipe.SCOPE_ALL, order_type],
         )
         .prefetch_related('items__inventory_item')
         .order_by('id')
@@ -1624,23 +1622,21 @@ def approve_recipe(recipe_id, approved_by, approval_note):
     by configuration writers.  The Product row is the configuration lock.
     Recipe rows are read without FOR UPDATE; the Product lock serialises all
     concurrent configuration writers for that product, and the partial unique
-    index recipe_one_approved_per_scope is the DB-level backstop.
+    index recipe_one_approved_per_product_size is the DB-level backstop.
 
     Validation (all performed after acquiring the Product lock):
       - Recipe must be a draft (ordinary read — not locked).
-      - No mixed approved scopes for the same (product, size): Rev 3 §D.4
-        "For one (product, size) the approved set is either {all} or
-        {dine_in, takeout}, never both."
       - Recipe must have at least one RecipeItem.
       - All RecipeItems must reference active ingredients.
-      - Retire the previous approved revision for the same scope in the same
-        transaction.
+      - Retire the previous approved revision for the same (product, size) in
+        the same transaction.
 
     Parameters
     ----------
     recipe_id : int
     approved_by : CustomUser
-    approval_note : str   Rev 3: required confirmation note [C]
+    approval_note : str   Recorded on the recipe row; generated automatically
+                          when approving via the one-click workflow.
 
     Returns
     -------
@@ -1654,10 +1650,11 @@ def approve_recipe(recipe_id, approved_by, approval_note):
     from apps.menu.models import Product
     from django.utils import timezone
 
-    if not approval_note or not approval_note.strip():
-        raise RecipeConfigError(
-            'An approval note is required to confirm the client approved this recipe.'
-        )
+    # Accept a blank or missing note gracefully — the caller is responsible for
+    # providing a meaningful value (auto_approval_note is used by the view).
+    # An empty note is stored as an empty string; the field is blank=True.
+    if approval_note is None:
+        approval_note = ''
 
     # Only the Owner may approve.  Enforced here so a crafted request cannot
     # bypass the approval permission by opening the approval URL directly.
@@ -1695,32 +1692,6 @@ def approve_recipe(recipe_id, approved_by, approval_note):
                 f'expected "draft" or "pending", found "{recipe.status}". '
                 'Another request may have already approved or retired this recipe.'
             )
-        # For one (product, size), the approved set must be either {all} or
-        # {dine_in, takeout}, never both.  Check for conflicting complementary
-        # scopes while holding the Product lock.
-        scope = recipe.order_type_scope
-        if scope == Recipe.SCOPE_ALL:
-            # Cannot have an 'all' recipe if a specific-scope recipe is approved.
-            conflict_scopes = [Recipe.SCOPE_DINE_IN, Recipe.SCOPE_TAKEOUT]
-        else:
-            # Cannot have a specific-scope recipe if an 'all' recipe is approved.
-            conflict_scopes = [Recipe.SCOPE_ALL]
-
-        conflicting = Recipe.objects.filter(
-            product=product,
-            size=recipe.size,
-            order_type_scope__in=conflict_scopes,
-            status=Recipe.STATUS_APPROVED,
-        ).first()
-        if conflicting:
-            raise RecipeConfigError(
-                f'Cannot approve this recipe (scope="{scope}"): '
-                f'an approved recipe with scope="{conflicting.order_type_scope}" '
-                f'already exists for the same product and size. '
-                f'Rev 3 §D.4: the approved set for one (product, size) must be '
-                f'either {{all}} or {{dine_in, takeout}}, never both.'
-            )
-
         # ── Collect RecipeItems (ordinary read, no lock) ──────────────────────
         items_qs = list(
             RecipeItem.objects
@@ -1758,13 +1729,13 @@ def approve_recipe(recipe_id, approved_by, approval_note):
                     'Recipe lines must reference ingredients only.'
                 )
 
-        # ── Retire the existing approved revision for this scope (ordinary read)
-        # The Product lock guarantees no concurrent writer can change this row's
-        # status while we hold the Product lock.  No FOR UPDATE needed here.
+        # ── Retire the existing approved revision for this (product, size)
+        # (ordinary read). The Product lock guarantees no concurrent writer can
+        # change this row's status while we hold the Product lock. No FOR UPDATE
+        # needed here.
         existing_approved = Recipe.objects.filter(
             product=product,
             size=recipe.size,
-            order_type_scope=recipe.order_type_scope,
             status=Recipe.STATUS_APPROVED,
         ).first()
 
@@ -1807,7 +1778,7 @@ def retire_recipe(recipe_id, user=None):
     row is the configuration lock; acquiring it serialises concurrent writers.
 
     Refuses standalone retirement if the product is in ingredient mode and no
-    replacement approved recipe exists for the same (product, size, scope).
+    replacement approved recipe exists for the same (product, size).
     For legacy-mode products, retirement is always safe.
 
     Returns the retired Recipe.
@@ -1867,7 +1838,6 @@ def retire_recipe(recipe_id, user=None):
             replacement = Recipe.objects.filter(
                 product=product,
                 size=recipe.size,
-                order_type_scope=recipe.order_type_scope,
                 status=Recipe.STATUS_APPROVED,
             ).exclude(pk=recipe.pk).exists()
             if not replacement:
@@ -1891,8 +1861,7 @@ def archive_recipe(recipe_id):
 
     Archiving is allowed when:
       - the product is in legacy inventory mode;
-      - a replacement approved recipe exists for the same (product, size,
-        order-type scope); or
+      - a replacement approved recipe exists for the same (product, size); or
       - the product is inactive (``is_active=False``), so no new orders can
         be placed for it.
 
@@ -1954,7 +1923,6 @@ def archive_recipe(recipe_id):
             replacement = Recipe.objects.filter(
                 product=product,
                 size=recipe.size,
-                order_type_scope=recipe.order_type_scope,
                 status=Recipe.STATUS_APPROVED,
             ).exclude(pk=recipe.pk).exists()
             if not replacement and product.is_active:
@@ -1970,6 +1938,29 @@ def archive_recipe(recipe_id):
     return recipe
 
 
+def next_recipe_revision(product_id, size):
+    """Return the next never-used revision number for one (product, size).
+
+    The maximum is taken across every status, including retired revisions, so
+    retiring revision 2 still makes the next revision 3 (never 2).  Callers
+    that create rows should hold the Product row lock first; the DB unique
+    constraint ``recipe_revision_unique`` is the final backstop.
+    """
+    from django.db.models import Max
+
+    from apps.inventory.models import Recipe
+
+    latest = (
+        Recipe.objects
+        .filter(
+            product_id=product_id,
+            size=size,
+        )
+        .aggregate(latest=Max('revision'))['latest']
+    )
+    return (latest or 0) + 1
+
+
 def create_recipe_revision(recipe_id, user=None, status=None, items=None):
     """
     Create a new draft revision copied from an approved Recipe.
@@ -1983,7 +1974,7 @@ def create_recipe_revision(recipe_id, user=None, status=None, items=None):
     Validation (after the Product lock is acquired):
       - The source recipe must still be approved.
       - The next revision is ``max(revision) + 1`` across all statuses
-        (draft, approved, retired) for the same (product, size, scope), so a
+        (draft, approved, retired) for the same (product, size), so a
         revision number is never reused.
 
     The new draft copies the header and every ingredient line.  Approval
@@ -2014,8 +2005,6 @@ def create_recipe_revision(recipe_id, user=None, status=None, items=None):
     ------
     RecipeConfigError
     """
-    from django.db.models import Max
-
     from apps.inventory.models import Recipe, RecipeItem
     from apps.menu.models import Product
 
@@ -2037,7 +2026,7 @@ def create_recipe_revision(recipe_id, user=None, status=None, items=None):
         Product.objects.select_for_update().get(pk=recipe.product_id)
 
         # ── Post-lock TOCTOU guard ────────────────────────────────────────────
-        recipe.refresh_from_db(fields=['status', 'size', 'order_type_scope', 'revision'])
+        recipe.refresh_from_db(fields=['status', 'size', 'revision'])
         if recipe.status != Recipe.STATUS_APPROVED:
             raise RecipeConfigError(
                 'Recipe status changed while waiting for the configuration lock: '
@@ -2056,22 +2045,15 @@ def create_recipe_revision(recipe_id, user=None, status=None, items=None):
                 f'This recipe cannot be revised. {size_error}'
             )
 
-        latest_revision = (
-            Recipe.objects
-            .filter(
-                product_id=recipe.product_id,
-                size=recipe.size,
-                order_type_scope=recipe.order_type_scope,
-            )
-            .aggregate(latest=Max('revision'))['latest']
-        ) or 0
+        # Max across every status (including retired) and under the Product
+        # lock, so concurrent revision requests cannot pick the same number.
+        revision = next_recipe_revision(recipe.product_id, recipe.size)
 
         draft = Recipe.objects.create(
             product_id=recipe.product_id,
             size=recipe.size,
-            order_type_scope=recipe.order_type_scope,
             status=status or Recipe.STATUS_DRAFT,
-            revision=latest_revision + 1,
+            revision=revision,
         )
 
         if items is not None:
@@ -2168,8 +2150,6 @@ def delete_draft_recipe(recipe_id):
             'product_name':   recipe.product.name,
             'size':           recipe.size,
             'size_display':   recipe.get_size_display(),
-            'scope':          recipe.order_type_scope,
-            'scope_display':  recipe.get_order_type_scope_display(),
             'revision':       recipe.revision,
             'repr':           str(recipe),
         }

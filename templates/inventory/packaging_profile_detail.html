@@ -31,12 +31,6 @@
   </div>
 </div>
 
-{% if messages %}
-  {% for message in messages %}
-  <div class="alert alert-{{ message.tags }}" role="alert">{{ message }}</div>
-  {% endfor %}
-{% endif %}
-
 {% if profile.status == 'draft' or profile.status == 'pending' %}
 <div class="alert alert-info" role="status" style="max-width:760px">
   {% if profile.status == 'pending' %}
@@ -73,9 +67,11 @@
           <td>{{ ppi.quantity }}</td>
           {% if profile.status == 'draft' or profile.status == 'pending' %}
           <td>
-            <form method="post" action="{% url 'inventory:packaging_profile_item_delete' profile.pk ppi.pk %}" style="display:inline">
+            <form method="post" action="{% url 'inventory:packaging_profile_item_delete' profile.pk ppi.pk %}" class="pp-remove-form" style="display:inline">
               {% csrf_token %}
-              <button type="submit" class="btn btn-sm" style="color:#e74c3c;background:none;border:1px solid #e74c3c" onclick="return confirm('Remove this item?')">Remove</button>
+              <button type="submit" class="btn btn-sm"
+                      style="color:#e74c3c;background:none;border:1px solid #e74c3c"
+                      data-item="{{ ppi.inventory_item.name }}">Remove</button>
             </form>
           </td>
           {% endif %}
@@ -117,4 +113,22 @@
   </div>
 </div>
 {% endif %}
+<script>
+/* ── Remove packaging item confirmation ──────────────────────────────────── */
+document.querySelectorAll('.pp-remove-form').forEach(function (form) {
+  form.addEventListener('submit', function (evt) {
+    evt.preventDefault();
+    var btn  = form.querySelector('button[data-item]');
+    var name = btn ? btn.dataset.item : 'this item';
+    kdmConfirm('Remove \u201c' + name + '\u201d from this packaging profile?', {
+      title:        'Remove item?',
+      variant:      'danger',
+      icon:         '\uD83D\uDDD1',
+      confirmLabel: 'Remove',
+    }).then(function (ok) {
+      if (ok) { form.submit(); }
+    });
+  });
+});
+</script>
 {% endblock %}

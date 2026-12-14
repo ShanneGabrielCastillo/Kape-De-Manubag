@@ -38,7 +38,8 @@ class SeedDataSafetyTests(TestCase):
 
         self.assertTrue(Category.objects.filter(name='Coffee').exists())
         self.assertTrue(Product.objects.filter(name='Mocha').exists())
-        self.assertTrue(
+        # The retired legacy packaging rate is no longer seeded.
+        self.assertFalse(
             SystemSetting.objects.filter(key='PACKAGING_FEE_PER_ITEM').exists()
         )
 

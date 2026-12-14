@@ -209,15 +209,23 @@
         {# Click handling is attached with addEventListener in the page script. #}
         {# No product name is ever interpolated into an inline handler.          #}
         <div class="pos-item {% if not ingredient_sellable %}pos-item--out{% endif %}"
-             data-product-id="{{ product.pk }}" data-name="{{ product.name|escape }}" data-base-price="{{ product.price }}"
+             data-product-id="{{ product.pk }}" data-name="{{ product.name|escape }}" data-base-price="{{ product.price|default_if_none:'' }}"
              data-has-sizes="{% if product.has_sizes %}1{% else %}0{% endif %}"
              data-tracking-mode="{{ product.inventory_tracking_mode }}"
              data-stock="{{ product.ingredient_units }}"
              {% if not ingredient_sellable %}data-out="1"{% endif %}
              {% if product.has_sizes %}
+             {# Beverages expose only the sizes they actually price. Food/meal #}
+             {# products keep the existing fallback-to-base-price attributes. #}
+             {% if product.category.category_type == 'drink' %}
+             {% if product.price_medium %}data-price-medium="{{ product.price_medium }}"{% endif %}
+             {% if product.price_large %}data-price-large="{{ product.price_large }}"{% endif %}
+             {% if product.price_hot %}data-price-hot="{{ product.price_hot }}"{% endif %}
+             {% else %}
              data-price-medium="{{ product.price_medium|default:product.price }}"
              data-price-large="{{ product.price_large|default:product.price }}"
              data-price-hot="{{ product.price_hot|default:product.price }}"
+             {% endif %}
              {% endif %}>
           <div class="pos-item-thumb">
             {% product_image product alt=product.name %}
@@ -230,7 +238,7 @@
           {% else %}
           <span class="stock-badge stock-badge--low">{{ product.ingredient_units }} available</span>
           {% endif %}
-          <div class="item-price">₱{{ product.price }}</div>
+          <div class="item-price">₱{% if product.price is not None %}{{ product.price }}{% elif product.price_medium is not None %}{{ product.price_medium }}{% else %}{{ product.price_large }}{% endif %}</div>
         </div>
         {% endwith %}
         {% endif %}
@@ -399,18 +407,23 @@ function handlePosAdd(id, name, price, el) {
     // Show size modal. Every label/price is written with DOM methods; the
     // product name is text, never HTML or an inline handler argument.
     document.getElementById('size-modal-title').textContent = name;
-    const prices = {
-      none: parseFloat(el.dataset.basePrice),
-      medium: parseFloat(el.dataset.priceMedium || el.dataset.basePrice),
-      large: parseFloat(el.dataset.priceLarge || el.dataset.basePrice),
-      hot: parseFloat(el.dataset.priceHot || el.dataset.basePrice),
-    };
-    const sizes = [
-      {val:'none', label:'Regular', price: prices.none},
-      {val:'medium', label:'Medium', price: prices.medium},
-      {val:'large', label:'Large', price: prices.large},
-    ];
-    if (el.dataset.priceHot) sizes.push({val:'hot', label:'Hot', price: prices.hot});
+    // Only the sizes the product actually prices are offered. A beverage
+    // without a Small price has no base-price attribute, so no "Regular"
+    // option is shown. Food/meal products still carry all three attributes
+    // (the template keeps their existing fallback-to-base-price behaviour).
+    const sizes = [];
+    if (el.dataset.basePrice) {
+      sizes.push({val:'none', label:'Regular', price: parseFloat(el.dataset.basePrice)});
+    }
+    if (el.dataset.priceMedium) {
+      sizes.push({val:'medium', label:'Medium', price: parseFloat(el.dataset.priceMedium)});
+    }
+    if (el.dataset.priceLarge) {
+      sizes.push({val:'large', label:'Large', price: parseFloat(el.dataset.priceLarge)});
+    }
+    if (el.dataset.priceHot) {
+      sizes.push({val:'hot', label:'Hot', price: parseFloat(el.dataset.priceHot)});
+    }
 
     const body = document.getElementById('size-modal-body');
     body.textContent = '';

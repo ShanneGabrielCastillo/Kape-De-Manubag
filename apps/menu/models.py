@@ -250,7 +250,12 @@ class Product(models.Model):
     image = models.ImageField(upload_to='products/', blank=True, null=True)
 
     # Pricing - supports size variants
-    price = models.DecimalField(max_digits=10, decimal_places=2)  # Base/small price
+    # ``price`` is the base/Small price. Beverages may not offer a Small size,
+    # so it is nullable for them; every non-beverage product still requires a
+    # price (enforced by ``clean()`` and ProductForm). ``price_medium`` /
+    # ``price_large`` being blank means that beverage size is unavailable -- no
+    # other size's price is substituted.
+    price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     price_medium = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     price_large = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     price_hot = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
@@ -359,6 +364,17 @@ class Product(models.Model):
         # normal form error instead of a silent write.
         if self._would_reactivate_legacy_product():
             raise ValidationError(LEGACY_PRODUCT_REACTIVATION_ERROR)
+        # Making ``price`` nullable is only for beverages that do not sell a
+        # Small size. Food, meal and other products must keep a base price,
+        # which the database no longer guarantees now that the column allows
+        # NULL -- so validate it here for every form-driven save (including
+        # the Django admin, which does not use ProductForm).
+        if (self.category_id
+                and self.category.category_type != Category.DRINK
+                and self.price is None):
+            raise ValidationError({
+                'price': 'A base price is required for non-beverage products.',
+            })
         if not self.name:
             return
         self.name = self.name.strip()
@@ -429,6 +445,43 @@ class Product(models.Model):
         if self.is_low_stock:
             return 'low'
         return 'ok'
+
+    @property
+    def listing_price(self):
+        """``(size_label, price)`` shown in the Product Management listing.
+
+        Food/meal products keep their base price with no size label, exactly
+        as before. A beverage's base price is its Small size, which may be
+        blank while Medium/Large are priced, so the listing falls back in
+        Small -> Medium -> Large order instead of showing an empty price.
+        ``(None, None)`` means no price is configured at all.
+
+        Only the staff listing uses this fallback; menu/POS pricing and
+        ``get_price_for_size()`` are unchanged. Select the related category
+        (``select_related('category')``) when iterating many products.
+        """
+        if (self.category_id
+                and self.category.category_type == Category.DRINK):
+            if self.price is not None:
+                return None, self.price          # Small is the standard price
+            if self.price_medium is not None:
+                return 'Medium', self.price_medium
+            if self.price_large is not None:
+                return 'Large', self.price_large
+            return None, None
+        return None, self.price
+
+    @property
+    def listing_price_display(self):
+        """Human-readable listing price, never ``₱None``.
+
+        Only the price is shown ("₱55.00"); the size a fallback price came
+        from is not printed.  The price selection rules are unchanged.
+        """
+        _label, price = self.listing_price
+        if price is None:
+            return 'No price set'
+        return f'₱{price}'
 
     def get_price_for_size(self, size='none'):
         prices = {

@@ -1694,6 +1694,21 @@ class PackagingCreateAuthTests(TestCase):
         response = self.client.get(PKG_CREATE_URL)
         self.assertIn('/login', response['Location'])
 
+    def test_base_unit_defaults_to_pieces(self):
+        """The Add Packaging Item form selects Pieces (pcs) by default."""
+        self.client.force_login(_pc_user('pkg_cr_default', 'admin'))
+        response = self.client.get(PKG_CREATE_URL)
+        form = response.context['form']
+        self.assertEqual(form['base_unit'].value(), 'pcs')
+
+    def test_base_unit_dropdown_is_editable(self):
+        """All supported units are offered, so the default can be changed."""
+        self.client.force_login(_pc_user('pkg_cr_units', 'admin'))
+        response = self.client.get(PKG_CREATE_URL)
+        self.assertContains(response, '<option value="pcs" selected>')
+        self.assertContains(response, '<option value="g">')
+        self.assertContains(response, '<option value="ml">')
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 14. Packaging creation — POST behavior
@@ -1763,6 +1778,23 @@ class PackagingCreatePostTests(TestCase):
         self.assertEqual(item.base_unit, 'pcs')
         self.assertEqual(item.on_hand_quantity, Decimal('50.000'))
         self.assertEqual(item.low_stock_threshold, Decimal('10.000'))
+
+    def test_other_supported_unit_saved_correctly(self):
+        """A unit chosen instead of the Pieces default is saved as chosen."""
+        self.client.post(PKG_CREATE_URL, self._valid_data(
+            name='Packaging in Litres', base_unit='ml',
+        ))
+        item = InventoryItem.objects.get(name='Packaging in Litres')
+        self.assertEqual(item.base_unit, 'ml')
+
+    def test_existing_unit_not_changed_by_default(self):
+        """Opening the form and creating an item leaves other items unchanged."""
+        existing = InventoryItem.objects.create(
+            name='Existing Litre Bottle', item_type='packaging', base_unit='ml',
+        )
+        self.client.get(PKG_CREATE_URL)
+        existing.refresh_from_db()
+        self.assertEqual(existing.base_unit, 'ml')
 
     def test_missing_name_rejected(self):
         response = self.client.post(PKG_CREATE_URL, self._valid_data(name=''))

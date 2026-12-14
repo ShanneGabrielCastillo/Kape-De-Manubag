@@ -52,23 +52,6 @@ FEE_CHARGED_CATEGORIES = [
 ]
 PACKAGING_FEE = Decimal('6.00')
 
-# System settings seed (legacy rate only — see the description below)
-from apps.dashboard.models import SystemSetting
-SystemSetting.objects.get_or_create(
-    key='PACKAGING_FEE_PER_ITEM',
-    defaults={
-        'value': '6.00',
-        'description': (
-            'Read-only legacy takeout packaging rate, kept for audit '
-            'reference only. New orders use the product-level fee '
-            '(Product.takeout_packaging_fee) and historical orders keep '
-            'their stored fee, so this value does not reconstruct or '
-            'change what any order was charged.'
-        )
-    }
-)
-print("✅ SystemSetting: PACKAGING_FEE_PER_ITEM = 6.00 (legacy)")
-
 # ── Products from Menu Images ──
 products_data = [
     # Coffee

@@ -7,9 +7,13 @@
  *   2. Hot-Price visibility — show the hot price field only when the
  *      selected category is classified as Drink / Beverage (the category
  *      type map is rendered on the category <select> by ProductForm).
- *   3. Product image upload — custom drag-and-drop area with live preview,
+ *   3. Beverage price labels and requirements — Small/Medium/Large for
+ *      Drink categories, Regular/Medium/Large for everything else. For a
+ *      beverage the base (Small) price is optional and Medium is required
+ *      while sizes are enabled, following the category/has-sizes selection.
+ *   4. Product image upload — custom drag-and-drop area with live preview,
  *      image replacement, and removal of a saved image (POST).
- *   4. Form submission guard — disable the submit button on first submit to
+ *   5. Form submission guard — disable the submit button on first submit to
  *      prevent duplicate POSTs; show a spinner; re-enable on validation fail.
  *
  * None of these touch server-side validation, model fields, or POS logic.
@@ -29,6 +33,7 @@
   function init () {
     initHasSizesToggle();
     initHotPriceVisibility();
+    initBeveragePriceLabels();
     initImageUpload();
     initSavedImageRemoval();
     initSubmitGuard();
@@ -108,7 +113,97 @@
   }
 
   /* ══════════════════════════════════════════════════════════════════════
-     3. IMAGE UPLOAD / PREVIEW
+     3. BEVERAGE PRICE LABELS AND REQUIREMENTS
+     Beverages are priced by size: the base price field is the Small size
+     (``Product.price``), followed by Medium and Large. Food/meal products
+     keep the existing "Regular Price" labels. The category <select> carries
+     the same id → category type map the hot-price logic uses, so the labels
+     follow a category change immediately.
+
+     For a beverage with sizes on, the Small price is optional and Medium is
+     required; Large stays optional. With sizes off, the Small price is the
+     only sellable price, so it is required. The asterisk indicators (and the
+     required attributes) follow the same rules, keeping the visible
+     indicators aligned with the server-side validation. They are only a
+     convenience — ProductForm enforces the rules server-side, so a crafted
+     POST cannot bypass them. The database fields and price mapping are
+     unchanged.
+     ══════════════════════════════════════════════════════════════════════ */
+  function initBeveragePriceLabels () {
+    var select = document.getElementById('id_category');
+    var baseLabel = document.getElementById('pf-base-price-label');
+    var baseHelp = document.getElementById('pf-base-price-help');
+    var mediumHelp = document.getElementById('pf-medium-price-help');
+    var largeHelp = document.getElementById('pf-large-price-help');
+    var priceInput = document.getElementById('id_price');
+    var mediumInput = document.getElementById('id_price_medium');
+    var hasSizes = document.getElementById('id_has_sizes');
+    var baseRequired = document.getElementById('pf-base-price-required');
+    var mediumRequired = document.getElementById('pf-price-medium-required');
+
+    if (!select || !baseLabel) return;
+
+    var typeMap = {};
+    try {
+      typeMap = JSON.parse(select.dataset.categoryTypes || '{}');
+    } catch (_) {
+      typeMap = {};
+    }
+
+    var BEVERAGE = {
+      baseLabel: 'Small Price',
+      baseHelp: 'Base selling price for the Small size.',
+      mediumHelp: 'Required when sizes are enabled — the price for the Medium size.',
+      largeHelp: 'Leave blank if this beverage is not available in Large.'
+    };
+    var OTHER = {
+      baseLabel: 'Regular Price',
+      baseHelp: 'Base selling price. Used when sizes are disabled.',
+      mediumHelp: 'Leave blank to use the regular price.',
+      largeHelp: 'Leave blank to use the regular price.'
+    };
+
+    function applyLabels () {
+      var texts = typeMap[select.value] === 'drink' ? BEVERAGE : OTHER;
+      baseLabel.textContent = texts.baseLabel;
+      if (baseHelp) baseHelp.textContent = texts.baseHelp;
+      if (mediumHelp) mediumHelp.textContent = texts.mediumHelp;
+      if (largeHelp) largeHelp.textContent = texts.largeHelp;
+    }
+
+    function setIndicator (el, needed) {
+      if (!el) return;
+      el.hidden = !needed;
+    }
+
+    function applyRequirements () {
+      var isDrink = typeMap[select.value] === 'drink';
+      var sizesOn = !!(hasSizes && hasSizes.checked);
+      // Beverage with sizes on: Small optional, Medium required.
+      // Beverage with sizes off: Small is the only price, so it is required.
+      // Food/meal products keep the existing behaviour.
+      var baseNeeded = !isDrink || !sizesOn;
+      var mediumNeeded = isDrink && sizesOn;
+      if (priceInput) priceInput.required = !isDrink;
+      if (mediumInput) mediumInput.required = mediumNeeded;
+      setIndicator(baseRequired, baseNeeded);
+      setIndicator(mediumRequired, mediumNeeded);
+    }
+
+    function applyAll () {
+      applyLabels();
+      applyRequirements();
+    }
+
+    // Apply immediately so the rendered state always matches the selection.
+    applyAll();
+    select.addEventListener('change', applyAll);
+    // The Medium requirement also depends on the has-sizes toggle.
+    if (hasSizes) hasSizes.addEventListener('change', applyRequirements);
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     4. IMAGE UPLOAD / PREVIEW
      Clicking or pressing Enter/Space on the upload area opens the native
      file picker. Drag-and-drop is supported. After a file is selected a
      preview is shown inside the upload area. A "Remove image" button clears
@@ -265,7 +360,7 @@
   }
 
   /* ══════════════════════════════════════════════════════════════════════
-     4. SAVED IMAGE REMOVAL
+     5. SAVED IMAGE REMOVAL
      The "Remove saved image" button submits a standalone POST form outside
      the edit form. Confirm first (using the shared KDM modal when present),
      then submit. Without JS the form still posts normally.
@@ -301,7 +396,7 @@
   }
 
   /* ══════════════════════════════════════════════════════════════════════
-     5. SUBMIT GUARD
+     6. SUBMIT GUARD
      Disables the submit button after the first click to prevent accidental
      double-submission. If HTML5 constraint validation catches an error the
      form is not submitted and we immediately re-enable the button. Server-

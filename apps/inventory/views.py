@@ -962,6 +962,7 @@ from .models import (
 )
 from .forms import (
     RecipeForm, RecipeApprovalForm, RecipeItemForm, RecipeItemFormSet,
+    conflicting_recipe, duplicate_recipe_message,
     PackagingProfileForm, PackagingProfileApprovalForm, PackagingProfileItemForm,
     PackagingProfileItemFormSet,
     ProductPackagingRuleForm,
@@ -970,7 +971,8 @@ from .recipe_sizes import recipe_size_error
 
 from .services import (
     approve_recipe, retire_recipe, archive_recipe,
-    create_recipe_revision, delete_draft_recipe, update_recipe_item,
+    create_recipe_revision, next_recipe_revision,
+    delete_draft_recipe, update_recipe_item,
     approve_packaging_profile, retire_packaging_profile,
     create_packaging_profile_revision, save_packaging_rule,
     RecipeConfigError, PackagingConfigError,
@@ -983,11 +985,16 @@ from .services import (
 @login_required
 @cashier_or_admin_required
 def recipe_list(request):
-    """List all Recipes, ordered by product / size / scope / revision."""
+    """List all Recipes, ordered by product / size / revision.
+
+    Retired revisions are excluded from the default listing — they are
+    accessible via the Previous Revisions section on each Recipe Detail page.
+    A user who explicitly selects the Retired filter still sees them.
+    """
     recipes = (
         Recipe.objects
         .select_related('product', 'approved_by')
-        .order_by('product__name', 'size', 'order_type_scope', '-revision')
+        .order_by('product__name', 'size', '-revision')
     )
     q = request.GET.get('q', '').strip()
     if q:
@@ -996,6 +1003,9 @@ def recipe_list(request):
     if status_filter in ('draft', 'pending', 'approved', 'retired'):
         recipes = recipes.filter(status=status_filter)
     else:
+        # Hide retired revisions by default; they remain accessible through the
+        # Recipe Detail → Previous Revisions section.
+        recipes = recipes.exclude(status=Recipe.STATUS_RETIRED)
         status_filter = ''
     return render(request, 'inventory/recipe_list.html', {
         'recipes':       recipes,
@@ -1077,6 +1087,19 @@ def recipe_create(request):
         if form.is_valid() and (formset is None or formset.is_valid()):
             try:
                 with transaction.atomic():
+                    # Number and duplicate-check under the Product lock.  The
+                    # browser never supplies the revision number, and two
+                    # concurrent saves cannot choose the same next number.
+                    from apps.menu.models import Product
+
+                    product = form.cleaned_data['product']
+                    size = form.cleaned_data['size']
+                    Product.objects.select_for_update().get(pk=product.pk)
+                    duplicate = conflicting_recipe(product, size)
+                    if duplicate is not None:
+                        raise RecipeConfigError(
+                            duplicate_recipe_message(duplicate)
+                        )
                     recipe = form.save(commit=False)
                     recipe.status = Recipe.STATUS_DRAFT
                     recipe.save()
@@ -1091,7 +1114,7 @@ def recipe_create(request):
                         # retire for a brand-new recipe).
                         recipe = approve_recipe(
                             recipe.pk, request.user,
-                            auto_approval_note(request.user),
+                            '',
                         )
                         log_action(
                             request.user, 'inventory.recipe_approve', recipe,
@@ -1119,7 +1142,11 @@ def recipe_create(request):
                 return render(request, 'inventory/recipe_form.html',
                               _recipe_form_context(form, formset, 'Add Recipe'))
             except IntegrityError:
-                messages.error(request, 'Could not save recipe — a conflict occurred. Check revision number.')
+                messages.error(
+                    request,
+                    'Could not save recipe — another recipe was created at the '
+                    'same time. Please review and try again.',
+                )
                 return render(request, 'inventory/recipe_form.html',
                               _recipe_form_context(form, formset, 'Add Recipe'))
             messages.success(request, success)
@@ -1139,6 +1166,19 @@ def recipe_detail(request, pk):
     """View a Recipe and its items. Dispatch add-item POST from here."""
     recipe = get_object_or_404(Recipe.objects.select_related('product', 'approved_by'), pk=pk)
     items  = RecipeItem.objects.filter(recipe=recipe).select_related('inventory_item').order_by('id')
+
+    # Sibling revisions for the same (product, size), excluding the current
+    # recipe.  Split into pending and retired so the template can present them
+    # in separate sections without an extra DB query.
+    siblings = (
+        Recipe.objects
+        .filter(product=recipe.product, size=recipe.size)
+        .exclude(pk=recipe.pk)
+        .select_related('approved_by')
+        .order_by('-revision')
+    )
+    pending_revisions = [r for r in siblings if r.status in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING)]
+    retired_revisions = [r for r in siblings if r.status == Recipe.STATUS_RETIRED]
 
     # Add-item form (shown / processed while the recipe is not yet approved).
     item_form = None
@@ -1161,65 +1201,13 @@ def recipe_detail(request, pk):
             item_form = RecipeItemForm(recipe=recipe)
 
     return render(request, 'inventory/recipe_detail.html', {
-        'recipe':    recipe,
-        'items':     items,
-        'item_form': item_form,
+        'recipe':             recipe,
+        'items':              items,
+        'item_form':          item_form,
+        'unit_map':           _ingredient_unit_map(),
+        'pending_revisions':  pending_revisions,
+        'retired_revisions':  retired_revisions,
     })
-
-
-# ── Recipe edit ───────────────────────────────────────────────────────────────
-
-@login_required
-@cashier_or_admin_required
-def recipe_edit(request, pk):
-    """Edit a draft Recipe header. Approved/retired recipes are immutable."""
-    recipe = get_object_or_404(Recipe, pk=pk)
-    if recipe.status not in (Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING):
-        messages.error(
-            request, 'Only draft recipes or recipes that need approval can be '
-            'edited.',
-        )
-        return redirect('inventory:recipe_detail', pk=pk)
-    if request.method == 'POST':
-        # Capture the stored identity before ModelForm validation, which
-        # mutates the bound instance while cleaning.
-        original_product_id = recipe.product_id
-        original_size = recipe.size
-        original_scope = recipe.order_type_scope
-        form = RecipeForm(request.POST, instance=recipe)
-        if form.is_valid():
-            # Identity fields determine which (product, size, scope) recipe
-            # this row represents.  Changing them after ingredient lines exist
-            # would silently repoint those lines at another product, so the
-            # change is rejected once the draft has lines.
-            identity_changed = (
-                form.cleaned_data['product'].pk != original_product_id
-                or form.cleaned_data['size'] != original_size
-                or form.cleaned_data['order_type_scope'] != original_scope
-            )
-            if identity_changed and recipe.items.exists():
-                form.add_error(None, (
-                    'Product, size and order-type scope cannot be changed once '
-                    'the recipe has ingredient lines. Remove the lines first or '
-                    'create a new recipe.'
-                ))
-                return render(request, 'inventory/recipe_form.html',
-                              {'form': form, 'recipe': recipe, 'title': 'Edit Recipe'})
-            try:
-                with transaction.atomic():
-                    form.save()
-                    log_action(request.user, 'inventory.recipe_edit', recipe, detail=str(recipe))
-            except IntegrityError:
-                messages.error(request, 'Could not save recipe — revision number conflict.')
-                return render(request, 'inventory/recipe_form.html',
-                              {'form': form, 'recipe': recipe, 'title': 'Edit Recipe'})
-            messages.success(request, 'Recipe updated.')
-            return redirect('inventory:recipe_detail', pk=pk)
-    else:
-        form = RecipeForm(instance=recipe)
-    return render(request, 'inventory/recipe_form.html',
-                  {'form': form, 'recipe': recipe, 'title': 'Edit Recipe'})
-
 
 # ── Recipe item delete ────────────────────────────────────────────────────────
 
@@ -1246,31 +1234,27 @@ def recipe_item_delete(request, pk, item_pk):
 @login_required
 @admin_required
 def recipe_approve(request, pk):
-    """Approve a draft or pending Recipe (Owner only; POST with approval note).
+    """Approve a pending Recipe immediately (Owner only, POST only).
 
-    The service repeats the Owner check, so a Cashier cannot approve by
-    sending the POST directly.
+    No confirmation page or approval note is required. The approving Owner
+    and timestamp are recorded automatically. The service repeats the Owner
+    check so a crafted POST cannot bypass the permission.
     """
     recipe = get_object_or_404(Recipe, pk=pk)
     if request.method == 'POST':
-        form = RecipeApprovalForm(request.POST)
-        if form.is_valid():
-            try:
-                recipe = approve_recipe(
-                    recipe_id=pk,
-                    approved_by=request.user,
-                    approval_note=form.cleaned_data['approval_note'],
-                )
-                log_action(request.user, 'inventory.recipe_approve', recipe, detail=str(recipe))
-                messages.success(request, f'Recipe approved (rev {recipe.revision}).')
-                return redirect('inventory:recipe_detail', pk=pk)
-            except RecipeConfigError as exc:
-                messages.error(request, str(exc))
-                return render(request, 'inventory/recipe_approve.html',
-                              {'recipe': recipe, 'form': form})
-    else:
-        form = RecipeApprovalForm()
-    return render(request, 'inventory/recipe_approve.html', {'recipe': recipe, 'form': form})
+        try:
+            recipe = approve_recipe(
+                recipe_id=pk,
+                approved_by=request.user,
+                approval_note='',
+            )
+            log_action(request.user, 'inventory.recipe_approve', recipe, detail=str(recipe))
+            messages.success(request, f'Recipe approved (rev {recipe.revision}).')
+        except RecipeConfigError as exc:
+            messages.error(request, str(exc))
+        return redirect('inventory:recipe_detail', pk=pk)
+    # GET requests are not expected but redirect gracefully rather than 405.
+    return redirect('inventory:recipe_detail', pk=pk)
 
 
 # ── Recipe retire ─────────────────────────────────────────────────────────────
@@ -1298,10 +1282,10 @@ def recipe_retire(request, pk):
 def recipe_revision_create(request, pk):
     """Create an editable revision copied from an approved Recipe.
 
-    GET shows the revision form with a copy of the approved header (product,
-    size and order-type scope, read-only) and all of its ingredient lines.  No
-    database row is created by opening the form: a revision only exists after
-    the form is submitted.
+    GET shows the revision form with a copy of the approved header (product and
+    size, read-only) and all of its ingredient lines.  No database row is
+    created by opening the form: a revision only exists after the form is
+    submitted.
 
     POST saves the revision and all its ingredient rows in one transaction.
     Owner: the new revision is approved at once and the previous approved
@@ -1339,6 +1323,11 @@ def recipe_revision_create(request, pk):
         'is_owner': owner,
         'title': f'New Revision of {recipe.product.name}',
         'unit_map': _ingredient_unit_map(),
+        # The exact configuration decides the sequence.  Retired rows count,
+        # so this is always one past every revision ever recorded for it.
+        'next_revision': next_recipe_revision(
+            recipe.product_id, recipe.size,
+        ),
         'submit_label': (
             'Save and Approve Revision' if owner else 'Submit for Approval'
         ),
@@ -1377,7 +1366,6 @@ def recipe_revision_create(request, pk):
                 if Recipe.objects.filter(
                     product_id=recipe.product_id,
                     size=recipe.size,
-                    order_type_scope=recipe.order_type_scope,
                     status__in=(Recipe.STATUS_DRAFT, Recipe.STATUS_PENDING),
                 ).exclude(pk=recipe.pk).exists():
                     raise RecipeConfigError(
@@ -1397,7 +1385,7 @@ def recipe_revision_create(request, pk):
                 )
                 if owner:
                     draft = approve_recipe(
-                        draft.pk, request.user, auto_approval_note(request.user),
+                        draft.pk, request.user, '',
                     )
                     log_action(
                         request.user, 'inventory.recipe_approve', draft,
@@ -1472,7 +1460,7 @@ def recipe_delete(request, pk):
             object_repr=info['repr'],
             detail=(
                 f'Deleted draft: {info["product_name"]} / {info["size_display"]} / '
-                f'{info["scope_display"]} / rev {info["revision"]}'
+                f'rev {info["revision"]}'
             ),
         )
         messages.success(

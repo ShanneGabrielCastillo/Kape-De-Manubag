@@ -23,12 +23,6 @@
   </a>
 </div>
 
-{% if messages %}
-  {% for message in messages %}
-  <div class="alert {% if message.tags == 'error' %}alert-danger{% elif message.tags == 'success' %}alert-success{% else %}alert-warning{% endif %}" role="alert" style="margin-bottom:1rem">{{ message }}</div>
-  {% endfor %}
-{% endif %}
-
 {% if form.non_field_errors %}
 <div class="alert alert-danger" role="alert" style="margin-bottom:24px">
   {% for error in form.non_field_errors %}<span>{{ error }}</span>{% endfor %}

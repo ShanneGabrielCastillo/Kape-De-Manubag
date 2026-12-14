@@ -94,7 +94,7 @@ def _ingredient():
 
 def _approved_beverage_recipe(product, size=Recipe.SIZE_SMALL, revision=1):
     recipe = Recipe.objects.create(
-        product=product, size=size, order_type_scope='all',
+        product=product, size=size,
         status=Recipe.STATUS_APPROVED, revision=revision,
         approved_at=timezone.now(), approval_note='Synthetic',
     )
@@ -109,7 +109,6 @@ def _form_data(product, size, revision='1'):
     return {
         'product': product.pk,
         'size': size,
-        'order_type_scope': 'all',
         'revision': revision,
     }
 

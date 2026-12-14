@@ -148,9 +148,9 @@ def _packaging_inv_item(name=None, on_hand=Decimal('500.000'),
                            is_active=is_active)
 
 
-def _approved_recipe(product, size='none', scope='all', revision=1):
+def _approved_recipe(product, size='none', revision=1):
     return Recipe.objects.create(
-        product=product, size=size, order_type_scope=scope,
+        product=product, size=size,
         status=Recipe.STATUS_APPROVED, revision=revision,
         approved_at=timezone.now(), approval_note='Test',
     )
@@ -189,7 +189,7 @@ def _complete_setup(size='none', order_type='takeout',
     """
     prod = _ingredient_product()
     ing  = _ingredient(on_hand=ing_on_hand, reserved=ing_reserved)
-    rec  = _approved_recipe(prod, size=size, scope='all')
+    rec  = _approved_recipe(prod, size=size)
     RecipeItem.objects.create(
         recipe=rec, inventory_item=ing, quantity=qty_per_unit,
     )
@@ -283,7 +283,7 @@ class GetAvailableUnitsIngredientHappyTests(TestCase):
         prod = _ingredient_product()
         coffee = _ingredient(name=f'Coffee_{_uid()}', on_hand=Decimal('500.000'))
         milk   = _ingredient(name=f'Milk_{_uid()}',   on_hand=Decimal('150.000'))
-        rec = _approved_recipe(prod, size='none', scope='all')
+        rec = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=coffee, quantity=Decimal('18.000'))
         RecipeItem.objects.create(recipe=rec, inventory_item=milk,   quantity=Decimal('120.000'))
         _no_packaging_rule(prod, size='none', order_type='takeout')
@@ -297,7 +297,7 @@ class GetAvailableUnitsIngredientHappyTests(TestCase):
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('1000.000'))
         cup  = _packaging_inv_item(name=f'Cup_{_uid()}', on_hand=Decimal('5.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing, quantity=Decimal('10.000'))
         profile = _approved_profile()
         PackagingProfileItem.objects.create(
@@ -362,7 +362,7 @@ class GetAvailableUnitsNoOrderTypeTests(TestCase):
         prod = _ingredient_product()
         # Single ingredient used by both order types (same recipe via 'all' scope)
         ing = _ingredient(on_hand=Decimal('1000.000'))
-        rec = _approved_recipe(prod, size='none', scope='all')
+        rec = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('50.000'))
 
@@ -392,7 +392,7 @@ class GetAvailableUnitsNoOrderTypeTests(TestCase):
         """
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('200.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('20.000'))
         _no_packaging_rule(prod, size='none', order_type='dine_in')
@@ -411,7 +411,7 @@ class GetAvailableUnitsNoOrderTypeTests(TestCase):
         """
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('300.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('30.000'))
         _no_packaging_rule(prod, size='none', order_type='takeout')
@@ -497,7 +497,7 @@ class GetAvailableUnitsConfigErrorTests(TestCase):
 
     def test_draft_only_recipe(self):
         Recipe.objects.create(
-            product=self.prod, size='none', order_type_scope='all',
+            product=self.prod, size='none',
             status=Recipe.STATUS_DRAFT, revision=1,
         )
         result = get_available_units(self.prod, 'none', 'dine_in')
@@ -506,31 +506,18 @@ class GetAvailableUnitsConfigErrorTests(TestCase):
 
     def test_retired_only_recipe(self):
         Recipe.objects.create(
-            product=self.prod, size='none', order_type_scope='all',
+            product=self.prod, size='none',
             status=Recipe.STATUS_RETIRED, revision=1,
         )
         result = get_available_units(self.prod, 'none', 'takeout')
         self.assertEqual(result.units, 0)
         self.assertFalse(result.configuration_complete)
 
-    def test_ambiguous_recipe(self):
-        """all + dine_in both approved → AmbiguousRecipeError → 0 + complete=False."""
-        ing   = _ingredient()
-        rec1  = _approved_recipe(self.prod, size='none', scope='all', revision=1)
-        rec2  = _approved_recipe(self.prod, size='none', scope='dine_in', revision=1)
-        RecipeItem.objects.create(recipe=rec1, inventory_item=ing,
-                                  quantity=Decimal('10.000'))
-        RecipeItem.objects.create(recipe=rec2, inventory_item=ing,
-                                  quantity=Decimal('10.000'))
-        _no_packaging_rule(self.prod, size='none', order_type='dine_in')
-        result = get_available_units(self.prod, 'none', 'dine_in')
-        self.assertEqual(result.units, 0)
-        self.assertFalse(result.configuration_complete)
 
     def test_missing_packaging_rule(self):
         """Approved recipe but no ProductPackagingRule → PackagingRuleMissingError."""
         ing = _ingredient()
-        rec = _approved_recipe(self.prod, size='none', scope='all')
+        rec = _approved_recipe(self.prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         # No rule created.
@@ -541,7 +528,7 @@ class GetAvailableUnitsConfigErrorTests(TestCase):
     def test_inactive_ingredient_item(self):
         """Inactive InventoryItem in recipe → InactiveItemError → 0 + complete=False."""
         ing = _ingredient(is_active=False)
-        rec = _approved_recipe(self.prod, size='none', scope='all')
+        rec = _approved_recipe(self.prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         _no_packaging_rule(self.prod, size='none', order_type='takeout')
@@ -553,7 +540,7 @@ class GetAvailableUnitsConfigErrorTests(TestCase):
         """Recipe item with item_type='packaging' → InactiveItemError."""
         wrong = _inventory_item(item_type='packaging', base_unit='pcs',
                                 is_active=True)
-        rec = _approved_recipe(self.prod, size='none', scope='all')
+        rec = _approved_recipe(self.prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=wrong,
                                   quantity=Decimal('1.000'))
         _no_packaging_rule(self.prod, size='none', order_type='takeout')
@@ -564,7 +551,7 @@ class GetAvailableUnitsConfigErrorTests(TestCase):
     def test_inactive_packaging_item(self):
         """Inactive packaging InventoryItem → InactiveItemError → 0 + complete=False."""
         ing     = _ingredient()
-        rec     = _approved_recipe(self.prod, size='none', scope='all')
+        rec     = _approved_recipe(self.prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         profile = _approved_profile()
@@ -581,7 +568,7 @@ class GetAvailableUnitsConfigErrorTests(TestCase):
     def test_draft_packaging_profile_on_rule(self):
         """Draft packaging profile on a rule → InactiveItemError → 0 + complete=False."""
         ing     = _ingredient()
-        rec     = _approved_recipe(self.prod, size='none', scope='all')
+        rec     = _approved_recipe(self.prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         # Create a draft profile and bypass the XOR check (DB allows null=False profile
@@ -734,7 +721,7 @@ class GetAvailableUnitsDineInTakeoutTests(TestCase):
         """
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('500.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
 
@@ -760,12 +747,12 @@ class GetAvailableUnitsDineInTakeoutTests(TestCase):
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('600.000'))
         # size='none': 600 / 20 = 30
-        rec_none = _approved_recipe(prod, size='none', scope='all')
+        rec_none = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec_none, inventory_item=ing,
                                   quantity=Decimal('20.000'))
         _no_packaging_rule(prod, size='none', order_type='takeout')
         # size='small': 600 / 15 = 40
-        rec_small = _approved_recipe(prod, size='small', scope='all')
+        rec_small = _approved_recipe(prod, size='small')
         RecipeItem.objects.create(recipe=rec_small, inventory_item=ing,
                                   quantity=Decimal('15.000'))
         _no_packaging_rule(prod, size='small', order_type='takeout')
@@ -781,7 +768,7 @@ class GetAvailableUnitsDineInTakeoutTests(TestCase):
         prod = _ingredient_product()
         # Only configure size='none', not size='medium'.
         ing = _ingredient()
-        rec = _approved_recipe(prod, size='none', scope='all')
+        rec = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         _no_packaging_rule(prod, size='none', order_type='takeout')
@@ -824,7 +811,7 @@ class GetAvailableUnitsOrderTypeNoneAuditTests(TestCase):
         """Ingredient-tracked product with an 'all'-scope recipe. No rules yet."""
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('1000.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('1000.000') / 12)  # ~83.333g
         return prod, ing, rec
@@ -852,7 +839,7 @@ class GetAvailableUnitsOrderTypeNoneAuditTests(TestCase):
         """
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('1200.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('100.000'))
         _no_packaging_rule(prod, size='none', order_type='dine_in')
@@ -871,7 +858,7 @@ class GetAvailableUnitsOrderTypeNoneAuditTests(TestCase):
         """
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('1200.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('100.000'))
         _no_packaging_rule(prod, size='none', order_type='dine_in')
@@ -886,7 +873,7 @@ class GetAvailableUnitsOrderTypeNoneAuditTests(TestCase):
         """
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('1200.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('100.000'))
         _no_packaging_rule(prod, size='none', order_type='dine_in')
@@ -904,7 +891,7 @@ class GetAvailableUnitsOrderTypeNoneAuditTests(TestCase):
         """
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('800.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('100.000'))
         # Takeout: 8 cups available → 8 units.
@@ -925,7 +912,7 @@ class GetAvailableUnitsOrderTypeNoneAuditTests(TestCase):
         """Explicit order_type='takeout' returns 8 regardless."""
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('800.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('100.000'))
         cup     = _packaging_inv_item(on_hand=Decimal('8.000'))
@@ -948,7 +935,7 @@ class GetAvailableUnitsOrderTypeNoneAuditTests(TestCase):
         """
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('1200.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('100.000'))
         # Dine-in: no packaging → floor(1200/100) = 12
@@ -969,7 +956,7 @@ class GetAvailableUnitsOrderTypeNoneAuditTests(TestCase):
     def test_scenario_c_explicit_dine_in_returns_twelve(self):
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('1200.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('100.000'))
         _no_packaging_rule(prod, size='none', order_type='dine_in')
@@ -986,7 +973,7 @@ class GetAvailableUnitsOrderTypeNoneAuditTests(TestCase):
     def test_scenario_c_explicit_takeout_returns_eight(self):
         prod = _ingredient_product()
         ing  = _ingredient(on_hand=Decimal('1200.000'))
-        rec  = _approved_recipe(prod, size='none', scope='all')
+        rec  = _approved_recipe(prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('100.000'))
         _no_packaging_rule(prod, size='none', order_type='dine_in')

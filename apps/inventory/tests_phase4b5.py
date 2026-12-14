@@ -48,10 +48,8 @@ Covers:
   37. recipe_detail POST add_item: wrong item_type rejected
   38. recipe_detail POST add_item: duplicate ingredient rejected
   39. recipe_item_delete POST: removes item from draft
-  40. recipe_edit GET: draft editable
-  41. recipe_edit POST: approved not editable
-  42. recipe_approve GET: renders approval form
-  43. recipe_approve POST: approves draft, retires previous
+  40. recipe_approve GET: renders approval form
+  41. recipe_approve POST: approves draft, retires previous
   44. recipe_approve POST: no note rejected
   45. recipe_retire POST: retires approved recipe
   46. recipe_retire POST: draft rejected
@@ -169,18 +167,18 @@ def _packaging_item(name=None, is_active=True, item_type='packaging',
     )
 
 
-def _draft_recipe(product=None, size='none', scope='all', revision=1):
+def _draft_recipe(product=None, size='none', revision=1):
     prod = product or _product()
     return Recipe.objects.create(
-        product=prod, size=size, order_type_scope=scope,
+        product=prod, size=size,
         status=Recipe.STATUS_DRAFT, revision=revision,
     )
 
 
-def _approved_recipe(product=None, size='none', scope='all', revision=1):
+def _approved_recipe(product=None, size='none', revision=1):
     prod = product or _product()
     return Recipe.objects.create(
-        product=prod, size=size, order_type_scope=scope,
+        product=prod, size=size,
         status=Recipe.STATUS_APPROVED, revision=revision,
         approved_at=timezone.now(), approval_note='Test',
     )
@@ -213,8 +211,8 @@ class ApproveRecipeServiceTests(TestCase):
         self.prod  = _product()
         self.ing   = _ingredient_item()
 
-    def _recipe_with_item(self, revision=1, scope='all'):
-        rec = _draft_recipe(self.prod, size='none', scope=scope, revision=revision)
+    def _recipe_with_item(self, revision=1):
+        rec = _draft_recipe(self.prod, size='none', revision=revision)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
         return rec
@@ -228,15 +226,19 @@ class ApproveRecipeServiceTests(TestCase):
         self.assertIsNotNone(result.approved_at)
         self.assertEqual(result.approval_note, 'Client confirmed on 2026-01-01')
 
-    def test_approve_recipe_requires_approval_note(self):
+    def test_approve_recipe_accepts_blank_note(self):
+        """approve_recipe no longer requires an approval note."""
         rec = self._recipe_with_item()
-        with self.assertRaises(RecipeConfigError):
-            approve_recipe(rec.pk, self.admin, '')
+        result = approve_recipe(rec.pk, self.admin, '')
+        self.assertEqual(result.status, Recipe.STATUS_APPROVED)
+        self.assertEqual(result.approval_note, '')
 
-    def test_approve_recipe_whitespace_note_rejected(self):
+    def test_approve_recipe_accepts_whitespace_note(self):
+        """Whitespace-only notes are accepted (stored as-is or empty)."""
         rec = self._recipe_with_item()
-        with self.assertRaises(RecipeConfigError):
-            approve_recipe(rec.pk, self.admin, '   ')
+        # approve_recipe strips the note; '' is acceptable
+        result = approve_recipe(rec.pk, self.admin, '   ')
+        self.assertEqual(result.status, Recipe.STATUS_APPROVED)
 
     def test_approve_recipe_non_draft_rejected(self):
         rec = _approved_recipe(self.prod)
@@ -269,7 +271,7 @@ class ApproveRecipeServiceTests(TestCase):
 
     def test_approve_recipe_retires_previous_approved_revision(self):
         """Approving a new revision retires the existing approved one atomically."""
-        old_rec = _approved_recipe(self.prod, size='none', scope='all', revision=1)
+        old_rec = _approved_recipe(self.prod, size='none', revision=1)
         new_rec = self._recipe_with_item(revision=2)
         approve_recipe(new_rec.pk, self.admin, 'New rev confirmed')
         old_rec.refresh_from_db()
@@ -279,7 +281,7 @@ class ApproveRecipeServiceTests(TestCase):
 
     def test_approve_recipe_preserves_historical_revisions(self):
         """Retired revisions are preserved — they are never deleted."""
-        old_rec = _approved_recipe(self.prod, size='none', scope='all', revision=1)
+        old_rec = _approved_recipe(self.prod, size='none', revision=1)
         new_rec = self._recipe_with_item(revision=2)
         approve_recipe(new_rec.pk, self.admin, 'Rev 2 approved')
         self.assertTrue(Recipe.objects.filter(pk=old_rec.pk).exists())
@@ -303,7 +305,7 @@ class RetireRecipeServiceTests(TestCase):
 
     def test_retire_recipe_already_retired_rejected(self):
         rec = Recipe.objects.create(
-            product=self.prod, size='none', order_type_scope='all',
+            product=self.prod, size='none',
             status=Recipe.STATUS_RETIRED, revision=1,
         )
         with self.assertRaises(RecipeConfigError):
@@ -329,7 +331,7 @@ class RetireRecipeServiceTests(TestCase):
         allowed — there is no constraint requiring a live replacement.
         """
         prod = _product(tracking='legacy')
-        rec = _approved_recipe(prod, size='none', scope='all', revision=1)
+        rec = _approved_recipe(prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
         result = retire_recipe(rec.pk)
@@ -625,7 +627,6 @@ class RecipeViewTests(AuthorizationMixin, TestCase):
         response = self.client.post(reverse('inventory:recipe_create'), {
             'product':          self.prod.pk,
             'size':             'none',
-            'order_type_scope': 'all',
             'revision':         1,
         })
         self.assertEqual(Recipe.objects.filter(product=self.prod, status='draft').count(), 1)
@@ -633,11 +634,10 @@ class RecipeViewTests(AuthorizationMixin, TestCase):
         self.assertRedirects(response, reverse('inventory:recipe_detail', args=[recipe.pk]))
 
     def test_recipe_create_duplicate_revision_rejected(self):
-        _draft_recipe(self.prod, size='none', scope='all', revision=1)
+        _draft_recipe(self.prod, size='none', revision=1)
         response = self.client.post(reverse('inventory:recipe_create'), {
             'product':          self.prod.pk,
             'size':             'none',
-            'order_type_scope': 'all',
             'revision':         1,
         })
         self.assertEqual(response.status_code, 200)  # re-renders with error
@@ -714,50 +714,36 @@ class RecipeViewTests(AuthorizationMixin, TestCase):
         # Item must still exist.
         self.assertTrue(RecipeItem.objects.filter(pk=ri.pk).exists())
 
-    # ── recipe_edit ───────────────────────────────────────────────────────────
-
-    def test_recipe_edit_draft_accessible(self):
-        rec = _draft_recipe(self.prod)
-        response = self.client.get(reverse('inventory:recipe_edit', args=[rec.pk]))
-        self.assertEqual(response.status_code, 200)
-
-    def test_recipe_edit_approved_redirects(self):
-        rec = _approved_recipe(self.prod)
-        response = self.client.get(reverse('inventory:recipe_edit', args=[rec.pk]))
-        self.assertRedirects(response, reverse('inventory:recipe_detail', args=[rec.pk]))
-
     # ── recipe_approve ────────────────────────────────────────────────────────
 
-    def test_recipe_approve_get(self):
+    def test_recipe_approve_get_redirects(self):
+        """GET to approve URL redirects to detail (no confirmation form)."""
         rec = _draft_recipe(self.prod)
         response = self.client.get(reverse('inventory:recipe_approve', args=[rec.pk]))
-        self.assertEqual(response.status_code, 200)
+        self.assertRedirects(response, reverse('inventory:recipe_detail', args=[rec.pk]))
 
     def test_recipe_approve_post_approves(self):
         rec = _draft_recipe(self.prod)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
-        response = self.client.post(reverse('inventory:recipe_approve', args=[rec.pk]), {
-            'approval_note': 'Client confirmed 2026-01-15',
-        })
+        response = self.client.post(reverse('inventory:recipe_approve', args=[rec.pk]))
         self.assertRedirects(response, reverse('inventory:recipe_detail', args=[rec.pk]))
         rec.refresh_from_db()
         self.assertEqual(rec.status, Recipe.STATUS_APPROVED)
 
-    def test_recipe_approve_post_no_note_rejected(self):
+    def test_recipe_approve_post_no_note_still_approves(self):
+        """Approval succeeds without an approval_note in POST data."""
         rec = _draft_recipe(self.prod)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
-        response = self.client.post(reverse('inventory:recipe_approve', args=[rec.pk]), {
-            'approval_note': '',
-        })
-        self.assertEqual(response.status_code, 200)
+        response = self.client.post(reverse('inventory:recipe_approve', args=[rec.pk]), {})
+        self.assertRedirects(response, reverse('inventory:recipe_detail', args=[rec.pk]))
         rec.refresh_from_db()
-        self.assertEqual(rec.status, Recipe.STATUS_DRAFT)
+        self.assertEqual(rec.status, Recipe.STATUS_APPROVED)
 
     def test_recipe_approve_retires_previous_revision(self):
-        old_rec = _approved_recipe(self.prod, size='none', scope='all', revision=1)
-        new_rec = _draft_recipe(self.prod, size='none', scope='all', revision=2)
+        old_rec = _approved_recipe(self.prod, size='none', revision=1)
+        new_rec = _draft_recipe(self.prod, size='none', revision=2)
         RecipeItem.objects.create(recipe=new_rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
         self.client.post(reverse('inventory:recipe_approve', args=[new_rec.pk]), {
@@ -1011,7 +997,7 @@ class RecipeConfigStatusViewTests(AuthorizationMixin, TestCase):
         """A fully configured (product, size, order_type) shows as complete."""
         prod = _product(tracking='ingredient')
         ing  = _ingredient_item()
-        rec  = _approved_recipe(prod, size='none', scope='all', revision=1)
+        rec  = _approved_recipe(prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         ProductPackagingRule.objects.create(
@@ -1032,7 +1018,7 @@ class RecipeConfigStatusViewTests(AuthorizationMixin, TestCase):
         """A cell missing a packaging rule should appear as incomplete."""
         prod = _product(tracking='ingredient')
         ing  = _ingredient_item()
-        rec  = _approved_recipe(prod, size='none', scope='all', revision=1)
+        rec  = _approved_recipe(prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
         # No packaging rules at all.
@@ -1137,192 +1123,6 @@ class NoStockMutationTests(AuthorizationMixin, TestCase):
         )
         pkg.refresh_from_db()
         self.assertEqual(pkg.on_hand_quantity, on_hand_before)
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-# Corrective-pass tests — mixed-scope prohibition and lock-order verification
-# (Phase 4B-5 audit corrections)
-# ═════════════════════════════════════════════════════════════════════════════
-
-class MixedScopeApprovalTests(TestCase):
-    """
-    Rev 3 §D.4: "No mixed scopes. For one (product, size) the approved set is
-    either {all} or {dine_in, takeout}, never both. Enforced at approval."
-
-    These tests verify that approve_recipe() enforces this rule explicitly,
-    rather than relying solely on the partial unique DB constraint (which only
-    prevents duplicate (product, size, scope) triples within the same scope,
-    not cross-scope conflicts).
-    """
-
-    def setUp(self):
-        self.admin = _user()
-        self.prod  = _product()
-        self.ing   = _ingredient_item()
-
-    def _draft_with_item(self, scope, revision=2):
-        """Create a draft recipe with one ingredient item."""
-        rec = _draft_recipe(self.prod, size='none', scope=scope, revision=revision)
-        RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
-                                  quantity=Decimal('10.000'))
-        return rec
-
-    # ── Approving 'all' rejected when a specific scope is already approved ────
-
-    def test_approve_all_rejected_when_dine_in_already_approved(self):
-        """
-        Approving scope='all' must be rejected when a scope='dine_in' recipe
-        is already approved for the same (product, size).
-        """
-        existing = _approved_recipe(self.prod, size='none', scope='dine_in', revision=1)
-        RecipeItem.objects.create(recipe=existing, inventory_item=self.ing,
-                                  quantity=Decimal('10.000'))
-        new_rec = self._draft_with_item(scope='all', revision=2)
-        with self.assertRaises(RecipeConfigError) as ctx:
-            approve_recipe(new_rec.pk, self.admin, 'Client confirmed 2026-01-01')
-        self.assertIn('dine_in', str(ctx.exception))
-        # Existing approved recipe must be unchanged.
-        existing.refresh_from_db()
-        self.assertEqual(existing.status, Recipe.STATUS_APPROVED)
-        # Draft must remain draft.
-        new_rec.refresh_from_db()
-        self.assertEqual(new_rec.status, Recipe.STATUS_DRAFT)
-
-    def test_approve_all_rejected_when_takeout_already_approved(self):
-        """
-        Approving scope='all' must be rejected when a scope='takeout' recipe
-        is already approved for the same (product, size).
-        """
-        existing = _approved_recipe(self.prod, size='none', scope='takeout', revision=1)
-        RecipeItem.objects.create(recipe=existing, inventory_item=self.ing,
-                                  quantity=Decimal('10.000'))
-        new_rec = self._draft_with_item(scope='all', revision=2)
-        with self.assertRaises(RecipeConfigError):
-            approve_recipe(new_rec.pk, self.admin, 'Should fail')
-        existing.refresh_from_db()
-        self.assertEqual(existing.status, Recipe.STATUS_APPROVED)
-        new_rec.refresh_from_db()
-        self.assertEqual(new_rec.status, Recipe.STATUS_DRAFT)
-
-    # ── Approving specific scope rejected when 'all' already approved ─────────
-
-    def test_approve_dine_in_rejected_when_all_already_approved(self):
-        """
-        Approving scope='dine_in' must be rejected when a scope='all' recipe
-        is already approved for the same (product, size).
-        """
-        existing = _approved_recipe(self.prod, size='none', scope='all', revision=1)
-        RecipeItem.objects.create(recipe=existing, inventory_item=self.ing,
-                                  quantity=Decimal('10.000'))
-        new_rec = self._draft_with_item(scope='dine_in', revision=2)
-        with self.assertRaises(RecipeConfigError) as ctx:
-            approve_recipe(new_rec.pk, self.admin, 'Should fail')
-        self.assertIn('all', str(ctx.exception))
-        existing.refresh_from_db()
-        self.assertEqual(existing.status, Recipe.STATUS_APPROVED)
-        new_rec.refresh_from_db()
-        self.assertEqual(new_rec.status, Recipe.STATUS_DRAFT)
-
-    def test_approve_takeout_rejected_when_all_already_approved(self):
-        """
-        Approving scope='takeout' must be rejected when a scope='all' recipe
-        is already approved for the same (product, size).
-        """
-        existing = _approved_recipe(self.prod, size='none', scope='all', revision=1)
-        RecipeItem.objects.create(recipe=existing, inventory_item=self.ing,
-                                  quantity=Decimal('10.000'))
-        new_rec = self._draft_with_item(scope='takeout', revision=2)
-        with self.assertRaises(RecipeConfigError):
-            approve_recipe(new_rec.pk, self.admin, 'Should fail')
-        existing.refresh_from_db()
-        self.assertEqual(existing.status, Recipe.STATUS_APPROVED)
-
-    # ── Permitted combinations ────────────────────────────────────────────────
-
-    def test_approve_dine_in_and_takeout_can_coexist(self):
-        """
-        Rev 3 §D.4: the approved set {dine_in, takeout} is the legitimate
-        alternative to {all}. A dine_in and takeout recipe for the same
-        (product, size) must be approved without error.
-        """
-        # Approve dine_in first.
-        dine_in_rec = self._draft_with_item(scope='dine_in', revision=1)
-        approve_recipe(dine_in_rec.pk, self.admin, 'Dine-in confirmed')
-        dine_in_rec.refresh_from_db()
-        self.assertEqual(dine_in_rec.status, Recipe.STATUS_APPROVED)
-
-        # Now approve takeout — must succeed.
-        takeout_rec = _draft_recipe(self.prod, size='none', scope='takeout', revision=1)
-        RecipeItem.objects.create(recipe=takeout_rec, inventory_item=self.ing,
-                                  quantity=Decimal('12.000'))
-        approve_recipe(takeout_rec.pk, self.admin, 'Takeout confirmed')
-        takeout_rec.refresh_from_db()
-        self.assertEqual(takeout_rec.status, Recipe.STATUS_APPROVED)
-        # dine_in must still be approved (different scope — not retired).
-        dine_in_rec.refresh_from_db()
-        self.assertEqual(dine_in_rec.status, Recipe.STATUS_APPROVED)
-
-    def test_approve_new_revision_same_scope_retires_previous(self):
-        """
-        Approving a new revision for the exact same scope correctly retires
-        the previous approved revision.  Rev 3 §D.4: "approving it retires
-        the previous revision in the same transaction."
-        """
-        old_rec = _approved_recipe(self.prod, size='none', scope='all', revision=1)
-        RecipeItem.objects.create(recipe=old_rec, inventory_item=self.ing,
-                                  quantity=Decimal('10.000'))
-        new_rec = self._draft_with_item(scope='all', revision=2)
-        approve_recipe(new_rec.pk, self.admin, 'Rev 2 confirmed by client')
-        old_rec.refresh_from_db()
-        new_rec.refresh_from_db()
-        self.assertEqual(old_rec.status, Recipe.STATUS_RETIRED,
-            'Previous revision must be retired after new revision approved')
-        self.assertEqual(new_rec.status, Recipe.STATUS_APPROVED)
-
-    def test_mixed_scope_check_is_size_scoped(self):
-        """
-        Mixed-scope prohibition applies per (product, size).  An 'all' recipe
-        for size='small' must not block approving a 'dine_in' recipe for
-        size='none'.
-        """
-        # Approve an 'all' recipe for size='small'.
-        all_small = _draft_recipe(self.prod, size='small', scope='all', revision=1)
-        RecipeItem.objects.create(recipe=all_small, inventory_item=self.ing,
-                                  quantity=Decimal('8.000'))
-        approve_recipe(all_small.pk, self.admin, 'Small confirmed')
-
-        # Approving 'dine_in' for size='none' is unrelated — must succeed.
-        dine_in_none = _draft_recipe(self.prod, size='none', scope='dine_in', revision=1)
-        RecipeItem.objects.create(recipe=dine_in_none, inventory_item=self.ing,
-                                  quantity=Decimal('10.000'))
-        approve_recipe(dine_in_none.pk, self.admin, 'None dine_in confirmed')
-        dine_in_none.refresh_from_db()
-        self.assertEqual(dine_in_none.status, Recipe.STATUS_APPROVED)
-
-    def test_rejected_approval_does_not_partially_commit(self):
-        """
-        When approve_recipe raises RecipeConfigError, the transaction must be
-        fully rolled back: no status changes, no partial writes.
-        """
-        existing = _approved_recipe(self.prod, size='none', scope='dine_in', revision=1)
-        RecipeItem.objects.create(recipe=existing, inventory_item=self.ing,
-                                  quantity=Decimal('10.000'))
-        draft = self._draft_with_item(scope='all', revision=2)
-
-        initial_recipe_count = Recipe.objects.count()
-        try:
-            approve_recipe(draft.pk, self.admin, 'Will fail')
-        except RecipeConfigError:
-            pass
-
-        # Row count must be unchanged.
-        self.assertEqual(Recipe.objects.count(), initial_recipe_count)
-        # existing must still be approved.
-        existing.refresh_from_db()
-        self.assertEqual(existing.status, Recipe.STATUS_APPROVED)
-        # draft must still be draft.
-        draft.refresh_from_db()
-        self.assertEqual(draft.status, Recipe.STATUS_DRAFT)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1462,7 +1262,7 @@ class TOCTOURecheckTests(TestCase):
         approve_recipe() on a recipe that Transaction A already approved and
         committed while B was waiting for the Product lock.
         """
-        rec = _draft_recipe(self.prod, size='none', scope='all', revision=1)
+        rec = _draft_recipe(self.prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
 
@@ -1490,7 +1290,7 @@ class TOCTOURecheckTests(TestCase):
         first_admin  = _user(username=f'first_{_uid()}')
         second_admin = _user(username=f'second_{_uid()}')
 
-        rec = _draft_recipe(self.prod, size='none', scope='all', revision=1)
+        rec = _draft_recipe(self.prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
 
@@ -1516,7 +1316,7 @@ class TOCTOURecheckTests(TestCase):
         A recipe that was retired between the initial read and the Product lock
         must be rejected.
         """
-        rec = _draft_recipe(self.prod, size='none', scope='all', revision=1)
+        rec = _draft_recipe(self.prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
 
@@ -1540,7 +1340,7 @@ class TOCTOURecheckTests(TestCase):
         B waits, A commits the retirement, B acquires the lock and must not
         retire again.
         """
-        rec = _approved_recipe(self.prod, size='none', scope='all', revision=1)
+        rec = _approved_recipe(self.prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
 
@@ -1559,7 +1359,7 @@ class TOCTOURecheckTests(TestCase):
         operation reset it to draft status after the initial pre-lock read.
         """
         # Start with an approved recipe (satisfies pre-lock check).
-        rec = _approved_recipe(self.prod, size='none', scope='all', revision=1)
+        rec = _approved_recipe(self.prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
 
@@ -1576,7 +1376,7 @@ class TOCTOURecheckTests(TestCase):
 
     def test_approve_recipe_valid_draft_still_succeeds(self):
         """Correct approval still works after the post-lock recheck is added."""
-        rec = _draft_recipe(self.prod, size='none', scope='all', revision=1)
+        rec = _draft_recipe(self.prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
         result = approve_recipe(rec.pk, self.admin, 'Client confirmed 2026-01-01')
@@ -1585,7 +1385,7 @@ class TOCTOURecheckTests(TestCase):
 
     def test_retire_recipe_valid_approved_still_succeeds(self):
         """Correct retirement still works after the post-lock recheck is added."""
-        rec = _approved_recipe(self.prod, size='none', scope='all', revision=1)
+        rec = _approved_recipe(self.prod, size='none', revision=1)
         RecipeItem.objects.create(recipe=rec, inventory_item=self.ing,
                                   quantity=Decimal('10.000'))
         result = retire_recipe(rec.pk)

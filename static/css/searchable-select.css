@@ -1,0 +1,161 @@
+/* Searchable dropdown (static/js/searchable-select.js)
+   Used by the Add/Edit Recipe Product field. The native <select> is kept in
+   the form but hidden; the input and listbox replace it visually. */
+
+.searchable-select {
+  position: relative;
+}
+
+.searchable-select__native {
+  display: none !important;
+}
+
+.searchable-select__input {
+  width: 100%;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238a7a6d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cpath d='m21 21-4.3-4.3'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px 16px;
+}
+
+.searchable-select__list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 1050;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #e8ddd0;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(44, 24, 16, 0.14);
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.searchable-select__option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 0.9rem;
+  color: var(--brown-dark, #2c1810);
+  line-height: 1.35;
+}
+
+.searchable-select__option:hover,
+.searchable-select__option.is-active {
+  background: var(--cream, #f7f0e8);
+}
+
+.searchable-select__option[aria-selected="true"] .searchable-select__name {
+  font-weight: 700;
+}
+
+.searchable-select__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.searchable-select__price {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 700;
+  font-size: 0.82rem;
+  color: var(--caramel, #c17a3b);
+}
+
+.searchable-select__meta {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #6f6258;
+  background: #f2e9df;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.searchable-select__option--empty .searchable-select__name {
+  color: #8a7a6d;
+  font-style: italic;
+}
+
+.searchable-select__empty {
+  padding: 12px;
+  text-align: center;
+  color: #8a7a6d;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 767.98px) {
+  /* 16px prevents iOS Safari from zooming in on focus. */
+  .searchable-select__input {
+    font-size: 16px;
+    min-height: 46px;
+  }
+  .searchable-select__list {
+    max-height: 45vh;
+  }
+  .searchable-select__option {
+    min-height: 44px;
+    padding: 12px;
+  }
+}
+
+/* A disabled option stays visible so the reason can be read, but it cannot be
+   chosen (mouse, keyboard or Enter). Used by the duplicate-recipe guard. */
+.searchable-select__option--disabled {
+  cursor: not-allowed;
+  color: #9a8f88;
+  background: #faf8f6;
+}
+
+.searchable-select__option--disabled:hover,
+.searchable-select__option--disabled.is-active {
+  background: #f5f1ec;
+}
+
+.searchable-select__option--disabled .searchable-select__name,
+.searchable-select__option--disabled .searchable-select__price,
+.searchable-select__option--disabled .searchable-select__meta {
+  color: #9a8f88;
+}
+
+.searchable-select__status {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: #8a6d3b;
+  background: #f6ecd9;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+/* ── Recipe Details card: allow the Product dropdown to overflow the card ──
+   .card in main.css has overflow:hidden, which clips the absolutely-positioned
+   dropdown list even though z-index:1050 is set.  overflow:hidden is evaluated
+   before z-index stacking, so the fix must be on the containing card, not on
+   the list itself.  .recipe-details-card is scoped to the Add Recipe form's
+   Recipe Details card; it does not affect other cards site-wide.
+   The card's border-radius still renders correctly with overflow:visible. */
+.recipe-details-card {
+  overflow: visible;
+}
+
+/* ── Ingredients card: same overflow fix for the ingredient search dropdowns ──
+   Shared by Add Recipe, Edit Recipe, and New Revision forms via
+   templates/inventory/_recipe_items.html. */
+.recipe-ingredients-card {
+  overflow: visible;
+}

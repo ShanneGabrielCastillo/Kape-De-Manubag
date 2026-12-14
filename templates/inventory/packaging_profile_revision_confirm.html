@@ -13,12 +13,6 @@
   </a>
 </div>
 
-{% if messages %}
-  {% for message in messages %}
-  <div class="alert alert-{{ message.tags }}" role="alert">{{ message }}</div>
-  {% endfor %}
-{% endif %}
-
 <div class="card" style="max-width:560px">
   <div class="card-body">
     <p style="margin-bottom:.75rem">This creates a new revision with a copy of the approved profile and all of its packaging items.</p>

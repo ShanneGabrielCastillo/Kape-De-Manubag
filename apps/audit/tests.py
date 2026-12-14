@@ -298,33 +298,30 @@ class FinanceAuditTests(TestCase):
 
 
 class SettingsAuditTests(TestCase):
-    """The retired legacy packaging rate can no longer be edited."""
+    """The removed System Settings page is no longer reachable."""
 
     def setUp(self):
         self.admin = _create_user('audit_admin', 'admin')
         self.client.force_login(self.admin)
 
-    def test_legacy_packaging_rate_is_read_only(self):
-        """Posting a new value does not change the setting or log a change."""
-        SystemSetting.objects.get_or_create(
-            key='PACKAGING_FEE_PER_ITEM', defaults={'value': '6.00'},
+    def test_removed_settings_page_is_not_rendered(self):
+        response = self.client.get('/dashboard/settings/')
+        self.assertEqual(response.status_code, 404)
+        self.assertNotContains(
+            response, 'PACKAGING_FEE_PER_ITEM', status_code=404,
         )
+
+    def test_posting_the_removed_setting_does_not_recreate_it(self):
         response = self.client.post(
             '/dashboard/settings/', {'value_PACKAGING_FEE_PER_ITEM': '7.50'},
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(
+            SystemSetting.objects.filter(key='PACKAGING_FEE_PER_ITEM').exists()
+        )
         self.assertFalse(
             AuditLog.objects.filter(action='settings.update').exists()
         )
-        self.assertEqual(
-            SystemSetting.objects.get(key='PACKAGING_FEE_PER_ITEM').value, '6.00',
-        )
-
-    def test_legacy_packaging_rate_is_not_rendered_as_an_input(self):
-        response = self.client.get('/dashboard/settings/')
-        self.assertEqual(response.status_code, 200)
-        self.assertNotContains(response, 'name="value_PACKAGING_FEE_PER_ITEM"')
-        self.assertContains(response, 'read-only')
 
 
 class ScopeBoundaryTests(TestCase):

@@ -236,13 +236,6 @@ class MultipleTransactionPrecisionTest(TestCase):
 # ── 5. Takeout packaging charges ─────────────────────────────────────────────
 
 class TakeoutPrecisionTest(TestCase):
-    def test_packaging_fee_decimal_arithmetic(self):
-        """₱6.00 × N items must use Decimal throughout."""
-        from apps.orders.services import calculate_packaging_fee_for_items, get_packaging_fee_per_item
-        fee_per_item = get_packaging_fee_per_item()
-        self.assertIsInstance(fee_per_item, Decimal)
-        self.assertEqual(fee_per_item, Decimal('6.00'))
-
     def test_packaging_fee_calculation_exact(self):
         from apps.orders.services import calculate_packaging_fee_for_items
         prod = _product(Decimal('100.00'), packaging_fee=Decimal('6.00'))

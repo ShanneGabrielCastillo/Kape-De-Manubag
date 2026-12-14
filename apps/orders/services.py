@@ -146,23 +146,6 @@ def validate_status_transition(current_status: str, new_status: str, order=None)
         )
 
 
-def get_packaging_fee_per_item():
-    """Return the RETIRED global packaging rate (SystemSetting).
-
-    Packaging fees are now configured per product
-    (``Product.takeout_packaging_fee``). Nothing is priced with this value:
-    new orders use product snapshots, and historical orders keep their stored
-    order-level total. The row is retained as an audit reference only (it is
-    read-only on the settings page), so changing it cannot alter any order.
-    """
-    from apps.dashboard.models import SystemSetting
-    raw = SystemSetting.get('PACKAGING_FEE_PER_ITEM', '6.00')
-    try:
-        return Decimal(str(raw))
-    except Exception:
-        return Decimal('6.00')
-
-
 def calculate_packaging_fee_for_items(items):
     """Compute the takeout packaging fee for ``(product, quantity)`` pairs.
 
@@ -205,11 +188,9 @@ def calculate_packaging_fee(order):
 
     2. At least one line has no snapshot (NULL). That line was charged under
        the retired category/global-rate regime, and the exact per-line amount
-       cannot be recovered from current data: the product's fee and the global
-       ``PACKAGING_FEE_PER_ITEM`` setting may both have changed since. Rather
-       than invent a fee, the order's STORED ``packaging_fee`` is returned
-       unchanged. This also covers deleted products (product FK set to NULL)
-       and mixed orders.
+       cannot be recovered from current data. Rather than invent a fee, the
+       order's STORED ``packaging_fee`` is returned unchanged. This also
+       covers deleted products (product FK set to NULL) and mixed orders.
 
     Consequently, recalculation never reads live product fees or the mutable
     global setting for a historical order.

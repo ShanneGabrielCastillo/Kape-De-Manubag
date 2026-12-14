@@ -222,15 +222,15 @@
           {# Base price — always visible #}
           <div class="form-group{% if form.price.errors %} has-error{% endif %}">
             <label class="form-label" for="{{ form.price.id_for_label }}">
-              <span id="pf-base-price-label">Regular Price</span>
-              <span class="pf-required" aria-hidden="true">*</span>
+              <span id="pf-base-price-label">{% if form.beverage_pricing %}Small Price{% else %}Regular Price{% endif %}</span>
+              <span class="pf-required" id="pf-base-price-required" aria-hidden="true"{% if not form.base_price_required_visible %} hidden{% endif %}>*</span>
             </label>
             <div class="pf-peso-input">
               <span class="pf-peso-symbol" aria-hidden="true">₱</span>
               {{ form.price }}
             </div>
             <p class="pf-help-text" id="pf-base-price-help">
-              Base selling price. Used when sizes are disabled.
+              {% if form.beverage_pricing %}Base selling price for the Small size.{% else %}Base selling price. Used when sizes are disabled.{% endif %}
             </p>
             {% if form.price.errors %}
               <p class="pf-field-error" role="alert">{{ form.price.errors.0 }}</p>
@@ -240,12 +240,16 @@
           {# Medium price — shown when has_sizes is checked #}
           <div class="form-group pf-size-price" id="pf-price-medium-group"
                {% if not form.instance.has_sizes %}hidden aria-hidden="true"{% endif %}>
-            <label class="form-label" for="{{ form.price_medium.id_for_label }}">Medium Price</label>
+            <label class="form-label" for="{{ form.price_medium.id_for_label }}">
+              Medium Price <span class="pf-required" id="pf-price-medium-required" aria-hidden="true"{% if not form.medium_price_required_visible %} hidden{% endif %}>*</span>
+            </label>
             <div class="pf-peso-input">
               <span class="pf-peso-symbol" aria-hidden="true">₱</span>
               {{ form.price_medium }}
             </div>
-            <p class="pf-help-text">Leave blank to use the regular price.</p>
+            <p class="pf-help-text" id="pf-medium-price-help">
+              {% if form.beverage_pricing %}Required when sizes are enabled — the price for the Medium size.{% else %}Leave blank to use the regular price.{% endif %}
+            </p>
             {% if form.price_medium.errors %}
               <p class="pf-field-error" role="alert">{{ form.price_medium.errors.0 }}</p>
             {% endif %}
@@ -259,7 +263,9 @@
               <span class="pf-peso-symbol" aria-hidden="true">₱</span>
               {{ form.price_large }}
             </div>
-            <p class="pf-help-text">Leave blank to use the regular price.</p>
+            <p class="pf-help-text" id="pf-large-price-help">
+              {% if form.beverage_pricing %}Leave blank if this beverage is not available in Large.{% else %}Leave blank to use the regular price.{% endif %}
+            </p>
             {% if form.price_large.errors %}
               <p class="pf-field-error" role="alert">{{ form.price_large.errors.0 }}</p>
             {% endif %}

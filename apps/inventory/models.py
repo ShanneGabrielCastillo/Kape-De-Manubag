@@ -891,13 +891,12 @@ class StockPurchaseItem(models.Model):
 
 class Recipe(models.Model):
     """
-    One ingredient recipe for a (product, size, order_type_scope) combination.
-
-    Rev 3 §D.4.
+    One ingredient recipe for a (product, size) combination.
 
     A recipe defines which ingredients are consumed to produce one unit of the
-    product at a given size and order type. Packaging is handled separately
-    through ProductPackagingRule (Phase 4B-2).
+    product at a given size, for both dine-in and takeout orders. Packaging is
+    handled separately through ProductPackagingRule (Phase 4B-2), which still
+    depends on the order type.
 
     Lifecycle:
       draft    — work in progress; never used for order placement.
@@ -916,9 +915,9 @@ class Recipe(models.Model):
     Product row lock (Rev 3 §H.9). This ensures order placement, which holds
     the same Product lock, cannot see a mix of old and new configuration.
 
-    No mixed scopes: for one (product, size), the approved set is either
-    {all} or {dine_in, takeout}, never both. Enforced at approval time by the
-    service, not by the DB.
+    One active recipe configuration per (product, size): the partial unique
+    constraint below allows at most one approved row, and the form and
+    approval service refuse a second live one.
 
     Approval requires at least one RecipeItem where every item is active and
     item_type='ingredient'. The DB cannot express the item_type constraint
@@ -940,16 +939,6 @@ class Recipe(models.Model):
         (SIZE_MEDIUM, 'Medium'),
         (SIZE_LARGE,  'Large'),
         (SIZE_HOT,    'Hot'),
-    ]
-
-    # ── Order-type scope ──────────────────────────────────────────────────────
-    SCOPE_ALL     = 'all'
-    SCOPE_DINE_IN = 'dine_in'
-    SCOPE_TAKEOUT = 'takeout'
-    SCOPE_CHOICES = [
-        (SCOPE_ALL,     'All order types'),
-        (SCOPE_DINE_IN, 'Dine-in only'),
-        (SCOPE_TAKEOUT, 'Takeout only'),
     ]
 
     # ── Status ────────────────────────────────────────────────────────────────
@@ -983,16 +972,6 @@ class Recipe(models.Model):
             'Uses the same vocabulary as OrderItem.SIZE_CHOICES.'
         ),
     )
-    order_type_scope = models.CharField(
-        max_length=10,
-        choices=SCOPE_CHOICES,
-        help_text=(
-            '"all" applies to both dine-in and takeout. '
-            '"dine_in" or "takeout" creates a scope-specific override. '
-            'A (product, size) cannot have both an "all" recipe and a '
-            'scope-specific recipe simultaneously.'
-        ),
-    )
     status = models.CharField(
         max_length=10,
         choices=STATUS_CHOICES,
@@ -1005,7 +984,7 @@ class Recipe(models.Model):
     )
     revision = models.PositiveIntegerField(
         help_text=(
-            'Monotonically increasing per (product, size, order_type_scope). '
+            'Monotonically increasing per (product, size). '
             'Revision numbers are never reused.'
         ),
     )
@@ -1034,7 +1013,7 @@ class Recipe(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ['product', 'size', 'order_type_scope', '-revision']
+        ordering = ['product', 'size', '-revision']
         indexes = [
             # Covers resolve_plan(): approved recipe lookup by (product, size, status).
             models.Index(
@@ -1043,28 +1022,28 @@ class Recipe(models.Model):
             ),
         ]
         constraints = [
-            # ── recipe_one_approved_per_scope ─────────────────────────────────
-            # At most one approved recipe per (product, size, scope).
+            # ── recipe_one_approved_per_product_size ─────────────────────────
+            # At most one approved recipe per (product, size).
             # Partial UniqueConstraint — only applies to approved recipes.
             # This is the DB-level backstop that makes resolve_plan()
             # unambiguous: if a concurrent approval somehow slips through,
             # this constraint fires before the transaction commits.
             models.UniqueConstraint(
-                fields=['product', 'size', 'order_type_scope'],
+                fields=['product', 'size'],
                 condition=Q(status='approved'),
-                name='recipe_one_approved_per_scope',
+                name='recipe_one_approved_per_product_size',
                 violation_error_message=(
-                    'An approved recipe for this product/size/scope already exists. '
+                    'An approved recipe for this product/size already exists. '
                     'Retire the existing recipe before approving a new one.'
                 ),
             ),
             # ── recipe_revision_unique ────────────────────────────────────────
-            # Revision numbers are never reused per (product, size, scope).
+            # Revision numbers are never reused per (product, size).
             models.UniqueConstraint(
-                fields=['product', 'size', 'order_type_scope', 'revision'],
+                fields=['product', 'size', 'revision'],
                 name='recipe_revision_unique',
                 violation_error_message=(
-                    'This revision number is already in use for this product/size/scope.'
+                    'This revision number is already in use for this product/size.'
                 ),
             ),
             # ── recipe_approved_has_approval ──────────────────────────────────
@@ -1087,11 +1066,6 @@ class Recipe(models.Model):
                 **_check(condition=Q(size__in=['none', 'small', 'medium', 'large', 'hot'])),
                 name='recipe_size_valid',
             ),
-            # ── recipe_scope_valid ────────────────────────────────────────────
-            models.CheckConstraint(
-                **_check(condition=Q(order_type_scope__in=['all', 'dine_in', 'takeout'])),
-                name='recipe_scope_valid',
-            ),
             # ── recipe_revision_positive ──────────────────────────────────────
             # revision is PositiveIntegerField (>= 1), but an explicit CHECK
             # makes the rule visible in the DB schema and migration history.
@@ -1104,8 +1078,7 @@ class Recipe(models.Model):
     def __str__(self):
         return (
             f'Recipe({self.product_id}, {self.size}, '
-            f'{self.order_type_scope}, rev={self.revision}, '
-            f'{self.status})'
+            f'rev={self.revision}, {self.status})'
         )
 
 
