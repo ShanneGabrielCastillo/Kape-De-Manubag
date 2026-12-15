@@ -1,7 +1,7 @@
 from django import forms
 from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
 from django.contrib.auth import password_validation
-from .models import CustomUser
+from .models import CustomUser, EMAIL_DUPLICATE_MESSAGE, normalize_email
 from .validators import (
     MAX_SIZE_MB,
     SUPPORTED_FORMATS_LABEL,
@@ -46,6 +46,12 @@ class StaffCreateForm(UserCreationForm):
             if field not in ['role']:
                 self.fields[field].widget.attrs['class'] = 'form-control'
 
+    def clean_email(self):
+        email = normalize_email(self.cleaned_data.get('email'))
+        if email and CustomUser.objects.filter(email__iexact=email).exists():
+            raise forms.ValidationError(EMAIL_DUPLICATE_MESSAGE)
+        return email
+
 
 class ProfileUpdateForm(forms.ModelForm):
     # profile_image is declared explicitly to attach the upload validation
@@ -70,6 +76,15 @@ class ProfileUpdateForm(forms.ModelForm):
             'email': forms.EmailInput(attrs={'class': 'form-control'}),
             'phone': forms.TextInput(attrs={'class': 'form-control'}),
         }
+
+    def clean_email(self):
+        email = normalize_email(self.cleaned_data.get('email'))
+        qs = CustomUser.objects.filter(email__iexact=email)
+        if self.instance.pk is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if email and qs.exists():
+            raise forms.ValidationError(EMAIL_DUPLICATE_MESSAGE)
+        return email
 
     def save(self, commit=True):
         user = super().save(commit=False)

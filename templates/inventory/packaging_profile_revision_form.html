@@ -1,0 +1,253 @@
+{% extends "base_admin.html" %}
+{% load static %}
+{% block page_title %}New Revision{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/searchable-select.css' %}">
+<style>
+  .pp-form-card { max-width: 860px; overflow: visible; }
+  .pp-section-title {
+    padding: 1rem 1.25rem;
+    border-bottom: 1px solid #f0ece8;
+    font-weight: 700;
+  }
+  .pp-section-hint {
+    font-size: 0.82rem;
+    color: #8a807a;
+    margin-top: 2px;
+    font-weight: 400;
+  }
+  .pp-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 180px 44px;
+    gap: 0.75rem;
+    align-items: start;
+    padding: 0.9rem 0;
+    border-bottom: 1px solid #f0ece8;
+  }
+  .pp-row:last-child { border-bottom: none; }
+  .pp-row .form-group { margin: 0; min-width: 0; }
+  .pp-row .form-label { font-size: 0.8rem; }
+  .pp-row.is-removed { display: none; }
+  .pp-row input[type="checkbox"][name$="-DELETE"] { display: none; }
+  .pp-remove {
+    margin-top: 1.55rem;
+    width: 40px;
+    height: 40px;
+    border: 1px solid #e74c3c;
+    background: none;
+    color: #e74c3c;
+    border-radius: 8px;
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .pp-remove:hover { background: #fdecea; }
+  .pp-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+    padding: 1rem 1.25rem;
+  }
+  .pp-errors { color: #e74c3c; font-size: 0.82rem; margin-top: 2px; }
+  @media (max-width: 640px) {
+    .pp-row { grid-template-columns: 1fr; gap: 0.5rem; }
+    .pp-remove { margin-top: 0; width: auto; height: auto; padding: 8px 12px; }
+    .pp-row .form-label { font-size: 0.85rem; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">New Revision</h1>
+    <p class="page-subtitle">{{ profile.name }} — Rev {{ profile.revision }}</p>
+  </div>
+  <a href="{% url 'inventory:packaging_profile_detail' profile.pk %}" class="btn btn-outline">
+    <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
+    Back
+  </a>
+</div>
+
+<div class="alert alert-info" role="status" style="max-width:860px">
+  You are editing a copy of the approved packaging profile. Change the packaging
+  items and quantities below, then submit. Nothing is saved until you submit.
+  {% if is_owner %}
+  As the Owner, your saved revision is approved at once and the current revision
+  is retired. Older revisions are kept.
+  {% else %}
+  Your revision needs the Owner's approval. The current revision stays active
+  until then.
+  {% endif %}
+</div>
+
+<form method="post" novalidate id="pp-form" style="max-width:860px">
+  {% csrf_token %}
+  {{ formset.management_form }}
+
+  <div class="card pp-form-card" style="margin-bottom:1rem">
+    <div class="pp-section-title">Profile</div>
+    <div class="card-body">
+      <div class="form-group" style="margin:0">
+        <div class="form-label">Profile Name</div>
+        <div class="form-control" style="background:#faf8f6">{{ profile.name }}</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card pp-form-card" style="margin-bottom:1.5rem">
+    <div class="pp-section-title">
+      Packaging Items
+      <div class="pp-section-hint">Each row uses one packaging inventory item. Do not repeat an item — add the quantities into one row instead.</div>
+    </div>
+
+    <div class="card-body" style="padding-top:0.5rem">
+      {% if row_error %}
+      <div class="pp-errors" style="margin-bottom:.5rem">{{ row_error }}</div>
+      {% endif %}
+      {% for err in formset.non_form_errors %}
+      <div class="pp-errors" style="margin-bottom:.5rem">{{ err }}</div>
+      {% endfor %}
+
+      <div id="pp-rows">
+        {% for f in formset %}
+        <div class="pp-row{% if f.instance.pk and f.DELETE.value %} is-removed{% endif %}">
+          {{ f.id }}
+          <div class="form-group">
+            <label for="{{ f.inventory_item.id_for_label }}" class="form-label">Packaging Inventory Item <span style="color:#e74c3c">*</span></label>
+            {{ f.inventory_item }}
+            {% for err in f.inventory_item.errors %}<div class="pp-errors">{{ err }}</div>{% endfor %}
+          </div>
+          <div class="form-group">
+            <label for="{{ f.quantity.id_for_label }}" class="form-label">Quantity <span style="color:#e74c3c">*</span></label>
+            {{ f.quantity }}
+            {% for err in f.quantity.errors %}<div class="pp-errors">{{ err }}</div>{% endfor %}
+          </div>
+          <div class="form-group">
+            <span class="form-label" aria-hidden="true">&nbsp;</span>
+            <button type="button" class="pp-remove" title="Remove this packaging item" aria-label="Remove this packaging item">×</button>
+            {{ f.DELETE }}
+          </div>
+          {% for err in f.non_field_errors %}
+          <div class="pp-errors" style="grid-column:1 / -1">{{ err }}</div>
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+
+      <p id="pp-empty-hint" class="form-text" style="font-size:0.82rem;color:#8a807a;margin-top:.5rem;display:none">
+        No packaging items yet. Use the button below to add one.
+      </p>
+    </div>
+
+    <div class="pp-actions">
+      <button type="button" class="btn btn-outline" id="pp-add-row">
+        <i data-lucide="plus" class="btn-icon" aria-hidden="true"></i>
+        Add Another Packaging Item
+      </button>
+    </div>
+  </div>
+
+  <div style="display:flex;gap:.5rem;margin-top:1rem;flex-wrap:wrap">
+    <button type="submit" class="btn btn-primary">{{ submit_label }}</button>
+    <a href="{% url 'inventory:packaging_profile_detail' profile.pk %}" class="btn btn-outline">Cancel</a>
+  </div>
+</form>
+
+<template id="pp-empty-row">
+  <div class="pp-row">
+    {{ formset.empty_form.id }}
+    <div class="form-group">
+      <label for="{{ formset.empty_form.inventory_item.id_for_label }}" class="form-label">Packaging Inventory Item <span style="color:#e74c3c">*</span></label>
+      {{ formset.empty_form.inventory_item }}
+    </div>
+    <div class="form-group">
+      <label for="{{ formset.empty_form.quantity.id_for_label }}" class="form-label">Quantity <span style="color:#e74c3c">*</span></label>
+      {{ formset.empty_form.quantity }}
+    </div>
+    <div class="form-group">
+      <span class="form-label" aria-hidden="true">&nbsp;</span>
+      <button type="button" class="pp-remove" title="Remove this packaging item" aria-label="Remove this packaging item">×</button>
+      {{ formset.empty_form.DELETE }}
+    </div>
+  </div>
+</template>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'js/searchable-select.js' %}"></script>
+<script>
+  (function () {
+    var container = document.getElementById('pp-rows');
+    var totalInput = document.getElementById('id_{{ formset.prefix }}-TOTAL_FORMS');
+    var template = document.getElementById('pp-empty-row');
+    var addButton = document.getElementById('pp-add-row');
+    var emptyHint = document.getElementById('pp-empty-hint');
+    if (!container || !totalInput || !template || !addButton) { return; }
+
+    function visibleRows() {
+      return Array.prototype.filter.call(
+        container.querySelectorAll('.pp-row'),
+        function (row) { return !row.classList.contains('is-removed'); }
+      );
+    }
+
+    function updateEmptyHint() {
+      if (emptyHint) {
+        emptyHint.style.display = visibleRows().length === 0 ? 'block' : 'none';
+      }
+    }
+
+    function rowSelect(row) {
+      return row.querySelector('select[name$="-inventory_item"]');
+    }
+
+    function initRowSearchable(row) {
+      var select = rowSelect(row);
+      if (!select || !window.SearchableSelect) { return null; }
+      return window.SearchableSelect.init(select);
+    }
+
+    function bindRow(row) {
+      var removeButton = row.querySelector('.pp-remove');
+      var deleteBox = row.querySelector('input[type="checkbox"][name$="-DELETE"]');
+      if (!removeButton || !deleteBox) { return; }
+      removeButton.addEventListener('click', function () {
+        var select = rowSelect(row);
+        if (select && window.SearchableSelect) {
+          window.SearchableSelect.destroy(select);
+        }
+        deleteBox.checked = true;
+        row.classList.add('is-removed');
+        updateEmptyHint();
+      });
+    }
+
+    addButton.addEventListener('click', function () {
+      var index = parseInt(totalInput.value, 10) || 0;
+      var wrapper = document.createElement('div');
+      wrapper.innerHTML = template.innerHTML.replace(/__prefix__/g, index).trim();
+      var row = wrapper.firstElementChild;
+      if (!row) { return; }
+      container.appendChild(row);
+      totalInput.value = index + 1;
+      bindRow(row);
+      var searchable = initRowSearchable(row);
+      updateEmptyHint();
+      if (searchable) { searchable.focus(); }
+      else {
+        var select = rowSelect(row);
+        if (select) { select.focus(); }
+      }
+    });
+
+    Array.prototype.forEach.call(container.querySelectorAll('.pp-row'), function (row) {
+      bindRow(row);
+      initRowSearchable(row);
+    });
+    updateEmptyHint();
+  })();
+</script>
+{% endblock %}

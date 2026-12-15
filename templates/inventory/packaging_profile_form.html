@@ -1,9 +1,11 @@
 {% extends "base_admin.html" %}
+{% load static %}
 {% block page_title %}{{ title }}{% endblock %}
 
 {% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/searchable-select.css' %}">
 <style>
-  .pp-form-card { max-width: 860px; }
+  .pp-form-card { max-width: 860px; overflow: visible; }
   .pp-section-title {
     padding: 1rem 1.25rem;
     border-bottom: 1px solid #f0ece8;
@@ -171,8 +173,10 @@
 {% endblock %}
 
 {% block extra_js %}
+<script src="{% static 'js/searchable-select.js' %}"></script>
 <script>
   (function () {
+    // ── Packaging item rows + searchable dropdown ───────────────────────────
     var container = document.getElementById('pp-rows');
     var totalInput = document.getElementById('id_{{ formset.prefix }}-TOTAL_FORMS');
     var template = document.getElementById('pp-empty-row');
@@ -193,11 +197,25 @@
       }
     }
 
+    function rowSelect(row) {
+      return row.querySelector('select[name$="-inventory_item"]');
+    }
+
+    function initRowSearchable(row) {
+      var select = rowSelect(row);
+      if (!select || !window.SearchableSelect) { return null; }
+      return window.SearchableSelect.init(select);
+    }
+
     function bindRow(row) {
       var removeButton = row.querySelector('.pp-remove');
       var deleteBox = row.querySelector('input[type="checkbox"][name$="-DELETE"]');
       if (!removeButton || !deleteBox) { return; }
       removeButton.addEventListener('click', function () {
+        var select = rowSelect(row);
+        if (select && window.SearchableSelect) {
+          window.SearchableSelect.destroy(select);
+        }
         deleteBox.checked = true;
         row.classList.add('is-removed');
         updateEmptyHint();
@@ -213,12 +231,19 @@
       container.appendChild(row);
       totalInput.value = index + 1;
       bindRow(row);
+      var searchable = initRowSearchable(row);
       updateEmptyHint();
-      var select = row.querySelector('select');
-      if (select) { select.focus(); }
+      if (searchable) { searchable.focus(); }
+      else {
+        var select = rowSelect(row);
+        if (select) { select.focus(); }
+      }
     });
 
-    Array.prototype.forEach.call(container.querySelectorAll('.pp-row'), bindRow);
+    Array.prototype.forEach.call(container.querySelectorAll('.pp-row'), function (row) {
+      bindRow(row);
+      initRowSearchable(row);
+    });
     updateEmptyHint();
   })();
 </script>

@@ -963,7 +963,7 @@ from .models import (
 from .forms import (
     RecipeForm, RecipeApprovalForm, RecipeItemForm, RecipeItemFormSet,
     conflicting_recipe, duplicate_recipe_message,
-    PackagingProfileForm, PackagingProfileApprovalForm, PackagingProfileItemForm,
+    PackagingProfileForm, PackagingProfileItemForm,
     PackagingProfileItemFormSet,
     ProductPackagingRuleForm,
 )
@@ -1047,6 +1047,21 @@ def _recipe_form_context(form, formset, title, **extra):
 
 def _posted_recipe_rows(formset):
     """Return [(InventoryItem, quantity)] from a validated ingredient formset."""
+    rows = []
+    for item_form in formset.forms:
+        cleaned = getattr(item_form, 'cleaned_data', None) or {}
+        if cleaned.get('DELETE'):
+            continue
+        inv_item = cleaned.get('inventory_item')
+        quantity = cleaned.get('quantity')
+        if inv_item is None or quantity is None:
+            continue
+        rows.append((inv_item, quantity))
+    return rows
+
+
+def _posted_packaging_rows(formset):
+    """Return [(InventoryItem, quantity)] from a validated packaging formset."""
     rows = []
     for item_form in formset.forms:
         cleaned = getattr(item_form, 'cleaned_data', None) or {}
@@ -1554,7 +1569,12 @@ def recipe_item_edit(request, pk, item_pk):
 @login_required
 @cashier_or_admin_required
 def packaging_profile_list(request):
-    """List all PackagingProfiles."""
+    """List all PackagingProfiles.
+
+    Retired revisions are excluded from the default listing, matching the
+    Recipes page. A user who explicitly selects the Retired status filter
+    still sees them.
+    """
     profiles = (
         PackagingProfile.objects
         .select_related('approved_by')
@@ -1567,6 +1587,9 @@ def packaging_profile_list(request):
     if status_filter in ('draft', 'pending', 'approved', 'retired'):
         profiles = profiles.filter(status=status_filter)
     else:
+        # Hide retired revisions by default; they remain accessible through
+        # the status filter, matching the Recipes page.
+        profiles = profiles.exclude(status=PackagingProfile.STATUS_RETIRED)
         status_filter = ''
     return render(request, 'inventory/packaging_profile_list.html', {
         'profiles':      profiles,
@@ -1596,7 +1619,21 @@ def packaging_profile_create(request):
         if form.is_valid() and formset.is_valid():
             try:
                 with transaction.atomic():
+                    # Number under the lock on every profile row sharing this
+                    # name (ascending pk). The browser never supplies the
+                    # revision, and concurrent saves serialise here; the DB
+                    # unique constraint is the final backstop.
+                    name = form.cleaned_data['name'].strip()
+                    locked = list(
+                        PackagingProfile.objects
+                        .select_for_update()
+                        .filter(name__iexact=name)
+                        .order_by('pk')
+                    )
                     profile = form.save(commit=False)
+                    profile.revision = max(
+                        (row.revision for row in locked), default=0,
+                    ) + 1
                     profile.status = PackagingProfile.STATUS_DRAFT
                     profile.save()
                     formset.instance = profile
@@ -1663,6 +1700,25 @@ def packaging_profile_detail(request, pk):
     )
     items = PackagingProfileItem.objects.filter(profile=profile).select_related('inventory_item').order_by('id')
 
+    # Sibling revisions for the same profile name (case-insensitive), excluding
+    # the current profile. Split into pending and retired so the template can
+    # present previous revisions without an extra DB query, matching Recipes.
+    siblings = (
+        PackagingProfile.objects
+        .filter(name__iexact=profile.name)
+        .exclude(pk=profile.pk)
+        .select_related('approved_by')
+        .order_by('-revision')
+    )
+    pending_revisions = [
+        p for p in siblings
+        if p.status in (PackagingProfile.STATUS_DRAFT,
+                        PackagingProfile.STATUS_PENDING)
+    ]
+    retired_revisions = [
+        p for p in siblings if p.status == PackagingProfile.STATUS_RETIRED
+    ]
+
     item_form = None
     if profile.status in (PackagingProfile.STATUS_DRAFT,
                           PackagingProfile.STATUS_PENDING):
@@ -1684,9 +1740,11 @@ def packaging_profile_detail(request, pk):
             item_form = PackagingProfileItemForm(profile=profile)
 
     return render(request, 'inventory/packaging_profile_detail.html', {
-        'profile':   profile,
-        'items':     items,
-        'item_form': item_form,
+        'profile':            profile,
+        'items':              items,
+        'item_form':          item_form,
+        'pending_revisions':  pending_revisions,
+        'retired_revisions':  retired_revisions,
     })
 
 
@@ -1710,6 +1768,7 @@ def packaging_profile_edit(request, pk):
             'be edited.',
         )
         return redirect('inventory:packaging_profile_detail', pk=pk)
+    original_name = profile.name
     if request.method == 'POST':
         form = PackagingProfileForm(request.POST, instance=profile)
         formset = PackagingProfileItemFormSet(
@@ -1718,6 +1777,17 @@ def packaging_profile_edit(request, pk):
         if form.is_valid() and formset.is_valid():
             try:
                 with transaction.atomic():
+                    new_name = form.cleaned_data['name'].strip()
+                    if new_name.casefold() != original_name.strip().casefold():
+                        # Name changed: recalculate the revision under the lock
+                        # on every profile row sharing the new name.
+                        list(
+                            PackagingProfile.objects
+                            .select_for_update()
+                            .filter(name__iexact=new_name)
+                            .exclude(pk=profile.pk)
+                            .order_by('pk')
+                        )
                     form.save()
                     components = formset.save()
                     removed = [obj.inventory_item.name for obj in formset.deleted_objects]
@@ -1753,35 +1823,91 @@ def packaging_profile_edit(request, pk):
 @login_required
 @cashier_or_admin_required
 def packaging_profile_revision_create(request, pk):
-    """Create a revision copied from an approved PackagingProfile.
+    """Create an editable revision copied from an approved PackagingProfile.
 
+    GET shows the revision form with the profile name and all packaging item
+    lines copied from the approved profile. No database row is created by
+    opening the form: a revision only exists after the form is submitted.
+
+    POST saves the revision and its packaging lines in one transaction.
     Owner: the new revision is approved at once and the previously approved
     revision is retired in the same transaction.
     Cashier: the new revision waits for the Owner ("Needs Approval"); the
     currently approved revision stays active.
     If the approval fails, the transaction rolls back and the previous
     approved revision stays approved.
+
+    A request without formset management fields keeps the old behaviour: the
+    revision copies every source line unchanged.
     """
     profile = get_object_or_404(PackagingProfile, pk=pk)
     if profile.status != PackagingProfile.STATUS_APPROVED:
         messages.error(request, 'Only approved packaging profiles can be revised.')
         return redirect('inventory:packaging_profile_detail', pk=pk)
 
+    owner = is_owner(request.user)
+    source_rows = list(
+        PackagingProfileItem.objects
+        .filter(profile=profile)
+        .select_related('inventory_item')
+        .order_by('id')
+    )
+    # An unsaved header is the parent of the inline formset; no profile row
+    # exists until the form is submitted.
+    draft_header = PackagingProfile(name=profile.name)
+    context = {
+        'profile': profile,
+        'is_owner': owner,
+        'title': f'New Revision of {profile.name}',
+        'submit_label': (
+            'Save and Approve Revision' if owner else 'Submit for Approval'
+        ),
+    }
+
     if request.method == 'POST':
+        if 'items-TOTAL_FORMS' in request.POST:
+            formset = PackagingProfileItemFormSet(
+                request.POST, instance=draft_header,
+                form_kwargs={'profile': draft_header},
+            )
+            rows = _posted_packaging_rows(formset) if formset.is_valid() else []
+            if not formset.is_valid():
+                context['formset'] = formset
+                return render(
+                    request, 'inventory/packaging_profile_revision_form.html',
+                    context,
+                )
+            if not rows:
+                context['formset'] = formset
+                context['row_error'] = (
+                    'Add at least one packaging item row before you save the '
+                    'revision. A revision cannot be approved without packaging '
+                    'items.'
+                )
+                return render(
+                    request, 'inventory/packaging_profile_revision_form.html',
+                    context,
+                )
+        else:
+            # Compatibility: no rows posted, so the copy is used unchanged.
+            formset = None
+            rows = None
+
         previous_revision = profile.revision
         try:
             with transaction.atomic():
                 draft = create_packaging_profile_revision(
                     pk, user=request.user,
-                    status=(None if is_owner(request.user)
+                    status=(None if owner
                             else PackagingProfile.STATUS_PENDING),
+                    items=rows,
                 )
                 log_action(
                     request.user, 'inventory.packaging_profile_revision_create',
                     draft,
                     detail=f'Copied from rev {previous_revision} of profile {profile.pk}',
                 )
-                if is_owner(request.user):
+                if owner:
                     draft = approve_packaging_profile(
                         draft.pk, request.user, auto_approval_note(request.user),
                     )
@@ -1805,12 +1931,39 @@ def packaging_profile_revision_create(request, pk):
                     )
         except PackagingConfigError as exc:
             messages.error(request, str(exc))
-            return redirect('inventory:packaging_profile_detail', pk=pk)
+            if formset is None:
+                formset = PackagingProfileItemFormSet(
+                    instance=draft_header,
+                    initial=[
+                        {'inventory_item': ppi.inventory_item_id,
+                         'quantity': ppi.quantity}
+                        for ppi in source_rows
+                    ],
+                    form_kwargs={'profile': draft_header},
+                )
+                formset.extra = len(source_rows) + 1
+            context['formset'] = formset
+            return render(
+                request, 'inventory/packaging_profile_revision_form.html',
+                context,
+            )
         messages.success(request, success)
         return redirect('inventory:packaging_profile_detail', pk=draft.pk)
 
-    return render(request, 'inventory/packaging_profile_revision_confirm.html',
-                  {'profile': profile, 'is_owner': is_owner(request.user)})
+    formset = PackagingProfileItemFormSet(
+        instance=draft_header,
+        initial=[
+            {'inventory_item': ppi.inventory_item_id, 'quantity': ppi.quantity}
+            for ppi in source_rows
+        ],
+        form_kwargs={'profile': draft_header},
+    )
+    # One empty row under the copied lines, ready for a new packaging item.
+    formset.extra = len(source_rows) + 1
+    context['formset'] = formset
+    return render(
+        request, 'inventory/packaging_profile_revision_form.html', context,
+    )
 
 
 # ── Packaging profile item delete ─────────────────────────────────────────────
@@ -1843,33 +1996,28 @@ def packaging_profile_item_delete(request, pk, item_pk):
 @login_required
 @admin_required
 def packaging_profile_approve(request, pk):
-    """Approve a draft or pending PackagingProfile (Owner only).
+    """Approve a draft or pending PackagingProfile immediately (Owner only).
 
-    The service repeats the Owner check, so a Cashier cannot approve by
-    sending the POST directly.
+    POST only. No confirmation page or approval note is required. The
+    approving Owner and timestamp are recorded automatically. The service
+    repeats the Owner check so a crafted POST cannot bypass the permission.
     """
     profile = get_object_or_404(PackagingProfile, pk=pk)
     if request.method == 'POST':
-        form = PackagingProfileApprovalForm(request.POST)
-        if form.is_valid():
-            try:
-                profile = approve_packaging_profile(
-                    profile_id=pk,
-                    approved_by=request.user,
-                    approval_note=form.cleaned_data['approval_note'],
-                )
-                log_action(request.user, 'inventory.packaging_profile_approve',
-                           profile, detail=str(profile))
-                messages.success(request, f'Packaging profile "{profile.name}" approved.')
-                return redirect('inventory:packaging_profile_detail', pk=pk)
-            except PackagingConfigError as exc:
-                messages.error(request, str(exc))
-                return render(request, 'inventory/packaging_profile_approve.html',
-                              {'profile': profile, 'form': form})
-    else:
-        form = PackagingProfileApprovalForm()
-    return render(request, 'inventory/packaging_profile_approve.html',
-                  {'profile': profile, 'form': form})
+        try:
+            profile = approve_packaging_profile(
+                profile_id=pk,
+                approved_by=request.user,
+                approval_note='',
+            )
+            log_action(request.user, 'inventory.packaging_profile_approve',
+                       profile, detail=str(profile))
+            messages.success(request, f'Packaging profile "{profile.name}" approved.')
+        except PackagingConfigError as exc:
+            messages.error(request, str(exc))
+        return redirect('inventory:packaging_profile_detail', pk=pk)
+    # GET requests are not expected but redirect gracefully rather than 405.
+    return redirect('inventory:packaging_profile_detail', pk=pk)
 
 
 # ── Packaging profile retire ──────────────────────────────────────────────────

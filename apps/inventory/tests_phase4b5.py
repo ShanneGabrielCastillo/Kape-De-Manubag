@@ -364,10 +364,12 @@ class ApprovePackagingProfileServiceTests(TestCase):
         self.assertEqual(result.approved_by, self.admin)
         self.assertIsNotNone(result.approved_at)
 
-    def test_approve_profile_requires_note(self):
+    def test_approve_profile_accepts_blank_note(self):
         prof = self._profile_with_item()
-        with self.assertRaises(PackagingConfigError):
-            approve_packaging_profile(prof.pk, self.admin, '')
+        result = approve_packaging_profile(prof.pk, self.admin, '')
+        result.refresh_from_db()
+        self.assertEqual(result.status, PackagingProfile.STATUS_APPROVED)
+        self.assertEqual(result.approval_note, '')
 
     def test_approve_profile_non_draft_rejected(self):
         prof = _approved_profile()
@@ -875,14 +877,13 @@ class PackagingProfileViewTests(AuthorizationMixin, TestCase):
             profile=prof, inventory_item=self.pkg, quantity=Decimal('1.000'),
         )
         response = self.client.post(
-            reverse('inventory:packaging_profile_approve', args=[prof.pk]), {
-                'approval_note': 'Client confirmed packaging 2026-02-01',
-            }
+            reverse('inventory:packaging_profile_approve', args=[prof.pk]),
         )
         self.assertRedirects(response,
             reverse('inventory:packaging_profile_detail', args=[prof.pk]))
         prof.refresh_from_db()
         self.assertEqual(prof.status, PackagingProfile.STATUS_APPROVED)
+        self.assertEqual(prof.approval_note, '')
 
     def test_packaging_profile_retire_post_retires(self):
         prof = _approved_profile()

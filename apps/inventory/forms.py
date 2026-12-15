@@ -1251,66 +1251,69 @@ class RecipeItemForm(forms.ModelForm):
 
 
 class PackagingProfileForm(forms.ModelForm):
-    """Create or edit a draft PackagingProfile header (no items)."""
+    """Create or edit a draft PackagingProfile header (no items).
+
+    Revision is assigned by the server from the profile name; it is not a
+    form field, so the browser never displays or submits it and a submitted
+    value can never override the calculated number.
+    """
 
     class Meta:
         model = _PackagingProfile
-        fields = ['name', 'revision']
+        fields = ['name']
         widgets = {
-            'name':     forms.TextInput(attrs={
+            'name': forms.TextInput(attrs={
                 'class': 'form-control',
                 'placeholder': 'e.g. Medium Takeout Cup Set',
                 'autofocus': True,
             }),
-            'revision': forms.NumberInput(attrs={'class': 'form-control', 'min': '1'}),
         }
         labels = {
-            'name':     'Profile Name',
-            'revision': 'Revision Number',
+            'name': 'Profile Name',
         }
         help_texts = {
-            'name':     'Human-readable name for this packaging combination. Case-insensitive for the approved-unique check.',
-            'revision': 'Revision numbers are never reused for the same profile name.',
+            'name': 'Human-readable name for this packaging combination. Case-insensitive for the approved-unique check.',
         }
 
-    def clean(self):
-        cleaned = super().clean()
-        name     = cleaned.get('name', '').strip()
-        revision = cleaned.get('revision')
-        if name and revision:
-            qs = _PackagingProfile.objects.filter(name__iexact=name, revision=revision)
-            if self.instance and self.instance.pk:
-                qs = qs.exclude(pk=self.instance.pk)
-            if qs.exists():
-                raise forms.ValidationError(
-                    f'Revision {revision} already exists for a profile with '
-                    'this name. Choose a higher revision number.'
-                )
-        return cleaned
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Capture the stored identity before a bound form can mutate the
+        # instance, so save() and the revision display can tell whether the
+        # name changed on the Edit form.
+        self._initial_name = None
+        self._initial_revision = None
+        if self.instance and self.instance.pk:
+            self._initial_name = self.instance.name
+            self._initial_revision = self.instance.revision
+
+    def save(self, commit=True):
+        """Save with a server-assigned revision number.
+
+        A new profile starts at the next number for its name. An existing
+        draft keeps its number unless its name changed, in which case it gets
+        the next number for the new name. The views acquire the profile row
+        locks before calling this so concurrent saves serialise; the DB
+        unique constraint is the final backstop.
+        """
+        from .services import next_packaging_profile_revision
+
+        instance = super().save(commit=False)
+        name = (instance.name or '').strip()
+        if self._initial_name is None:
+            instance.revision = next_packaging_profile_revision(name)
+        elif name.casefold() != self._initial_name.strip().casefold():
+            instance.revision = next_packaging_profile_revision(
+                name, exclude_pk=instance.pk,
+            )
+        else:
+            instance.revision = self._initial_revision
+        if commit:
+            instance.save()
+        return instance
 
 
-class PackagingProfileApprovalForm(forms.Form):
-    """Collect the approval note before approving a PackagingProfile."""
-
-    approval_note = forms.CharField(
-        label='Approval Note',
-        widget=forms.Textarea(attrs={
-            'class': 'form-control',
-            'rows': 3,
-            'placeholder': 'How and when did the client confirm this packaging configuration? (required)',
-            'autofocus': True,
-        }),
-        help_text=(
-            'Record how and when the client confirmed this packaging profile. '
-            'This note is immutable once approved.'
-        ),
-    )
-
-    def clean_approval_note(self):
-        note = self.cleaned_data.get('approval_note', '').strip()
-        if not note:
-            raise forms.ValidationError('An approval note is required.')
-        return note
+class PackagingItemSearchSelect(IngredientSearchSelect):
+    """Packaging inventory item <select> upgraded by searchable-select.js."""
 
 
 class PackagingProfileItemForm(forms.ModelForm):
@@ -1325,7 +1328,13 @@ class PackagingProfileItemForm(forms.ModelForm):
         model = _PackagingProfileItem
         fields = ['inventory_item', 'quantity']
         widgets = {
-            'inventory_item': forms.Select(attrs={'class': 'form-control'}),
+            'inventory_item': PackagingItemSearchSelect(attrs={
+                'class': 'form-control',
+                'data-searchable-select': 'packaging-item',
+                'data-noun': 'packaging items',
+                'data-empty-label': 'No packaging item selected',
+                'data-placeholder': 'Search packaging items…',
+            }),
             'quantity':       forms.NumberInput(attrs={
                 'class': 'form-control',
                 'step': '0.001',
@@ -1362,6 +1371,11 @@ class PackagingProfileItemForm(forms.ModelForm):
                 pk=self.instance.inventory_item_id,
             )
         self.fields['inventory_item'].queryset = qs.order_by('name')
+        # The dropdown shows the packaging item name only; each option also
+        # carries data-name from PackagingItemSearchSelect for matching.
+        self.fields['inventory_item'].label_from_instance = (
+            lambda item: item.name
+        )
 
     def clean_quantity(self):
         qty = self.cleaned_data.get('quantity')

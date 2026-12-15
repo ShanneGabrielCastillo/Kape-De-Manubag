@@ -2244,7 +2244,7 @@ def update_recipe_item(recipe_id, item_id, inventory_item, quantity):
 
 # ── Packaging profile services ────────────────────────────────────────────────
 
-def approve_packaging_profile(profile_id, approved_by, approval_note):
+def approve_packaging_profile(profile_id, approved_by, approval_note=''):
     """
     Approve a draft PackagingProfile.
 
@@ -2299,10 +2299,10 @@ def approve_packaging_profile(profile_id, approved_by, approval_note):
     from django.db import IntegrityError as _IntegrityError
     from django.utils import timezone
 
-    if not approval_note or not approval_note.strip():
-        raise PackagingConfigError(
-            'An approval note is required to confirm the client approved this packaging profile.'
-        )
+    # The one-click approval workflow does not require a note. Accept a blank
+    # or missing note gracefully and store an empty string, matching Recipe.
+    if approval_note is None:
+        approval_note = ''
 
     # Only the Owner may approve.  Enforced here as well as in the view so a
     # crafted request cannot approve by opening the URL directly.
@@ -2547,7 +2547,30 @@ def retire_packaging_profile(profile_id, user=None):
     return profile
 
 
-def create_packaging_profile_revision(profile_id, user=None, status=None):
+def next_packaging_profile_revision(name, exclude_pk=None):
+    """Return the next never-used revision number for a profile name.
+
+    The maximum is taken across every status, including retired revisions, so
+    retiring revision 2 still makes the next revision 3 (never 2). The name
+    match is case-insensitive, matching the rest of the packaging profile
+    code. Callers that create rows should hold the profile rows for this name
+    locked; the DB unique constraint ``pp_revision_unique`` is the final
+    backstop.
+    """
+    from django.db.models import Max
+
+    from apps.inventory.models import PackagingProfile
+
+    cleaned = (name or '').strip()
+    qs = PackagingProfile.objects.filter(name__iexact=cleaned)
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    latest = qs.aggregate(latest=Max('revision'))['latest']
+    return (latest or 0) + 1
+
+
+def create_packaging_profile_revision(profile_id, user=None, status=None,
+                                      items=None):
     """
     Create a new draft revision copied from an approved PackagingProfile.
 
@@ -2564,6 +2587,11 @@ def create_packaging_profile_revision(profile_id, user=None, status=None):
     The new draft copies the header and every packaging item line.  Approval
     metadata is left empty.  The source approved profile is not modified and
     stays live until the new revision is approved.
+
+    ``items`` (iterable of (InventoryItem, Decimal), optional): when given,
+    these packaging lines are written instead of a copy of the source lines,
+    so the user can edit the rows in the revision form before submitting.
+    When omitted, every source line is copied unchanged.
 
     Returns the new draft PackagingProfile.
 
@@ -2619,6 +2647,17 @@ def create_packaging_profile_revision(profile_id, user=None, status=None):
             status=status or PackagingProfile.STATUS_DRAFT,
             revision=latest_revision + 1,
         )
+
+        if items is not None:
+            # Edited rows supplied by the caller: write them as given. No
+            # inventory stock is touched here — a packaging line is
+            # configuration.
+            PackagingProfileItem.objects.bulk_create([
+                PackagingProfileItem(profile=draft, inventory_item=inv_item,
+                                     quantity=quantity)
+                for inv_item, quantity in items
+            ])
+            return draft
 
         source_items = list(
             PackagingProfileItem.objects

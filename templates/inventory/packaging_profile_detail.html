@@ -20,7 +20,10 @@
     {% if profile.status == 'draft' or profile.status == 'pending' %}
     <a href="{% url 'inventory:packaging_profile_edit' profile.pk %}" class="btn btn-outline">Edit Profile</a>
     {% if user.is_admin_user %}
-    <a href="{% url 'inventory:packaging_profile_approve' profile.pk %}" class="btn btn-primary">Approve</a>
+    <form method="post" action="{% url 'inventory:packaging_profile_approve' profile.pk %}" style="display:inline">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-primary">Approve</button>
+    </form>
     {% endif %}
     {% elif profile.status == 'approved' %}
     <a href="{% url 'inventory:packaging_profile_revision_create' profile.pk %}" class="btn btn-outline">New Revision</a>
@@ -47,7 +50,6 @@
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;font-size:0.85rem">
       <div><div style="color:#aaa;font-size:0.75rem">Approved by</div><div>{{ profile.approved_by.username|default:"—" }}</div></div>
       <div><div style="color:#aaa;font-size:0.75rem">Approved at</div><div>{{ profile.approved_at|date:"M d, Y g:i A"|default:"—" }}</div></div>
-      <div style="grid-column:span 2"><div style="color:#aaa;font-size:0.75rem">Approval note</div><div>{{ profile.approval_note|default:"—" }}</div></div>
     </div>
   </div>
 </div>
@@ -111,6 +113,157 @@
       <button type="submit" class="btn btn-primary">Add Item</button>
     </form>
   </div>
+</div>
+{% endif %}
+
+{# ── Revision history ────────────────────────────────────────────────────── #}
+{% if pending_revisions or retired_revisions %}
+<style>
+  /* Revision history section — scoped to this page */
+  .rev-history { max-width:860px; margin-top:2rem }
+  .rev-history-title {
+    font-size:0.75rem;
+    font-weight:700;
+    text-transform:uppercase;
+    letter-spacing:0.05em;
+    color:#8a7a6d;
+    margin-bottom:0.5rem;
+  }
+  .rev-table { width:100%; border-collapse:collapse; font-size:0.875rem }
+  .rev-table th {
+    background:var(--brown-mid,#5c3d2e);
+    color:#fff;
+    padding:0.5rem 0.75rem;
+    font-weight:600;
+    text-align:left;
+    white-space:nowrap;
+  }
+  .rev-table td {
+    padding:0.5rem 0.75rem;
+    border-bottom:1px solid #f0ece8;
+    vertical-align:middle;
+  }
+  .rev-table tr:last-child td { border-bottom:none }
+  .rev-table tr:hover td { background:#faf8f6 }
+
+  /* <details> wrapper for retired revisions */
+  .rev-details {
+    border:1px solid #e8ddd0;
+    border-radius:10px;
+    overflow:hidden;
+    margin-top:0.5rem;
+  }
+  .rev-details[open] { overflow:visible }
+  .rev-summary {
+    display:flex;
+    align-items:center;
+    gap:0.5rem;
+    padding:0.75rem 1rem;
+    cursor:pointer;
+    background:#faf8f6;
+    font-weight:600;
+    font-size:0.9rem;
+    color:var(--brown-dark,#2c1810);
+    list-style:none;
+    user-select:none;
+  }
+  .rev-summary::-webkit-details-marker { display:none }
+  .rev-summary::marker { display:none }
+  .rev-chevron {
+    display:inline-block;
+    transition:transform 0.18s;
+    color:#8a7a6d;
+    flex-shrink:0;
+    line-height:1;
+  }
+  .rev-details[open] .rev-chevron { transform:rotate(90deg) }
+  .rev-summary:hover { background:#f2ece4 }
+  .rev-details-body { border-top:1px solid #e8ddd0; overflow-x:auto }
+
+  @media (max-width:640px) {
+    .rev-table th, .rev-table td { padding:0.4rem 0.5rem; font-size:0.8rem }
+  }
+</style>
+
+<div class="rev-history" aria-label="Revision history">
+
+  {% if pending_revisions %}
+  <div style="margin-bottom:1.25rem">
+    <div class="rev-history-title">Other Open Revisions</div>
+    <div class="card" style="overflow:visible">
+      <div class="rev-details-body" style="border-top:none">
+        <table class="rev-table" aria-label="Open revisions">
+          <thead>
+            <tr>
+              <th>Rev</th>
+              <th>Status</th>
+              <th>Created by</th>
+              <th aria-label="Actions"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for rev in pending_revisions %}
+            <tr>
+              <td style="font-weight:600">{{ rev.revision }}</td>
+              <td>
+                {% if rev.status == 'pending' %}
+                  <span class="badge badge-warning">Needs Approval</span>
+                {% else %}
+                  <span class="badge badge-warning">Draft</span>
+                {% endif %}
+              </td>
+              <td style="color:#6f6258">{{ rev.approved_by.username|default:"—" }}</td>
+              <td>
+                <a href="{% url 'inventory:packaging_profile_detail' rev.pk %}" class="btn btn-sm btn-outline">View</a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if retired_revisions %}
+  <div>
+    <div class="rev-history-title">Previous Revisions</div>
+    <details class="rev-details">
+      <summary class="rev-summary" aria-label="Toggle previous revisions">
+        <span class="rev-chevron" aria-hidden="true">&#9658;</span>
+        Previous Revisions
+        <span style="color:#8a7a6d;font-weight:400;font-size:0.82rem">({{ retired_revisions|length }})</span>
+      </summary>
+      <div class="rev-details-body">
+        <table class="rev-table" aria-label="Previous (retired) revisions">
+          <thead>
+            <tr>
+              <th>Rev</th>
+              <th>Status</th>
+              <th>Approved by</th>
+              <th>Approved</th>
+              <th aria-label="Actions"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for rev in retired_revisions %}
+            <tr>
+              <td style="font-weight:600">{{ rev.revision }}</td>
+              <td><span class="badge badge-secondary">Retired</span></td>
+              <td style="color:#6f6258">{{ rev.approved_by.username|default:"—" }}</td>
+              <td style="color:#6f6258;white-space:nowrap">{{ rev.approved_at|date:"M d, Y"|default:"—" }}</td>
+              <td>
+                <a href="{% url 'inventory:packaging_profile_detail' rev.pk %}" class="btn btn-sm btn-outline">View</a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+  {% endif %}
+
 </div>
 {% endif %}
 <script>

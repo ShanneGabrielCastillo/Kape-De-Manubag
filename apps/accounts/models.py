@@ -5,8 +5,9 @@ Supports Admin, Cashier, and Customer roles
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import IntegrityError, models
 from django.db.models import Q
+from django.db.models.functions import Lower
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -18,6 +19,15 @@ LAST_ADMIN_ERROR = (
     'Cannot remove the last administrator account. '
     'Promote another user to administrator first.'
 )
+
+EMAIL_DUPLICATE_MESSAGE = (
+    'This email address is already registered. Please use another email.'
+)
+
+
+def normalize_email(value):
+    """Strip leading/trailing whitespace from an email address."""
+    return (value or '').strip()
 
 
 class CustomUser(AbstractUser):
@@ -119,9 +129,25 @@ class CustomUser(AbstractUser):
             return False                      # not an administrator (or deleted)
         return not type(self).other_active_admins_exist(self.pk)
 
+    def _email_in_use(self):
+        """True when another account (any role or status) uses this email."""
+        if not self.email:
+            return False
+        qs = type(self).objects.filter(email__iexact=self.email)
+        if self.pk is not None:
+            qs = qs.exclude(pk=self.pk)
+        return qs.exists()
+
+    def clean_fields(self, exclude=None):
+        self.email = normalize_email(self.email)
+        super().clean_fields(exclude=exclude)
+
     def clean(self):
         """Full validation; run by every ModelForm (including the admin site)."""
         super().clean()
+        self.email = normalize_email(self.email)
+        if self._email_in_use():
+            raise ValidationError({'email': EMAIL_DUPLICATE_MESSAGE})
         if self._removes_last_admin():
             raise ValidationError(LAST_ADMIN_ERROR)
 
@@ -132,9 +158,20 @@ class CustomUser(AbstractUser):
         # CAUTION: raising inside a transaction.atomic() block marks the
         # connection for rollback -- callers that catch and continue querying
         # must do so inside a savepoint (see the tests).
+        self.email = normalize_email(self.email)
+        if self._email_in_use():
+            raise ValidationError({'email': EMAIL_DUPLICATE_MESSAGE})
         if self._removes_last_admin():
             raise ValidationError(LAST_ADMIN_ERROR)
-        super().save(*args, **kwargs)
+        try:
+            super().save(*args, **kwargs)
+        except IntegrityError as exc:
+            # Concurrent inserts can pass the check above and then hit the
+            # case-insensitive unique database constraint. Report that race
+            # with the same friendly validation message.
+            if 'unique_customuser_email_ci' in str(exc):
+                raise ValidationError({'email': EMAIL_DUPLICATE_MESSAGE})
+            raise
 
     def delete(self, *args, **kwargs):
         # Permanent deletion is disabled: user accounts are soft-deactivated
@@ -149,6 +186,13 @@ class CustomUser(AbstractUser):
     class Meta:
         verbose_name = 'User'
         verbose_name_plural = 'Users'
+        constraints = [
+            models.UniqueConstraint(
+                Lower('email'),
+                condition=~Q(email=''),
+                name='unique_customuser_email_ci',
+            ),
+        ]
 
 
 SOFT_DELETE_ERROR = (

@@ -379,7 +379,9 @@ class PackagingProfileComponentViewTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, name)
-        self.assertContains(response, 'value="7"')
+        # The revision field is not shown at all.
+        self.assertNotContains(response, 'Revision Number')
+        self.assertNotContains(response, 'id="id_revision"')
         self.assertContains(response, f'value="{pkg.pk}" selected')
         self.assertFalse(PackagingProfile.objects.filter(name=name).exists())
 

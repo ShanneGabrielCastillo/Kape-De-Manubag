@@ -58,7 +58,10 @@
               {% if profile.status == 'draft' or profile.status == 'pending' %}
                 <a href="{% url 'inventory:packaging_profile_edit' profile.pk %}" class="btn btn-sm btn-outline">Edit</a>
                 {% if user.is_admin_user %}
-                <a href="{% url 'inventory:packaging_profile_approve' profile.pk %}" class="btn btn-sm btn-primary">Approve</a>
+                <form method="post" action="{% url 'inventory:packaging_profile_approve' profile.pk %}" style="display:inline">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-sm btn-primary">Approve</button>
+                </form>
                 {% endif %}
               {% elif profile.status == 'approved' %}
                 <a href="{% url 'inventory:packaging_profile_revision_create' profile.pk %}" class="btn btn-sm btn-outline">New Revision</a>

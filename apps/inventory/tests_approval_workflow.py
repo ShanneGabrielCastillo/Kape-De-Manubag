@@ -1178,6 +1178,235 @@ class OneClickApprovalTests(TestCase):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
+# Packaging Profile one-click approval — matches Recipe approval
+# ═════════════════════════════════════════════════════════════════════════════
+
+class PackagingOneClickApprovalTests(TestCase):
+    """Owner approves a pending PackagingProfile with one POST, no note needed."""
+
+    def setUp(self):
+        self.owner = _user('admin')
+        self.cashier = _user('cashier')
+        self.kitchen = _user('kitchen_staff')
+        self.packaging_item = _packaging_item()
+
+    def _pending_profile(self, revision=1, name=None):
+        profile = PackagingProfile.objects.create(
+            name=name or f'OneClickProfile_{_uid()}',
+            status=PackagingProfile.STATUS_PENDING,
+            revision=revision,
+        )
+        PackagingProfileItem.objects.create(
+            profile=profile, inventory_item=self.packaging_item,
+            quantity=Decimal('1.000'),
+        )
+        return profile
+
+    def test_owner_approves_with_single_post_no_note(self):
+        pending = self._pending_profile()
+        self.client.force_login(self.owner)
+
+        response = self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+        )
+
+        self.assertRedirects(
+            response,
+            reverse('inventory:packaging_profile_detail', args=[pending.pk]),
+        )
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, PackagingProfile.STATUS_APPROVED)
+        self.assertEqual(pending.approval_note, '')
+
+    def test_approval_requires_no_approval_note_in_post_data(self):
+        pending = self._pending_profile()
+        self.client.force_login(self.owner)
+
+        self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+            data={},
+        )
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, PackagingProfile.STATUS_APPROVED)
+
+    def test_approval_records_user_and_timestamp(self):
+        pending = self._pending_profile()
+        self.client.force_login(self.owner)
+
+        self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+        )
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.approved_by, self.owner)
+        self.assertIsNotNone(pending.approved_at)
+
+    def test_approval_shows_success_message(self):
+        pending = self._pending_profile()
+        self.client.force_login(self.owner)
+
+        response = self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+            follow=True,
+        )
+
+        self.assertContains(
+            response, f'Packaging profile &quot;{pending.name}&quot; approved.',
+        )
+
+    def test_cashier_cannot_approve(self):
+        pending = self._pending_profile()
+        self.client.force_login(self.cashier)
+
+        self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+        )
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, PackagingProfile.STATUS_PENDING)
+        self.assertIsNone(pending.approved_at)
+
+    def test_kitchen_staff_cannot_approve(self):
+        pending = self._pending_profile()
+        self.client.force_login(self.kitchen)
+
+        self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+        )
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, PackagingProfile.STATUS_PENDING)
+
+    def test_anonymous_user_cannot_approve(self):
+        pending = self._pending_profile()
+
+        response = self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+        )
+
+        self.assertEqual(response.status_code, 302)
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, PackagingProfile.STATUS_PENDING)
+
+    def test_already_approved_cannot_be_approved_again(self):
+        fixed_time = timezone.now()
+        approved = PackagingProfile.objects.create(
+            name=f'AlreadyApproved_{_uid()}',
+            status=PackagingProfile.STATUS_APPROVED,
+            revision=1,
+            approved_by=self.owner,
+            approved_at=fixed_time,
+        )
+        PackagingProfileItem.objects.create(
+            profile=approved, inventory_item=self.packaging_item,
+            quantity=Decimal('1.000'),
+        )
+        self.client.force_login(self.owner)
+
+        response = self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[approved.pk]),
+            follow=True,
+        )
+
+        approved.refresh_from_db()
+        self.assertEqual(approved.status, PackagingProfile.STATUS_APPROVED)
+        self.assertEqual(approved.approved_at, fixed_time)
+        self.assertContains(response, 'Only draft or &quot;Needs Approval&quot;')
+
+    def test_retired_cannot_be_approved_again(self):
+        retired = PackagingProfile.objects.create(
+            name=f'RetiredApproval_{_uid()}',
+            status=PackagingProfile.STATUS_RETIRED,
+            revision=1,
+        )
+        PackagingProfileItem.objects.create(
+            profile=retired, inventory_item=self.packaging_item,
+            quantity=Decimal('1.000'),
+        )
+        self.client.force_login(self.owner)
+
+        self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[retired.pk]),
+        )
+
+        retired.refresh_from_db()
+        self.assertEqual(retired.status, PackagingProfile.STATUS_RETIRED)
+
+    def test_get_to_approve_url_redirects_not_renders_form(self):
+        pending = self._pending_profile()
+        self.client.force_login(self.owner)
+
+        response = self.client.get(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+        )
+
+        self.assertRedirects(
+            response,
+            reverse('inventory:packaging_profile_detail', args=[pending.pk]),
+        )
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, PackagingProfile.STATUS_PENDING)
+
+    def test_approve_url_uses_post_form_not_plain_link(self):
+        import re
+        pending = self._pending_profile()
+        self.client.force_login(self.owner)
+        approve_url = reverse(
+            'inventory:packaging_profile_approve', args=[pending.pk],
+        )
+
+        for url_name in (
+            'inventory:packaging_profile_detail',
+            'inventory:packaging_profile_list',
+        ):
+            page_url = (
+                reverse(url_name, args=[pending.pk])
+                if url_name == 'inventory:packaging_profile_detail'
+                else reverse(url_name)
+            )
+            html = self.client.get(page_url).content.decode()
+            form_post = re.search(
+                r'<form[^>]+method=["\']post["\'][^>]*action=["\']'
+                + re.escape(approve_url),
+                html, re.IGNORECASE,
+            ) or re.search(
+                r'<form[^>]+action=["\']' + re.escape(approve_url)
+                + r'["\'][^>]*method=["\']post["\']',
+                html, re.IGNORECASE,
+            )
+            self.assertIsNotNone(form_post,
+                f'Approve URL must be a POST form on {url_name}')
+            bare_link = re.search(
+                r'<a\b[^>]+href=["\']' + re.escape(approve_url)
+                + r'["\']', html,
+            )
+            self.assertIsNone(bare_link,
+                f'Approve URL must not be a plain link on {url_name}')
+
+    def test_approved_profile_remains_immutable(self):
+        pending = self._pending_profile()
+        self.client.force_login(self.owner)
+        self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+        )
+        pending.refresh_from_db()
+
+        listing = self.client.get(
+            reverse('inventory:packaging_profile_edit', args=[pending.pk]),
+        )
+        self.assertRedirects(
+            listing,
+            reverse('inventory:packaging_profile_detail', args=[pending.pk]),
+        )
+        self.client.post(
+            reverse('inventory:packaging_profile_approve', args=[pending.pk]),
+        )
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, PackagingProfile.STATUS_APPROVED)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
 # Approval display refinements
 # ═════════════════════════════════════════════════════════════════════════════
 
