@@ -1,0 +1,30 @@
+{% comment %}
+Reusable toggle switch for binary ON/OFF settings.
+
+Usage:
+  {% include "partials/toggle_switch.html" with field=form.is_active %}
+  {% include "partials/toggle_switch.html" with field=form.is_active title="Active" desc="Custom description" %}
+
+The real Django checkbox widget stays in place, so the field name, id,
+checked/default state, disabled state, and unchecked-POST behaviour are
+preserved. Styling lives in static/css/toggle-switch.css.
+{% endcomment %}
+<div class="pf-toggle-row{% if field.errors %} has-error{% endif %}">
+  <div class="pf-toggle-info">
+    <label class="pf-toggle-title" for="{{ field.id_for_label }}">{{ title|default:field.label }}</label>
+    {% if desc %}
+      <span class="pf-toggle-desc" id="{{ field.id_for_label }}_help">{{ desc }}</span>
+    {% elif field.help_text %}
+      <span class="pf-toggle-desc" id="{{ field.id_for_label }}_help">{{ field.help_text }}</span>
+    {% endif %}
+    {% for error in field.errors %}
+      <span class="pf-field-error" role="alert">{{ error }}</span>
+    {% endfor %}
+  </div>
+  <label class="pf-toggle-switch" for="{{ field.id_for_label }}">
+    {{ field }}
+    <span class="pf-toggle-track" aria-hidden="true">
+      <span class="pf-toggle-thumb"></span>
+    </span>
+  </label>
+</div>

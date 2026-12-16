@@ -35,6 +35,12 @@
     <div class="row"><span>Time:</span><span>{{ order.created_at|date:"g:i A" }}</span></div>
     <div class="row"><span>Customer:</span><span>{{ order.customer_name }}</span></div>
     <div class="row"><span>Type:</span><span>{{ order.get_order_type_display }}</span></div>
+    {% if order.order_type == 'delivery' %}
+      {% if order.customer_phone %}<div class="row"><span>Mobile:</span><span>{{ order.customer_phone }}</span></div>{% endif %}
+      {% if order.delivery_address %}<div class="row"><span>Address:</span><span>{{ order.delivery_address }}</span></div>{% endif %}
+      {% if order.barangay %}<div class="row"><span>Barangay:</span><span>{{ order.barangay }}</span></div>{% endif %}
+      {% if order.landmark %}<div class="row"><span>Landmark:</span><span>{{ order.landmark }}</span></div>{% endif %}
+    {% endif %}
     {% if order.table_number %}<div class="row"><span>Table:</span><span>{{ order.table_number }}</span></div>{% endif %}
     {% if order.cashier %}<div class="row"><span>Cashier:</span><span>{{ order.cashier.get_full_name|default:order.cashier.username }}</span></div>{% endif %}
   </div>

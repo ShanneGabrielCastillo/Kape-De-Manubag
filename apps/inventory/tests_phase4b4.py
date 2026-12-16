@@ -565,16 +565,16 @@ class GetAvailableUnitsConfigErrorTests(TestCase):
         self.assertEqual(result.units, 0)
         self.assertFalse(result.configuration_complete)
 
-    def test_draft_packaging_profile_on_rule(self):
-        """Draft packaging profile on a rule → InactiveItemError → 0 + complete=False."""
+    def test_pending_packaging_profile_on_rule(self):
+        """Pending packaging profile on a rule → InactiveItemError → 0 + complete=False."""
         ing     = _ingredient()
         rec     = _approved_recipe(self.prod, size='none')
         RecipeItem.objects.create(recipe=rec, inventory_item=ing,
                                   quantity=Decimal('10.000'))
-        # Create a draft profile and bypass the XOR check (DB allows null=False profile
+        # Create a Pending profile and bypass the XOR check (DB allows null=False profile
         # with no_packaging=False as long as profile FK is set — status is unchecked by DB).
         draft_profile = PackagingProfile.objects.create(
-            name=f'Draft_{_uid()}', status=PackagingProfile.STATUS_DRAFT,
+            name=f'Draft_{_uid()}', status=PackagingProfile.STATUS_PENDING,
             revision=1, approved_at=None,
         )
         ProductPackagingRule.objects.create(

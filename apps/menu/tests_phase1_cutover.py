@@ -311,7 +311,7 @@ class CutoverReadinessTests(TestCase):
 
     def test_unapproved_packaging_profile_blocks(self):
         product = _product()
-        _configure(product, use_profile=True, profile_status='draft')
+        _configure(product, use_profile=True, profile_status='pending')
 
         report = assess_cutover_readiness(product)
 

@@ -81,6 +81,7 @@ class Order(models.Model):
     ORDER_TYPE_CHOICES = [
         ('dine_in', 'Dine-In'),
         ('takeout', 'Take-Out'),
+        ('delivery', 'Delivery'),
     ]
 
     PAYMENT_METHOD_CHOICES = [
@@ -91,6 +92,18 @@ class Order(models.Model):
     order_number = models.CharField(max_length=20, unique=True, blank=True)
     customer_name = models.CharField(max_length=200, default='Walk-in Customer')
     customer_phone = models.CharField(max_length=15, blank=True)
+    delivery_address = models.CharField(
+        max_length=255, blank=True, default='',
+        help_text='Delivery address snapshot for Delivery orders.',
+    )
+    barangay = models.CharField(
+        max_length=120, blank=True, default='',
+        help_text='Barangay / area snapshot for Delivery orders.',
+    )
+    landmark = models.CharField(
+        max_length=200, blank=True, default='',
+        help_text='Optional landmark snapshot for Delivery orders.',
+    )
     table_number = models.CharField(max_length=10, blank=True)
     order_type = models.CharField(max_length=20, choices=ORDER_TYPE_CHOICES, default='dine_in')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='awaiting_payment')
@@ -99,7 +112,7 @@ class Order(models.Model):
     subtotal = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     discount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     packaging_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0,
-        help_text="Packaging fee for Take-Out orders.")
+        help_text="Packaging fee for Take-Out orders. Delivery packaging fee is not yet defined and is 0 in Phase 1.")
     total = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
     # Payment

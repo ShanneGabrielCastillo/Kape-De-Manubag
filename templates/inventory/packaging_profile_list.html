@@ -18,7 +18,6 @@
     <input type="text" name="q" value="{{ q }}" placeholder="Search by name…" class="form-control" style="max-width:240px" aria-label="Search">
     <select name="status" class="form-control" style="max-width:160px" aria-label="Filter by status">
       <option value="">All Statuses</option>
-      <option value="draft"    {% if status_filter == 'draft'    %}selected{% endif %}>Draft</option>
       <option value="pending"  {% if status_filter == 'pending'  %}selected{% endif %}>Needs Approval</option>
       <option value="approved" {% if status_filter == 'approved' %}selected{% endif %}>Approved</option>
       <option value="retired"  {% if status_filter == 'retired'  %}selected{% endif %}>Retired</option>
@@ -48,14 +47,13 @@
           <td>
             {% if profile.status == 'approved' %}<span class="badge badge-success">Approved</span>
             {% elif profile.status == 'pending' %}<span class="badge badge-warning">Needs Approval</span>
-            {% elif profile.status == 'draft' %}<span class="badge badge-warning">Draft</span>
             {% else %}<span class="badge badge-secondary">Retired</span>{% endif %}
           </td>
           <td style="font-size:0.85rem">{{ profile.approved_by.username|default:"—" }}</td>
           <td>
             <div style="display:flex;gap:.35rem;flex-wrap:wrap">
               <a href="{% url 'inventory:packaging_profile_detail' profile.pk %}" class="btn btn-sm btn-outline">View</a>
-              {% if profile.status == 'draft' or profile.status == 'pending' %}
+              {% if profile.status == 'pending' %}
                 <a href="{% url 'inventory:packaging_profile_edit' profile.pk %}" class="btn btn-sm btn-outline">Edit</a>
                 {% if user.is_admin_user %}
                 <form method="post" action="{% url 'inventory:packaging_profile_approve' profile.pk %}" style="display:inline">
@@ -73,7 +71,7 @@
         <tr>
           <td colspan="5" style="text-align:center;padding:48px 32px">
             <div style="font-weight:600;margin-bottom:8px">No packaging profiles yet</div>
-            <div style="color:#aaa;font-size:0.9rem;margin-bottom:20px">Create a draft packaging profile to get started.</div>
+            <div style="color:#aaa;font-size:0.9rem;margin-bottom:20px">Create a packaging profile to get started.</div>
             <a href="{% url 'inventory:packaging_profile_create' %}" class="btn btn-primary">Add Profile</a>
           </td>
         </tr>

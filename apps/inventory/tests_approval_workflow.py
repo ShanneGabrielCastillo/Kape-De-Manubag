@@ -914,7 +914,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# Services — revision helpers keep their default (draft) behaviour
+# Services — revision helpers keep their default status behaviour
 # ═════════════════════════════════════════════════════════════════════════════
 
 class RevisionHelperDefaultsTests(TestCase):
@@ -929,10 +929,10 @@ class RevisionHelperDefaultsTests(TestCase):
         copy = create_recipe_revision(approved.pk)
         self.assertEqual(copy.status, Recipe.STATUS_DRAFT)
 
-    def test_profile_revision_helper_defaults_to_draft(self):
+    def test_profile_revision_helper_defaults_to_pending(self):
         approved = _approved_profile(packaging_item=self.packaging_item)
         copy = create_packaging_profile_revision(approved.pk)
-        self.assertEqual(copy.status, PackagingProfile.STATUS_DRAFT)
+        self.assertEqual(copy.status, PackagingProfile.STATUS_PENDING)
 
     def test_recipe_revision_helper_can_create_pending(self):
         approved = _approved_recipe(self.product, self.ingredient)
@@ -1312,7 +1312,7 @@ class PackagingOneClickApprovalTests(TestCase):
         approved.refresh_from_db()
         self.assertEqual(approved.status, PackagingProfile.STATUS_APPROVED)
         self.assertEqual(approved.approved_at, fixed_time)
-        self.assertContains(response, 'Only draft or &quot;Needs Approval&quot;')
+        self.assertContains(response, 'Only profiles that need approval can be approved.')
 
     def test_retired_cannot_be_approved_again(self):
         retired = PackagingProfile.objects.create(

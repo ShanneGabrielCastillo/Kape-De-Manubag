@@ -118,7 +118,7 @@ def _inventory_item(name=None, item_type='packaging', base_unit='pcs',
     )
 
 
-def _profile(name=None, status='draft', revision=1,
+def _profile(name=None, status='pending', revision=1,
              approved_by=None, approved_at=None, approval_note=''):
     n = name or f'Profile_{_uid()}'
     return PackagingProfile.objects.create(
@@ -142,13 +142,13 @@ def _approved_profile(name=None, revision=1, **kwargs):
 
 class PackagingProfileCreationTests(TestCase):
 
-    def test_create_draft_profile(self):
+    def test_create_pending_profile(self):
         p = _profile()
         self.assertIsNotNone(p.pk)
 
-    def test_default_status_is_draft(self):
+    def test_default_status_is_pending(self):
         p = PackagingProfile.objects.create(name=f'P_{_uid()}', revision=1)
-        self.assertEqual(p.status, PackagingProfile.STATUS_DRAFT)
+        self.assertEqual(p.status, PackagingProfile.STATUS_PENDING)
 
     def test_approval_fields_default_null_blank(self):
         p = _profile()
@@ -166,7 +166,7 @@ class PackagingProfileCreationTests(TestCase):
         s = str(p)
         self.assertIn('Cup Set', s)
         self.assertIn('1', s)
-        self.assertIn('draft', s)
+        self.assertIn('pending', s)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -175,10 +175,22 @@ class PackagingProfileCreationTests(TestCase):
 
 class PackagingProfileStatusChoicesTests(TestCase):
 
-    def test_status_draft_accepted(self):
-        p = _profile(status='draft')
+    def test_status_pending_accepted(self):
+        p = _profile(status='pending')
         p.refresh_from_db()
-        self.assertEqual(p.status, 'draft')
+        self.assertEqual(p.status, 'pending')
+
+    def test_status_draft_removed_from_choices(self):
+        values = [value for value, _label in PackagingProfile.STATUS_CHOICES]
+        self.assertEqual(values, ['pending', 'approved', 'retired'])
+        self.assertFalse(hasattr(PackagingProfile, 'STATUS_DRAFT'))
+
+    def test_status_draft_rejected_by_db(self):
+        with self.assertRaises(Exception):
+            with transaction.atomic():
+                PackagingProfile.objects.create(
+                    name=f'P_{_uid()}', status='draft', revision=1,
+                )
 
     def test_status_approved_accepted(self):
         p = _approved_profile()
@@ -240,9 +252,9 @@ class PackagingProfileOneApprovedPerNameTests(TestCase):
             with transaction.atomic():
                 _approved_profile(name=self.name.upper(), revision=3)
 
-    def test_draft_same_name_not_blocked(self):
+    def test_pending_same_name_not_blocked(self):
         """Only approved status triggers the partial unique."""
-        p = _profile(name=self.name, revision=2, status='draft')
+        p = _profile(name=self.name, revision=2, status='pending')
         self.assertIsNotNone(p.pk)
 
     def test_retired_same_name_not_blocked(self):
@@ -273,8 +285,8 @@ class PackagingProfileApprovedHasApprovalTests(TestCase):
             with transaction.atomic():
                 _profile(status='approved', approved_at=None)
 
-    def test_draft_without_approved_at_accepted(self):
-        p = _profile(status='draft', approved_at=None)
+    def test_pending_without_approved_at_accepted(self):
+        p = _profile(status='pending', approved_at=None)
         self.assertIsNotNone(p.pk)
 
     def test_retired_without_approved_at_accepted(self):
@@ -319,7 +331,7 @@ class PackagingProfileRevisionPositiveTests(TestCase):
         with self.assertRaises(Exception):
             with transaction.atomic():
                 PackagingProfile.objects.create(
-                    name=f'P_{_uid()}', status='draft', revision=0,
+                    name=f'P_{_uid()}', status='pending', revision=0,
                 )
 
     def test_constraint_name_present(self):
@@ -328,7 +340,7 @@ class PackagingProfileRevisionPositiveTests(TestCase):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 8. Draft + retired profiles coexist freely
+# 8. Pending + retired profiles coexist freely
 # ═════════════════════════════════════════════════════════════════════════════
 
 class PackagingProfileCoexistenceTests(TestCase):
@@ -336,15 +348,15 @@ class PackagingProfileCoexistenceTests(TestCase):
     def setUp(self):
         self.name = f'SharedName_{_uid()}'
 
-    def test_multiple_drafts_coexist(self):
-        p1 = _profile(name=self.name, revision=1, status='draft')
-        p2 = _profile(name=self.name, revision=2, status='draft')
+    def test_multiple_pending_coexist(self):
+        p1 = _profile(name=self.name, revision=1, status='pending')
+        p2 = _profile(name=self.name, revision=2, status='pending')
         self.assertIsNotNone(p1.pk)
         self.assertIsNotNone(p2.pk)
 
-    def test_draft_and_retired_coexist(self):
+    def test_pending_and_retired_coexist(self):
         p1 = _profile(name=self.name, revision=1, status='retired')
-        p2 = _profile(name=self.name, revision=2, status='draft')
+        p2 = _profile(name=self.name, revision=2, status='pending')
         self.assertIsNotNone(p1.pk)
         self.assertIsNotNone(p2.pk)
 

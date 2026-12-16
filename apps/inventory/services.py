@@ -1027,7 +1027,7 @@ class InactiveItemError(RecipeIncompleteError):
 
     Also raised when the PackagingProfile referenced by a rule is not
     'approved' (a rule must point at an approved profile; a retired or
-    draft profile fails validation here).
+    profile that needs approval fails validation here).
     """
     def __init__(self, message, item=None):
         self.item = item
@@ -1147,7 +1147,8 @@ def resolve_plan(product_id, size, order_type):
     size : str
         One of the SIZE_CHOICES values: 'none', 'small', 'medium', 'large', 'hot'.
     order_type : str
-        Either 'dine_in' or 'takeout'.
+        'dine_in', 'takeout', or 'delivery'. Delivery uses the takeout
+        packaging rule as an explicit Phase 1 interim policy.
 
     Returns
     -------
@@ -1208,11 +1209,16 @@ def resolve_plan(product_id, size, order_type):
     # always an exact match on (product, size, order_type).
     # ppr_unique_combination guarantees at most one row; .get() is safe but we
     # use filter/first to return None rather than DoesNotExist on a miss.
+    # Phase 1 interim delivery policy: ProductPackagingRule has no delivery
+    # choice yet, so delivery resolves packaging materials through the takeout
+    # rule. This mapping is explicit and does not change the packaging fee
+    # policy (delivery fee remains ₱0.00 pending business confirmation).
+    rule_order_type = 'takeout' if order_type == 'delivery' else order_type
     try:
         rule = ProductPackagingRule.objects.get(
             product_id=product_id,
             size=size,
-            order_type=order_type,
+            order_type=rule_order_type,
         )
     except ProductPackagingRule.DoesNotExist:
         raise PackagingRuleMissingError(product_id, size, order_type)
@@ -1427,7 +1433,7 @@ def get_available_units(product, size, order_type=None):
     size : str
         One of 'none', 'small', 'medium', 'large', 'hot'.
     order_type : str or None
-        'dine_in', 'takeout', or None (most-restrictive check).
+        'dine_in', 'takeout', 'delivery', or None (most-restrictive check).
 
     Returns
     -------
@@ -2246,7 +2252,7 @@ def update_recipe_item(recipe_id, item_id, inventory_item, quantity):
 
 def approve_packaging_profile(profile_id, approved_by, approval_note=''):
     """
-    Approve a draft PackagingProfile.
+    Approve a PackagingProfile that needs approval.
 
     Rev 3 §H.9: lock PackagingProfile.
 
@@ -2278,7 +2284,7 @@ def approve_packaging_profile(profile_id, approved_by, approval_note=''):
     repointed.
 
     Validation:
-      - Profile must be draft or pending ("Needs Approval").
+      - Profile must be pending ("Needs Approval").
       - Profile must have at least one PackagingProfileItem.
       - All items must be active packaging items.
 
@@ -2367,10 +2373,9 @@ def approve_packaging_profile(profile_id, approved_by, approval_note=''):
             )
 
         # ── Step 4: validate status under lock ────────────────────────────────
-        if profile.status not in (PackagingProfile.STATUS_DRAFT,
-                                  PackagingProfile.STATUS_PENDING):
+        if profile.status != PackagingProfile.STATUS_PENDING:
             raise PackagingConfigError(
-                f'Only draft or "Needs Approval" profiles can be approved. '
+                f'Only profiles that need approval can be approved. '
                 f'This profile has status="{profile.status}".'
             )
 
@@ -2523,10 +2528,6 @@ def retire_packaging_profile(profile_id, user=None):
 
         if profile.status == PackagingProfile.STATUS_RETIRED:
             raise PackagingConfigError('This profile is already retired.')
-        if profile.status == PackagingProfile.STATUS_DRAFT:
-            raise PackagingConfigError(
-                'Draft profiles are not retired — delete them instead.'
-            )
         if profile.status == PackagingProfile.STATUS_PENDING:
             raise PackagingConfigError(
                 'A profile that needs approval is not retired — approve it '
@@ -2572,7 +2573,7 @@ def next_packaging_profile_revision(name, exclude_pk=None):
 def create_packaging_profile_revision(profile_id, user=None, status=None,
                                       items=None):
     """
-    Create a new draft revision copied from an approved PackagingProfile.
+    Create a new revision copied from an approved PackagingProfile.
 
     Rev 3 §H.9: lock PackagingProfile rows sharing the same name (ascending
     pk).  This matches the lock set used by approve_packaging_profile(), so a
@@ -2581,10 +2582,10 @@ def create_packaging_profile_revision(profile_id, user=None, status=None,
     Validation (after the lock is acquired):
       - The source profile must still be approved.
       - The next revision is ``max(revision) + 1`` across all statuses
-        (draft, approved, retired) for the same name, so a revision number is
+        (pending, approved, retired) for the same name, so a revision number is
         never reused.
 
-    The new draft copies the header and every packaging item line.  Approval
+    The new revision copies the header and every packaging item line.  Approval
     metadata is left empty.  The source approved profile is not modified and
     stays live until the new revision is approved.
 
@@ -2593,7 +2594,7 @@ def create_packaging_profile_revision(profile_id, user=None, status=None,
     so the user can edit the rows in the revision form before submitting.
     When omitted, every source line is copied unchanged.
 
-    Returns the new draft PackagingProfile.
+    Returns the new PackagingProfile revision.
 
     Raises
     ------
@@ -2613,8 +2614,8 @@ def create_packaging_profile_revision(profile_id, user=None, status=None,
             )
         if profile.status != PackagingProfile.STATUS_APPROVED:
             raise PackagingConfigError(
-                'Only approved packaging profiles can be revised. A draft can '
-                'be edited in place before it is approved.'
+                'Only approved packaging profiles can be revised. A profile '
+                'that needs approval can be edited in place before it is approved.'
             )
 
         # ── Lock every revision sharing this name (ascending pk) ─────────────
@@ -2644,7 +2645,7 @@ def create_packaging_profile_revision(profile_id, user=None, status=None,
 
         draft = PackagingProfile.objects.create(
             name=target.name,
-            status=status or PackagingProfile.STATUS_DRAFT,
+            status=status or PackagingProfile.STATUS_PENDING,
             revision=latest_revision + 1,
         )
 
@@ -2790,3 +2791,563 @@ def save_packaging_rule(product_id, size, order_type,
                 raise
 
     return rule
+
+
+# ── Packaging rule approval workflow ─────────────────────────────────────────
+#
+# A Cashier's Packaging Rule change never writes ProductPackagingRule.  It is
+# stored as a pending PackagingRuleSubmission, which resolve_plan() never
+# reads.  Only the Owner/Admin can approve a submission, and the approval is
+# the single point that writes the active rule.
+
+def _validate_packaging_rule_outcome(profile_id, no_packaging):
+    """Check the profile / no_packaging XOR before touching the DB."""
+    if no_packaging and profile_id is not None:
+        raise PackagingConfigError(
+            'A packaging rule cannot have both a profile and no_packaging=True.'
+        )
+    if not no_packaging and profile_id is None:
+        raise PackagingConfigError(
+            'A packaging rule must either reference an approved profile or '
+            'explicitly declare no_packaging=True.'
+        )
+
+
+def submit_packaging_rule(product_id, size, order_type,
+                          profile_id=None, no_packaging=False,
+                          submitted_by=None, existing_rule_id=None):
+    """Store a Cashier's proposed packaging rule as a pending submission.
+
+    Rev 3 §H.9 lock order: Product → target PackagingProfile (ascending pk).
+    The profile is re-read under its lock and must be approved.
+
+    Nothing is written to ProductPackagingRule: an existing rule passed as
+    ``existing_rule_id`` stays exactly as it is until the Owner approves.
+
+    A second pending submission for the same (product, size, order_type), or
+    a second pending submission for the same existing rule, is refused.  The
+    partial unique constraints pprs_one_pending_combination and
+    pprs_one_pending_per_rule are the DB backstop.
+
+    A new proposal is also refused when an active rule already covers every
+    valid size and order type of the product: such a product has nothing left
+    to configure.  A proposal that changes an existing rule
+    (``existing_rule_id``) is never refused for that reason.
+
+    Returns the new PackagingRuleSubmission (status 'pending').
+
+    Raises
+    ------
+    PackagingConfigError
+    """
+    from apps.inventory.models import (
+        PackagingProfile,
+        PackagingRuleSubmission,
+        ProductPackagingRule,
+    )
+    from apps.menu.models import Product
+    from django.db import IntegrityError as _IntegrityError
+
+    _validate_packaging_rule_outcome(profile_id, no_packaging)
+
+    with transaction.atomic():
+        # ── Level 2: lock the Product row (configuration lock) ────────────────
+        product = Product.objects.select_for_update().get(pk=product_id)
+
+        # ── Level 3: lock the proposed PackagingProfile and revalidate ────────
+        profile = None
+        if profile_id is not None:
+            profile = PackagingProfile.objects.select_for_update().get(pk=profile_id)
+            if profile.status != PackagingProfile.STATUS_APPROVED:
+                raise PackagingConfigError(
+                    f'The packaging profile "{profile.name}" is not approved '
+                    f'(status="{profile.status}"). Only approved profiles may be '
+                    'proposed in a packaging rule.'
+                )
+
+        target = None
+        if existing_rule_id is not None:
+            target = ProductPackagingRule.objects.select_for_update().get(
+                pk=existing_rule_id,
+            )
+            if target.product_id != product.pk:
+                raise PackagingConfigError(
+                    'The packaging rule being changed does not belong to the '
+                    'selected product.'
+                )
+
+        # ── Refuse a new proposal for a fully configured product ──────────────
+        # When an active rule already covers every valid size and order type,
+        # the product has nothing left to configure.  A hand-crafted request
+        # must not slip past the disabled dropdown entry.  The rule being
+        # changed is the exception: editing it must keep working.
+        if target is None:
+            from .packaging_configuration import missing_packaging_combinations
+
+            if not missing_packaging_combinations(product):
+                raise PackagingConfigError(
+                    f'{product.name!r} already has an active packaging rule '
+                    'for every size and order type. No new rule can be added; '
+                    'edit an existing rule instead.'
+                )
+
+        # ── Refuse a proposal that duplicates an active rule ──────────────────
+        # A proposal for a combination that is already covered could never be
+        # approved (ppr_unique_combination), so it is refused here with a
+        # message that points at the Edit flow.  The rule being changed is
+        # excluded: its proposal may move the rule to another combination.
+        conflicting_rules = ProductPackagingRule.objects.filter(
+            product=product, size=size, order_type=order_type,
+        )
+        if target is not None:
+            conflicting_rules = conflicting_rules.exclude(pk=target.pk)
+        if conflicting_rules.exists():
+            raise PackagingConfigError(
+                f'An active packaging rule already covers {product.name!r} '
+                f'size={size!r} order_type={order_type!r}. '
+                'Edit that rule instead of creating a new one.'
+            )
+
+        # ── Refuse conflicting pending proposals ──────────────────────────────
+        if PackagingRuleSubmission.objects.filter(
+            product=product, size=size, order_type=order_type,
+            status=PackagingRuleSubmission.STATUS_PENDING,
+        ).exists():
+            raise PackagingConfigError(
+                f'A pending proposal for {product.name!r} size={size!r} '
+                f'order_type={order_type!r} already exists. '
+                'Wait for the Owner to review it first.'
+            )
+        if target is not None and PackagingRuleSubmission.objects.filter(
+            target_rule=target,
+            status=PackagingRuleSubmission.STATUS_PENDING,
+        ).exists():
+            raise PackagingConfigError(
+                f'A pending proposal for this packaging rule already exists. '
+                'Wait for the Owner to review it first.'
+            )
+
+        try:
+            with transaction.atomic(savepoint=True):
+                submission = PackagingRuleSubmission.objects.create(
+                    product=product,
+                    size=size,
+                    order_type=order_type,
+                    profile=profile,
+                    no_packaging=no_packaging,
+                    target_rule=target,
+                    status=PackagingRuleSubmission.STATUS_PENDING,
+                    submitted_by=submitted_by,
+                )
+        except _IntegrityError as exc:
+            if ('pprs_one_pending_combination' in str(exc)
+                    or 'pprs_one_pending_per_rule' in str(exc)):
+                raise PackagingConfigError(
+                    'A pending proposal for this packaging rule already exists. '
+                    'Wait for the Owner to review it first.'
+                ) from exc
+            raise
+
+    return submission
+
+
+def edit_packaging_rule_submission(submission_id, edited_by, profile_id=None,
+                                   no_packaging=False):
+    """Edit a Cashier's own pending PackagingRuleSubmission.
+
+    Only the Cashier who submitted the proposal may call this, and only while
+    the proposal is still pending.  The Product row is locked first (the same
+    configuration lock order as ``approve_packaging_rule_submission``), then
+    the submission is locked and its ownership and status are rechecked before
+    the write.  This prevents a stale Cashier save from overwriting a proposal
+    that an Owner/Admin has just approved or rejected.
+
+    Only the proposed Packaging Profile and No Packaging Required values are
+    updated.  Product, size, order type, status, submission metadata, reviewer
+    metadata and final_* fields stay unchanged, and no ProductPackagingRule is
+    created or modified.
+
+    Returns the updated PackagingRuleSubmission.
+
+    Raises
+    ------
+    PackagingConfigError
+    """
+    from apps.inventory.models import (
+        PackagingProfile,
+        PackagingRuleSubmission,
+    )
+    from apps.menu.models import Product
+
+    if not getattr(edited_by, 'is_cashier', False):
+        raise PackagingConfigError(
+            'Only a Cashier can edit a pending packaging rule proposal.'
+        )
+
+    _validate_packaging_rule_outcome(profile_id, no_packaging)
+
+    with transaction.atomic():
+        product_id = (
+            PackagingRuleSubmission.objects
+            .filter(pk=submission_id)
+            .values_list('product_id', flat=True)
+            .first()
+        )
+        if product_id is None:
+            raise PackagingConfigError(
+                'This packaging rule proposal no longer exists.'
+            )
+
+        # ── Level 2: lock the Product row (configuration lock) ────────────────
+        # The Owner/Admin approval service takes this lock first too, so the
+        # two operations are serialized even when they target the same proposal.
+        Product.objects.select_for_update().get(pk=product_id)
+
+        # ── Lock the proposal and recheck ownership and pending status ────────
+        submission = PackagingRuleSubmission.objects.select_for_update().get(
+            pk=submission_id,
+        )
+        if submission.submitted_by_id != edited_by.pk:
+            raise PackagingConfigError(
+                'You can only edit packaging rule proposals you submitted.'
+            )
+        if submission.status != PackagingRuleSubmission.STATUS_PENDING:
+            raise PackagingConfigError(
+                'Only a "Needs Approval" proposal can be edited. '
+                f'This proposal has status="{submission.status}".'
+            )
+
+        # ── Level 3: lock and revalidate the proposed PackagingProfile ────────
+        profile = None
+        if profile_id is not None:
+            try:
+                profile = PackagingProfile.objects.select_for_update().get(
+                    pk=profile_id,
+                )
+            except PackagingProfile.DoesNotExist:
+                raise PackagingConfigError(
+                    'The selected packaging profile does not exist.'
+                )
+            if profile.status != PackagingProfile.STATUS_APPROVED:
+                raise PackagingConfigError(
+                    f'The packaging profile "{profile.name}" is not approved '
+                    f'(status="{profile.status}"). Only approved profiles may be '
+                    'proposed in a packaging rule.'
+                )
+
+        previous_profile = submission.profile
+        previous_no_packaging = submission.no_packaging
+
+        # Only the two proposed outcome fields change.  The identity fields,
+        # status, submitted_* metadata, reviewer metadata and final_* values
+        # are intentionally left untouched.
+        submission.profile = profile
+        submission.no_packaging = bool(no_packaging)
+        submission.save(update_fields=['profile', 'no_packaging', 'updated_at'])
+
+        from apps.audit.services import log_action
+
+        def _profile_label(item):
+            return (
+                f'"{item.name}" (rev {item.revision})'
+                if item is not None else 'none'
+            )
+
+        log_action(
+            edited_by,
+            'inventory.packaging_rule_submission_edit',
+            submission,
+            detail=(
+                f'Cashier edited pending proposal at '
+                f'{submission.updated_at:%Y-%m-%d %H:%M} '
+                f'(product={submission.product_id}, size={submission.size}, '
+                f'order_type={submission.order_type}). '
+                f'Previous: profile={_profile_label(previous_profile)}, '
+                f'no_packaging={previous_no_packaging}. '
+                f'Latest: profile={_profile_label(profile)}, '
+                f'no_packaging={submission.no_packaging}.'
+            ),
+        )
+
+    return submission
+
+
+def approve_packaging_rule_submission(submission_id, approved_by,
+                                      review_note='', final=None):
+    """Approve a pending PackagingRuleSubmission and apply it atomically.
+
+    Rev 3 §H.9 lock order: Product → PackagingProfile → ProductPackagingRule.
+
+    ``final`` (optional dict) lets the Owner correct the proposal while
+    approving ("Edit & Approve").  Keys: ``product_id``, ``size``,
+    ``order_type``, ``profile_id``, ``no_packaging``.  Missing keys keep the
+    Cashier's proposed value.  The proposed fields on the submission are never
+    changed, so the original request stays available for audit; the values
+    actually written are stored in the submission's ``final_*`` fields.
+
+    Within one transaction:
+      - re-read the submission after the Product lock and refuse it unless it
+        is still pending (two approvals cannot both apply);
+      - revalidate the selected PackagingProfile under its lock (only an
+        approved profile may be referenced);
+      - for a new rule, create the ProductPackagingRule;
+      - for an edit, update the existing ProductPackagingRule (or refuse it
+        if that rule no longer exists);
+      - mark the submission approved with reviewer metadata and the final
+        values.
+
+    Only approved profiles can be referenced, and ppr_unique_combination stays
+    effective: a proposal that would collide with another active rule is
+    refused before any write.
+
+    Returns the approved PackagingRuleSubmission.
+
+    Raises
+    ------
+    PackagingConfigError
+    """
+    from apps.inventory.models import (
+        PackagingProfile,
+        PackagingRuleSubmission,
+        ProductPackagingRule,
+    )
+    from apps.menu.models import Product
+    from django.db import IntegrityError as _IntegrityError
+    from django.utils import timezone
+
+    require_owner(approved_by, PackagingConfigError, 'approve packaging rules')
+    review_note = (review_note or '').strip()
+    overrides = final or {}
+
+    with transaction.atomic():
+        submission = PackagingRuleSubmission.objects.get(pk=submission_id)
+        if submission.status != PackagingRuleSubmission.STATUS_PENDING:
+            raise PackagingConfigError(
+                f'Only a "Needs Approval" proposal can be approved. '
+                f'This proposal has status="{submission.status}".'
+            )
+
+        # ── Resolve the final values (the Owner's corrections or the proposal)
+        final_product_id = overrides.get('product_id') or submission.product_id
+        final_size = overrides.get('size') or submission.size
+        final_order_type = overrides.get('order_type') or submission.order_type
+        if 'no_packaging' in overrides:
+            final_no_packaging = bool(overrides['no_packaging'])
+        else:
+            final_no_packaging = submission.no_packaging
+        if 'profile_id' in overrides:
+            final_profile_id = overrides['profile_id']
+        else:
+            final_profile_id = submission.profile_id
+
+        _validate_packaging_rule_outcome(final_profile_id, final_no_packaging)
+
+        # ── An existing rule can never be moved to another product ────────────
+        # Read the target's product before taking any lock: the column never
+        # changes, and refusing first avoids locking a second Product row.
+        if submission.target_rule_id is not None:
+            target_product_id = (
+                ProductPackagingRule.objects
+                .filter(pk=submission.target_rule_id)
+                .values_list('product_id', flat=True)
+                .first()
+            )
+            if target_product_id is None:
+                raise PackagingConfigError(
+                    'The packaging rule being changed no longer exists. '
+                    'The proposal was not applied.'
+                )
+            if target_product_id != final_product_id:
+                raise PackagingConfigError(
+                    'The product of an existing packaging rule cannot be '
+                    'changed. Choose the rule\'s own product.'
+                )
+
+        # ── Level 2: lock the Product row that will be written ────────────────
+        product = Product.objects.select_for_update().get(pk=final_product_id)
+
+        # ── Post-lock TOCTOU guard ────────────────────────────────────────────
+        submission.refresh_from_db()
+        if submission.status != PackagingRuleSubmission.STATUS_PENDING:
+            raise PackagingConfigError(
+                'This proposal was already reviewed while waiting for the '
+                'configuration lock. It was not applied again.'
+            )
+
+        # ── Level 3: lock and revalidate the final profile ────────────────────
+        profile = None
+        if final_profile_id is not None:
+            profile = PackagingProfile.objects.select_for_update().get(
+                pk=final_profile_id,
+            )
+            if profile.status != PackagingProfile.STATUS_APPROVED:
+                raise PackagingConfigError(
+                    f'The packaging profile "{profile.name}" is not approved '
+                    f'(status="{profile.status}"). Only approved profiles may be '
+                    'referenced by a packaging rule.'
+                )
+
+        now = timezone.now()
+        applied_profile = None if final_no_packaging else profile
+
+        # ── Level 3: apply to the active rule ─────────────────────────────────
+        if submission.target_rule_id is not None:
+            try:
+                rule = ProductPackagingRule.objects.select_for_update().get(
+                    pk=submission.target_rule_id,
+                )
+            except ProductPackagingRule.DoesNotExist:
+                raise PackagingConfigError(
+                    'The packaging rule being changed no longer exists. '
+                    'The proposal was not applied.'
+                )
+            conflict = ProductPackagingRule.objects.filter(
+                product=product, size=final_size, order_type=final_order_type,
+            ).exclude(pk=rule.pk).exists()
+            if conflict:
+                raise PackagingConfigError(
+                    'Another packaging rule already covers this '
+                    'product/size/order_type. The proposal was not applied.'
+                )
+            rule.size         = final_size
+            rule.order_type   = final_order_type
+            rule.profile      = applied_profile
+            rule.no_packaging = final_no_packaging
+            rule.updated_by   = approved_by
+            rule.updated_at   = now
+            rule.save(update_fields=[
+                'size', 'order_type', 'profile', 'no_packaging',
+                'updated_by', 'updated_at',
+            ])
+            created = False
+        else:
+            # Confirm the final combination is still free under the Product
+            # lock; ppr_unique_combination is the DB backstop.
+            if ProductPackagingRule.objects.filter(
+                product=product, size=final_size, order_type=final_order_type,
+            ).exists():
+                raise PackagingConfigError(
+                    f'A packaging rule for {product.name!r} '
+                    f'size={final_size!r} '
+                    f'order_type={final_order_type!r} already exists. '
+                    'The proposal was not applied.'
+                )
+            try:
+                with transaction.atomic(savepoint=True):
+                    rule = ProductPackagingRule.objects.create(
+                        product=product,
+                        size=final_size,
+                        order_type=final_order_type,
+                        profile=applied_profile,
+                        no_packaging=final_no_packaging,
+                        confirmed_by=approved_by,
+                        confirmed_at=now,
+                        updated_by=approved_by,
+                        updated_at=now,
+                    )
+            except _IntegrityError as exc:
+                if 'ppr_unique_combination' in str(exc):
+                    raise PackagingConfigError(
+                        f'A packaging rule for {product.name!r} '
+                        f'size={final_size!r} '
+                        f'order_type={final_order_type!r} already exists. '
+                        'The proposal was not applied.'
+                    ) from exc
+                raise
+            created = True
+
+        # ── Mark the submission reviewed ───────────────────────────────────────
+        submission.status             = PackagingRuleSubmission.STATUS_APPROVED
+        submission.reviewed_by        = approved_by
+        submission.reviewed_at        = now
+        submission.review_note        = review_note
+        submission.final_product      = product
+        submission.final_size         = final_size
+        submission.final_order_type   = final_order_type
+        submission.final_profile      = applied_profile
+        submission.final_no_packaging = final_no_packaging
+        submission.save(update_fields=[
+            'status', 'reviewed_by', 'reviewed_at', 'review_note',
+            'final_product', 'final_size', 'final_order_type',
+            'final_profile', 'final_no_packaging', 'updated_at',
+        ])
+
+        from apps.audit.services import log_action
+
+        corrected = (
+            final_product_id != submission.product_id
+            or final_size != submission.size
+            or final_order_type != submission.order_type
+            or final_no_packaging != submission.no_packaging
+            or final_profile_id != submission.profile_id
+        )
+        log_action(
+            approved_by, 'inventory.packaging_rule_submission_approve',
+            submission,
+            detail=(
+                f'{"Created" if created else "Updated"} packaging rule '
+                f'{rule}.'
+                + (' Owner corrected the proposed values before approval.'
+                   if corrected else '')
+            ),
+        )
+
+    return submission
+
+
+def reject_packaging_rule_submission(submission_id, reviewed_by,
+                                     review_note=''):
+    """Reject a pending PackagingRuleSubmission without touching any rule.
+
+    The active rule, if any, stays exactly as it is.  The submission is kept
+    with status 'rejected' for history, plus who rejected it and when.
+
+    The Product row is locked so an approval and a rejection of the same
+    proposal cannot both succeed.
+
+    Returns the rejected PackagingRuleSubmission.
+
+    Raises
+    ------
+    PackagingConfigError
+    """
+    from apps.inventory.models import PackagingRuleSubmission
+    from apps.menu.models import Product
+    from django.utils import timezone
+
+    require_owner(reviewed_by, PackagingConfigError, 'reject packaging rules')
+    review_note = (review_note or '').strip()
+
+    with transaction.atomic():
+        submission = PackagingRuleSubmission.objects.get(pk=submission_id)
+        if submission.status != PackagingRuleSubmission.STATUS_PENDING:
+            raise PackagingConfigError(
+                f'Only a "Needs Approval" proposal can be rejected. '
+                f'This proposal has status="{submission.status}".'
+            )
+
+        Product.objects.select_for_update().get(pk=submission.product_id)
+
+        submission.refresh_from_db()
+        if submission.status != PackagingRuleSubmission.STATUS_PENDING:
+            raise PackagingConfigError(
+                'This proposal was already reviewed while waiting for the '
+                'configuration lock. It was not rejected again.'
+            )
+
+        submission.status      = PackagingRuleSubmission.STATUS_REJECTED
+        submission.reviewed_by = reviewed_by
+        submission.reviewed_at = timezone.now()
+        submission.review_note = review_note
+        submission.save(update_fields=[
+            'status', 'reviewed_by', 'reviewed_at', 'review_note', 'updated_at',
+        ])
+
+        from apps.audit.services import log_action
+
+        log_action(
+            reviewed_by, 'inventory.packaging_rule_submission_reject',
+            submission, detail=f'Rejected proposal {submission}.'
+        )
+
+    return submission

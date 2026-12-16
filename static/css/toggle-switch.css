@@ -1,0 +1,139 @@
+/* =========================================================
+   toggle-switch.css
+   Shared toggle switch component for binary ON/OFF settings.
+
+   Extracted from the Product Options switches (product-form.css)
+   so every binary setting uses the same visual style. Do not
+   duplicate these rules in page-specific stylesheets.
+
+   Structure (see templates/partials/toggle_switch.html):
+     .pf-toggle-row
+       .pf-toggle-info > .pf-toggle-title + .pf-toggle-desc
+       label.pf-toggle-switch > input[type="checkbox"] + .pf-toggle-track > .pf-toggle-thumb
+   ========================================================= */
+
+.pf-toggles-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.pf-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--cream);
+}
+
+.pf-toggle-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.pf-toggle-row:first-child {
+  padding-top: 0;
+}
+
+.pf-toggle-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pf-toggle-title {
+  display: block;
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--brown-dark);
+  margin: 0;
+  cursor: pointer;
+}
+
+.pf-toggle-desc {
+  font-size: 0.8rem;
+  color: #999;
+  font-family: 'DM Sans', sans-serif;
+  line-height: 1.45;
+}
+
+/* The <label> wrapping the checkbox + visual track */
+.pf-toggle-switch {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  position: relative;
+}
+
+/* Hide the real checkbox visually but keep it in the accessibility tree */
+.pf-toggle-switch input[type="checkbox"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.pf-toggle-track {
+  display: inline-block;
+  width: 46px;
+  height: 26px;
+  background: #d0c4b0;
+  border-radius: 13px;
+  position: relative;
+  transition: background 0.22s ease;
+  flex-shrink: 0;
+}
+
+.pf-toggle-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  transition: transform 0.22s ease;
+}
+
+/* Checked state */
+.pf-toggle-switch input[type="checkbox"]:checked + .pf-toggle-track {
+  background: var(--caramel);
+}
+
+.pf-toggle-switch input[type="checkbox"]:checked + .pf-toggle-track .pf-toggle-thumb {
+  transform: translateX(20px);
+}
+
+/* Keyboard focus ring */
+.pf-toggle-switch input[type="checkbox"]:focus-visible + .pf-toggle-track {
+  outline: 3px solid var(--caramel);
+  outline-offset: 2px;
+}
+
+/* Disabled state: the control stays readable but cannot be changed */
+.pf-toggle-switch input[type="checkbox"]:disabled + .pf-toggle-track {
+  opacity: 0.5;
+}
+
+.pf-toggle-switch:has(input[type="checkbox"]:disabled) {
+  cursor: not-allowed;
+}
+
+.pf-toggle-row:has(input[type="checkbox"]:disabled) .pf-toggle-title {
+  cursor: not-allowed;
+  color: #999;
+}
+
+/* ── Responsive: mobile ─────────────────────────────────── */
+@media (max-width: 540px) {
+  .pf-toggle-row {
+    gap: 16px;
+  }
+}

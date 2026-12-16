@@ -8,7 +8,6 @@
     <p class="page-subtitle">Rev {{ profile.revision }} &middot;
       {% if profile.status == 'approved' %}<span class="badge badge-success">Approved</span>
       {% elif profile.status == 'pending' %}<span class="badge badge-warning">Needs Approval</span>
-      {% elif profile.status == 'draft' %}<span class="badge badge-warning">Draft</span>
       {% else %}<span class="badge badge-secondary">Retired</span>{% endif %}
     </p>
   </div>
@@ -17,7 +16,7 @@
       <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
       Profiles
     </a>
-    {% if profile.status == 'draft' or profile.status == 'pending' %}
+    {% if profile.status == 'pending' %}
     <a href="{% url 'inventory:packaging_profile_edit' profile.pk %}" class="btn btn-outline">Edit Profile</a>
     {% if user.is_admin_user %}
     <form method="post" action="{% url 'inventory:packaging_profile_approve' profile.pk %}" style="display:inline">
@@ -34,13 +33,9 @@
   </div>
 </div>
 
-{% if profile.status == 'draft' or profile.status == 'pending' %}
+{% if profile.status == 'pending' %}
 <div class="alert alert-info" role="status" style="max-width:760px">
-  {% if profile.status == 'pending' %}
   This packaging profile needs the Owner's approval. No product packaging rule can use it until the Owner approves it.
-  {% else %}
-  This packaging profile is a draft. Finish its packaging items, then ask the Owner to approve it.
-  {% endif %}
 </div>
 {% endif %}
 
@@ -60,14 +55,14 @@
   {% if items %}
   <div class="table-wrapper">
     <table class="table">
-      <thead><tr><th>Item</th><th>Base Unit</th><th>Qty per Unit</th>{% if profile.status == 'draft' or profile.status == 'pending' %}<th>Remove</th>{% endif %}</tr></thead>
+      <thead><tr><th>Item</th><th>Base Unit</th><th>Qty per Unit</th>{% if profile.status == 'pending' %}<th>Remove</th>{% endif %}</tr></thead>
       <tbody>
         {% for ppi in items %}
         <tr>
           <td>{{ ppi.inventory_item.name }}</td>
           <td>{{ ppi.inventory_item.get_base_unit_display }}</td>
           <td>{{ ppi.quantity }}</td>
-          {% if profile.status == 'draft' or profile.status == 'pending' %}
+          {% if profile.status == 'pending' %}
           <td>
             <form method="post" action="{% url 'inventory:packaging_profile_item_delete' profile.pk ppi.pk %}" class="pp-remove-form" style="display:inline">
               {% csrf_token %}
@@ -83,11 +78,11 @@
     </table>
   </div>
   {% else %}
-  <div style="padding:2rem;text-align:center;color:#aaa">No packaging items yet.{% if profile.status == 'draft' or profile.status == 'pending' %} Use "Edit Profile" or the form below to add packaging items.{% endif %}</div>
+  <div style="padding:2rem;text-align:center;color:#aaa">No packaging items yet.{% if profile.status == 'pending' %} Use "Edit Profile" or the form below to add packaging items.{% endif %}</div>
   {% endif %}
   {% if profile.status == 'approved' %}
   <div style="padding:.9rem 1.25rem;border-top:1px solid #f0ece8;font-size:0.85rem;color:#777">
-    An approved profile is read-only. Use <strong>New Revision</strong> to create an editable draft copy.
+    An approved profile is read-only. Use <strong>New Revision</strong> to create an editable copy that needs approval.
   </div>
   {% endif %}
 </div>
@@ -205,13 +200,7 @@
             {% for rev in pending_revisions %}
             <tr>
               <td style="font-weight:600">{{ rev.revision }}</td>
-              <td>
-                {% if rev.status == 'pending' %}
-                  <span class="badge badge-warning">Needs Approval</span>
-                {% else %}
-                  <span class="badge badge-warning">Draft</span>
-                {% endif %}
-              </td>
+              <td><span class="badge badge-warning">Needs Approval</span></td>
               <td style="color:#6f6258">{{ rev.approved_by.username|default:"—" }}</td>
               <td>
                 <a href="{% url 'inventory:packaging_profile_detail' rev.pk %}" class="btn btn-sm btn-outline">View</a>

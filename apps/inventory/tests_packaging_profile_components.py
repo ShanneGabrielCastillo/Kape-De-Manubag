@@ -90,10 +90,10 @@ def _ingredient(name=None, on_hand='1000.000'):
     )
 
 
-def _draft_profile(name=None, revision=1):
+def _pending_profile(name=None, revision=1):
     return PackagingProfile.objects.create(
         name=name or f'PPCompProfile_{_uid()}',
-        status=PackagingProfile.STATUS_DRAFT,
+        status=PackagingProfile.STATUS_PENDING,
         revision=revision,
     )
 
@@ -259,7 +259,7 @@ class PackagingProfileComponentViewTests(TestCase):
 
     # ── 5. Editing a profile ──────────────────────────────────────────────────
     def test_edit_page_shows_saved_components(self):
-        profile = _draft_profile()
+        profile = _pending_profile()
         pkg_a = _packaging(name=f'EditA_{_uid()}')
         pkg_b = _packaging(name=f'EditB_{_uid()}')
         PackagingProfileItem.objects.create(
@@ -275,7 +275,7 @@ class PackagingProfileComponentViewTests(TestCase):
         self.assertContains(response, 'value="3.000"')
 
     def test_edit_updates_existing_component_quantity(self):
-        profile = _draft_profile()
+        profile = _pending_profile()
         pkg = _packaging()
         line = PackagingProfileItem.objects.create(
             profile=profile, inventory_item=pkg, quantity=Decimal('1.000'))
@@ -297,7 +297,7 @@ class PackagingProfileComponentViewTests(TestCase):
 
     # ── 6. Add and remove components while editing ────────────────────────────
     def test_edit_adds_and_removes_components(self):
-        profile = _draft_profile()
+        profile = _pending_profile()
         keep = _packaging()
         drop = _packaging()
         add = _packaging()
@@ -346,7 +346,7 @@ class PackagingProfileComponentViewTests(TestCase):
         self.assertContains(response, 'appears more than once')
 
     def test_duplicate_component_in_edit_rejected(self):
-        profile = _draft_profile()
+        profile = _pending_profile()
         pkg_a = _packaging()
         pkg_b = _packaging()
         line_a = PackagingProfileItem.objects.create(
@@ -498,8 +498,8 @@ class PackagingProfileNavigationTests(TestCase):
         self.user = _user()
         self.client.force_login(self.user)
 
-    def test_detail_page_shows_edit_button_for_draft(self):
-        profile = _draft_profile()
+    def test_detail_page_shows_edit_button_for_pending(self):
+        profile = _pending_profile()
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[profile.pk]),
         )
@@ -509,8 +509,8 @@ class PackagingProfileNavigationTests(TestCase):
         )
         self.assertIn('Edit Profile', body)
 
-    def test_list_page_shows_edit_link_for_draft(self):
-        profile = _draft_profile()
+    def test_list_page_shows_edit_link_for_pending(self):
+        profile = _pending_profile()
         response = self.client.get(reverse('inventory:packaging_profile_list'))
         body = response.content.decode()
         self.assertIn(
@@ -541,15 +541,15 @@ class PackagingProfileNavigationTests(TestCase):
                     args=[profile.pk]), body,
         )
 
-    def test_edit_url_loads_draft_profile(self):
-        profile = _draft_profile()
+    def test_edit_url_loads_pending_profile(self):
+        profile = _pending_profile()
         response = self.client.get(
             reverse('inventory:packaging_profile_edit', args=[profile.pk]),
         )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, profile.name)
 
-    def test_revision_creates_editable_draft_copy(self):
+    def test_revision_creates_editable_pending_copy(self):
         # A Cashier's revision waits for the Owner and stays editable.
         self.client.force_login(_user(role='cashier'))
         name = f'RevCopyProfile_{_uid()}'
@@ -582,14 +582,14 @@ class PackagingProfileNavigationTests(TestCase):
         self.assertEqual(profile.status, PackagingProfile.STATUS_APPROVED)
         self.assertEqual(profile.items.count(), 2)
 
-        # The copied draft is editable through the normal edit page.
+        # The copied pending profile is editable through the normal edit page.
         edit = self.client.get(
             reverse('inventory:packaging_profile_edit', args=[draft.pk]),
         )
         self.assertEqual(edit.status_code, 200)
 
-    def test_revision_rejects_draft_profile(self):
-        profile = _draft_profile()
+    def test_revision_rejects_pending_profile(self):
+        profile = _pending_profile()
         response = self.client.post(
             reverse('inventory:packaging_profile_revision_create',
                     args=[profile.pk]),
@@ -608,7 +608,7 @@ class PackagingProfileNavigationTests(TestCase):
         name = f'RevNumProfile_{_uid()}'
         approved = _approved_profile(name=name, revision=1)
         PackagingProfile.objects.create(
-            name=name, status=PackagingProfile.STATUS_DRAFT, revision=2,
+            name=name, status=PackagingProfile.STATUS_PENDING, revision=2,
         )
         self.client.post(
             reverse('inventory:packaging_profile_revision_create',

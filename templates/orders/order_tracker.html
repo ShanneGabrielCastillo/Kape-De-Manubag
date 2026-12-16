@@ -187,6 +187,25 @@
     {% endif %}
   </div>
 
+  {% if order.order_type == 'delivery' %}
+  <!-- Delivery Details -->
+  <div class="tracker-card" id="delivery-info-card" style="text-align:left">
+    <div class="tracker-card-label" style="text-align:left;margin-bottom:12px">Delivery Details</div>
+    {% if order.customer_phone %}
+    <div class="order-item-row"><span>Mobile Number</span><span>{{ order.customer_phone }}</span></div>
+    {% endif %}
+    {% if order.delivery_address %}
+    <div class="order-item-row"><span>Delivery Address</span><span style="text-align:right">{{ order.delivery_address }}</span></div>
+    {% endif %}
+    {% if order.barangay %}
+    <div class="order-item-row"><span>Barangay / Area</span><span>{{ order.barangay }}</span></div>
+    {% endif %}
+    {% if order.landmark %}
+    <div class="order-item-row"><span>Landmark</span><span style="text-align:right">{{ order.landmark }}</span></div>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <!-- Queue Position -->
   <div class="tracker-card" id="queue-position-card">
     <div class="tracker-card-label">Queue Position</div>

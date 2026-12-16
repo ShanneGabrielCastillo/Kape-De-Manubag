@@ -158,7 +158,7 @@ def _make_draft_profile(name=None, revision=1):
     from apps.inventory.models import PackagingProfile
     n = name or f'Prof_{_uid()}'
     return PackagingProfile.objects.create(
-        name=n, status=PackagingProfile.STATUS_DRAFT, revision=revision,
+        name=n, status=PackagingProfile.STATUS_PENDING, revision=revision,
     )
 
 

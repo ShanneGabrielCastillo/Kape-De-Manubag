@@ -30,7 +30,7 @@ Covers:
   22. retire_packaging_profile: referenced by rule rejected
   23. save_packaging_rule: create with profile
   24. save_packaging_rule: create with no_packaging
-  25. save_packaging_rule: draft profile rejected
+  25. save_packaging_rule: Pending profile rejected
   26. save_packaging_rule: profile+no_packaging=True rejected
   27. save_packaging_rule: neither profile nor no_packaging rejected
   28. save_packaging_rule: update existing rule
@@ -57,7 +57,7 @@ Covers:
   Views — packaging profile management
   ──────────────────────────────────────
   47. packaging_profile_list: accessible
-  48. packaging_profile_create: creates draft profile
+  48. packaging_profile_create: creates Pending profile
   49. packaging_profile_detail: shows profile and items
   50. packaging_profile_detail POST add_item: adds item
   51. packaging_profile_detail POST add_item: ingredient item rejected
@@ -71,7 +71,7 @@ Covers:
   56. packaging_rule_list: accessible
   57. packaging_rule_create POST: creates rule with approved profile
   58. packaging_rule_create POST: creates no_packaging rule
-  59. packaging_rule_create POST: draft profile rejected
+  59. packaging_rule_create POST: Pending profile rejected
   60. packaging_rule_edit POST: updates rule
 
   Views — config completeness
@@ -184,10 +184,10 @@ def _approved_recipe(product=None, size='none', revision=1):
     )
 
 
-def _draft_profile(name=None, revision=1):
+def _pending_profile(name=None, revision=1):
     n = name or f'Prof_{_uid()}'
     return PackagingProfile.objects.create(
-        name=n, status=PackagingProfile.STATUS_DRAFT, revision=revision,
+        name=n, status=PackagingProfile.STATUS_PENDING, revision=revision,
     )
 
 
@@ -350,7 +350,7 @@ class ApprovePackagingProfileServiceTests(TestCase):
         self.pkg   = _packaging_item()
 
     def _profile_with_item(self, name=None, revision=1):
-        prof = _draft_profile(name=name, revision=revision)
+        prof = _pending_profile(name=name, revision=revision)
         PackagingProfileItem.objects.create(
             profile=prof, inventory_item=self.pkg, quantity=Decimal('1.000'),
         )
@@ -371,7 +371,7 @@ class ApprovePackagingProfileServiceTests(TestCase):
         self.assertEqual(result.status, PackagingProfile.STATUS_APPROVED)
         self.assertEqual(result.approval_note, '')
 
-    def test_approve_profile_non_draft_rejected(self):
+    def test_approve_profile_already_approved_rejected(self):
         prof = _approved_profile()
         PackagingProfileItem.objects.create(
             profile=prof, inventory_item=self.pkg, quantity=Decimal('1.000'),
@@ -380,13 +380,13 @@ class ApprovePackagingProfileServiceTests(TestCase):
             approve_packaging_profile(prof.pk, self.admin, 'Re-approve')
 
     def test_approve_profile_no_items_rejected(self):
-        prof = _draft_profile()
+        prof = _pending_profile()
         with self.assertRaises(PackagingConfigError):
             approve_packaging_profile(prof.pk, self.admin, 'No items')
 
     def test_approve_profile_inactive_item_rejected(self):
         inactive = _packaging_item(is_active=False)
-        prof = _draft_profile()
+        prof = _pending_profile()
         PackagingProfileItem.objects.create(
             profile=prof, inventory_item=inactive, quantity=Decimal('1.000'),
         )
@@ -396,7 +396,7 @@ class ApprovePackagingProfileServiceTests(TestCase):
     def test_approve_profile_wrong_item_type_rejected(self):
         """A profile item of type 'ingredient' must be rejected."""
         ing = _packaging_item(item_type='ingredient')
-        prof = _draft_profile()
+        prof = _pending_profile()
         PackagingProfileItem.objects.create(
             profile=prof, inventory_item=ing, quantity=Decimal('1.000'),
         )
@@ -421,7 +421,7 @@ class ApprovePackagingProfileServiceTests(TestCase):
         from unittest.mock import patch, MagicMock
 
         pkg  = _packaging_item()
-        prof = _draft_profile(name=f'MockProfile_{_uid()}')
+        prof = _pending_profile(name=f'MockProfile_{_uid()}')
         PackagingProfileItem.objects.create(
             profile=prof, inventory_item=pkg, quantity=Decimal('1.000'),
         )
@@ -439,7 +439,7 @@ class ApprovePackagingProfileServiceTests(TestCase):
                            .select_for_update.return_value\
                            .order_by.return_value = []
             mock_cls.DoesNotExist = PackagingProfile.DoesNotExist
-            mock_cls.STATUS_DRAFT    = PackagingProfile.STATUS_DRAFT
+            mock_cls.STATUS_PENDING  = PackagingProfile.STATUS_PENDING
             mock_cls.STATUS_APPROVED = PackagingProfile.STATUS_APPROVED
 
             with self.assertRaises(PackagingConfigError) as ctx:
@@ -471,8 +471,8 @@ class RetirePackagingProfileServiceTests(TestCase):
         with self.assertRaises(PackagingConfigError):
             retire_packaging_profile(prof.pk)
 
-    def test_retire_profile_draft_rejected(self):
-        prof = _draft_profile()
+    def test_retire_profile_pending_rejected(self):
+        prof = _pending_profile()
         with self.assertRaises(PackagingConfigError):
             retire_packaging_profile(prof.pk)
 
@@ -518,8 +518,8 @@ class SavePackagingRuleServiceTests(TestCase):
         self.assertTrue(rule.no_packaging)
         self.assertIsNone(rule.profile)
 
-    def test_create_rule_draft_profile_rejected(self):
-        draft_prof = _draft_profile()
+    def test_create_rule_pending_profile_rejected(self):
+        draft_prof = _pending_profile()
         with self.assertRaises(PackagingConfigError):
             save_packaging_rule(
                 product_id=self.prod.pk, size='none', order_type='takeout',
@@ -808,7 +808,7 @@ class PackagingProfileViewTests(AuthorizationMixin, TestCase):
         self.assertEqual(PackagingProfileItem.objects.count(), 1)
 
     def test_packaging_profile_detail_shows_items(self):
-        prof = _draft_profile()
+        prof = _pending_profile()
         PackagingProfileItem.objects.create(
             profile=prof, inventory_item=self.pkg, quantity=Decimal('1.000'),
         )
@@ -819,7 +819,7 @@ class PackagingProfileViewTests(AuthorizationMixin, TestCase):
         self.assertContains(response, self.pkg.name)
 
     def test_packaging_profile_detail_add_item(self):
-        prof = _draft_profile()
+        prof = _pending_profile()
         response = self.client.post(
             reverse('inventory:packaging_profile_detail', args=[prof.pk]), {
                 'add_item':        '1',
@@ -833,7 +833,7 @@ class PackagingProfileViewTests(AuthorizationMixin, TestCase):
 
     def test_packaging_profile_detail_add_ingredient_item_rejected(self):
         ing = _packaging_item(item_type='ingredient')
-        prof = _draft_profile()
+        prof = _pending_profile()
         response = self.client.post(
             reverse('inventory:packaging_profile_detail', args=[prof.pk]), {
                 'add_item':        '1',
@@ -845,7 +845,7 @@ class PackagingProfileViewTests(AuthorizationMixin, TestCase):
         self.assertEqual(PackagingProfileItem.objects.filter(profile=prof).count(), 0)
 
     def test_packaging_profile_item_delete_post(self):
-        prof = _draft_profile()
+        prof = _pending_profile()
         ppi = PackagingProfileItem.objects.create(
             profile=prof, inventory_item=self.pkg, quantity=Decimal('1.000'),
         )
@@ -856,8 +856,8 @@ class PackagingProfileViewTests(AuthorizationMixin, TestCase):
             reverse('inventory:packaging_profile_detail', args=[prof.pk]))
         self.assertFalse(PackagingProfileItem.objects.filter(pk=ppi.pk).exists())
 
-    def test_packaging_profile_edit_draft_accessible(self):
-        prof = _draft_profile()
+    def test_packaging_profile_edit_pending_accessible(self):
+        prof = _pending_profile()
         response = self.client.get(
             reverse('inventory:packaging_profile_edit', args=[prof.pk])
         )
@@ -872,7 +872,7 @@ class PackagingProfileViewTests(AuthorizationMixin, TestCase):
             reverse('inventory:packaging_profile_detail', args=[prof.pk]))
 
     def test_packaging_profile_approve_post_approves(self):
-        prof = _draft_profile()
+        prof = _pending_profile()
         PackagingProfileItem.objects.create(
             profile=prof, inventory_item=self.pkg, quantity=Decimal('1.000'),
         )
@@ -951,8 +951,8 @@ class PackagingRuleViewTests(AuthorizationMixin, TestCase):
         rule = ProductPackagingRule.objects.get(product=self.prod, order_type='dine_in')
         self.assertTrue(rule.no_packaging)
 
-    def test_packaging_rule_create_draft_profile_rejected(self):
-        draft_prof = _draft_profile()
+    def test_packaging_rule_create_pending_profile_rejected(self):
+        draft_prof = _pending_profile()
         response = self.client.post(reverse('inventory:packaging_rule_create'), {
             'product_id':   self.prod.pk,
             'size':         'small',
@@ -1112,7 +1112,7 @@ class NoStockMutationTests(AuthorizationMixin, TestCase):
 
     def test_packaging_profile_approval_does_not_change_inventory_quantities(self):
         pkg = _packaging_item(on_hand=Decimal('50.000'))
-        prof = _draft_profile()
+        prof = _pending_profile()
         PackagingProfileItem.objects.create(
             profile=prof, inventory_item=pkg, quantity=Decimal('1.000'),
         )

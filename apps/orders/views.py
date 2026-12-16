@@ -486,6 +486,9 @@ def checkout_view(request):
                     order = Order.objects.create(
                         customer_name=form.cleaned_data['customer_name'],
                         customer_phone=form.cleaned_data.get('customer_phone', ''),
+                        delivery_address=form.cleaned_data.get('delivery_address', ''),
+                        barangay=form.cleaned_data.get('barangay', ''),
+                        landmark=form.cleaned_data.get('landmark', ''),
                         table_number=form.cleaned_data.get('table_number', ''),
                         order_type=form.cleaned_data['order_type'],
                         notes=form.cleaned_data.get('notes', ''),
@@ -2459,7 +2462,8 @@ def packaging_fee_preview(request):
     order_type = request.GET.get('order_type', 'dine_in')
 
     if order_type != 'takeout':
-        # Dine-In never receives the takeout packaging fee.
+        # Only takeout receives the takeout packaging fee. Delivery has no
+        # packaging-fee policy yet, so Phase 1 previews ₱0.00 for delivery.
         return JsonResponse({
             'packaging_fee': 0,
             'packaging_fee_formatted': '₱0.00',
@@ -2536,7 +2540,8 @@ def order_tracker(request, tracking_token):
         order = get_object_or_404(
             Order.objects.only(
                 'order_number', 'queue_number', 'status',
-                'customer_name', 'order_type', 'table_number',
+                'customer_name', 'customer_phone', 'order_type', 'table_number',
+                'delivery_address', 'barangay', 'landmark',
                 'packaging_fee', 'total', 'created_at', 'tracking_token',
                 'is_paid',
             ),
@@ -2801,7 +2806,8 @@ def customer_receipt(request, tracking_token):
     try:
         order = get_object_or_404(
             Order.objects.only(
-                'order_number', 'customer_name', 'order_type', 'table_number',
+                'order_number', 'customer_name', 'customer_phone', 'order_type',
+                'delivery_address', 'barangay', 'landmark', 'table_number',
                 'status', 'is_paid', 'payment_method', 'amount_paid',
                 'change_amount', 'subtotal', 'discount', 'packaging_fee',
                 'total', 'created_at', 'gcash_status', 'gcash_reference',
@@ -2852,7 +2858,8 @@ def customer_receipt_pdf(request, tracking_token):
     try:
         order = get_object_or_404(
             Order.objects.only(
-                'order_number', 'customer_name', 'order_type', 'table_number',
+                'order_number', 'customer_name', 'customer_phone', 'order_type',
+                'delivery_address', 'barangay', 'landmark', 'table_number',
                 'status', 'is_paid', 'payment_method', 'amount_paid',
                 'change_amount', 'subtotal', 'discount', 'packaging_fee',
                 'total', 'created_at', 'gcash_status', 'gcash_reference',

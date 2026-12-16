@@ -25,6 +25,12 @@
   setInterval(updateClock, 1000);
   updateClock();
 
+  function orderTypeLabel(orderType) {
+    if (orderType === 'dine_in') return 'Dine-In';
+    if (orderType === 'delivery') return 'Delivery';
+    return 'Take-Out';
+  }
+
   // ── Build a tile element ──
   // Customer names are customer-supplied text. Every dynamic value is written
   // with textContent so markup can never become a tile element, and no HTML
@@ -44,7 +50,7 @@
 
     const typeEl = document.createElement('div');
     typeEl.className = 'tile-type';
-    typeEl.textContent = item.order_type === 'dine_in' ? 'Dine-In' : 'Take-Out';
+    typeEl.textContent = orderTypeLabel(item.order_type);
 
     div.appendChild(numberEl);
     div.appendChild(nameEl);
@@ -112,7 +118,7 @@
           const nameEl  = tile.querySelector('.tile-name');
           const typeEl  = tile.querySelector('.tile-type');
           if (nameEl) nameEl.textContent = (item.customer_name || '').substring(0, 12);
-          if (typeEl) typeEl.textContent = item.order_type === 'dine_in' ? 'Dine-In' : 'Take-Out';
+          if (typeEl) typeEl.textContent = orderTypeLabel(item.order_type);
         }
         tile._data = item;
       } else {

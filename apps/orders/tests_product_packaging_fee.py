@@ -110,7 +110,7 @@ def _packaging_item(on_hand=Decimal('10.000')):
 def _profile(packaging_item, quantity=Decimal('1.000')):
     profile = PackagingProfile.objects.create(
         name=f'Profile {timezone.now().timestamp()}',
-        status=PackagingProfile.STATUS_DRAFT,
+        status=PackagingProfile.STATUS_PENDING,
         revision=1,
     )
     PackagingProfileItem.objects.create(

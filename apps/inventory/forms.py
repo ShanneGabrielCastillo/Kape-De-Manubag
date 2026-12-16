@@ -66,7 +66,7 @@ class IngredientItemForm(forms.ModelForm):
                 'rows': 3,
                 'placeholder': 'Optional notes about this ingredient or packaging material.',
             }),
-            'is_active': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+            'is_active': forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
         }
         labels = {
             'name': 'Item Name',
@@ -392,7 +392,7 @@ class PackagingItemForm(forms.Form):
         label='Active',
         required=False,
         initial=True,
-        widget=forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
         help_text='Inactive items are hidden from packaging selection screens.',
     )
 
@@ -577,6 +577,11 @@ from .recipe_sizes import (
     recipe_size_error as _recipe_size_error,
 )
 
+from .packaging_configuration import (
+    fully_configured_products as _fully_configured_products,
+    is_fully_configured as _is_fully_configured,
+)
+
 from .models import (
     InventoryItem as _InventoryItem,
     PackagingProfile as _PackagingProfile,
@@ -644,6 +649,91 @@ def existing_recipe_configurations(products=None):
     return configs
 
 
+def existing_packaging_configurations(products=None, exclude_rule_pk=None,
+                                      exclude_submission_target_pk=None,
+                                      exclude_submission_pk=None):
+    """Map product pk (str) -> {(size, order_type): 'has_rule' | 'pending'}.
+
+    Only the two states that block a new rule are collected: an active
+    ProductPackagingRule and a pending PackagingRuleSubmission.  A pending
+    proposal wins only when no active rule covers the same combination yet.
+
+    ``exclude_rule_pk`` drops one active rule and ``exclude_submission_target_pk``
+    drops pending proposals that change that same rule, so the Edit form does
+    not mark its own configuration as a duplicate.  ``exclude_submission_pk``
+    drops one pending proposal, so the Edit & Approve page does not count the
+    proposal it is reviewing.
+    """
+    from .models import PackagingRuleSubmission as _Submission
+    from .models import ProductPackagingRule as _Rule
+
+    configs = {}
+
+    rules = _Rule.objects.all()
+    submissions = _Submission.objects.filter(
+        status=_Submission.STATUS_PENDING,
+    )
+    if products is not None:
+        rules = rules.filter(product__in=products)
+        submissions = submissions.filter(product__in=products)
+    if exclude_rule_pk is not None:
+        rules = rules.exclude(pk=exclude_rule_pk)
+    if exclude_submission_target_pk is not None:
+        submissions = submissions.exclude(target_rule_id=exclude_submission_target_pk)
+    if exclude_submission_pk is not None:
+        submissions = submissions.exclude(pk=exclude_submission_pk)
+
+    for product_id, size, order_type in rules.values_list(
+        'product_id', 'size', 'order_type',
+    ):
+        configs.setdefault(str(product_id), {})[(size, order_type)] = 'has_rule'
+    for product_id, size, order_type in submissions.values_list(
+        'product_id', 'size', 'order_type',
+    ):
+        combos = configs.setdefault(str(product_id), {})
+        if combos.get((size, order_type)) != 'has_rule':
+            combos[(size, order_type)] = 'pending'
+    return configs
+
+
+def packaging_options_status(configs):
+    """Product-wide label for one product's configuration map.
+
+    Returns 'Has Rules', 'Pending', 'Has Rules · Pending' or 'No Rules'.
+    """
+    has_rule = 'has_rule' in configs.values()
+    pending = 'pending' in configs.values()
+    if has_rule and pending:
+        return 'Has Rules · Pending'
+    if has_rule:
+        return 'Has Rules'
+    if pending:
+        return 'Pending'
+    return 'No Rules'
+
+
+def packaging_combination_status_label(status):
+    """Short label for one (product, size, order type) combination."""
+    if status == 'has_rule':
+        return 'Has Rule'
+    if status == 'pending':
+        return 'Pending'
+    return 'No Rule'
+
+
+# Product-wide label for a product that needs no further rule.
+FULLY_CONFIGURED_LABEL = 'Fully Configured'
+
+
+def fully_configured_message(product):
+    """Explain why a fully configured product cannot receive a new rule."""
+    return (
+        f'{product.name!r} already has an active packaging rule for every '
+        'size and order type. No new rule can be added; edit an existing rule '
+        'instead.'
+    )
+
+
 def duplicate_recipe_message(recipe):
     """Clear validation message pointing at the New Revision workflow."""
     size = dict(_Recipe.SIZE_CHOICES).get(recipe.size, recipe.size)
@@ -665,6 +755,44 @@ def _recipe_size_price_display(product, size):
         price = product.get_price_for_size(size)
         return 'No price set' if price is None else f'₱{price}'
     return product.listing_price_display
+
+
+class PackagingRuleProductSelect(forms.Select):
+    """Product <select> for the packaging rule form.
+
+    Upgraded by static/js/searchable-select.js.  Each option carries the
+    product name (the searched text) and a product-wide configuration status
+    so the Cashier can see which products already have rules or a proposal
+    waiting for approval.
+
+    A product whose every valid size and order type already have an active
+    rule is labelled "Fully Configured" and rendered with ``disabled``, so it
+    cannot be picked with the mouse or the keyboard.  The script skips a
+    disabled option, and the form refuses such a product server-side too.
+    """
+
+    product_map = {}
+    status_labels = {}
+    disabled_product_pks = frozenset()
+
+    def create_option(self, name, value, label, selected, index,
+                      subindex=None, attrs=None):
+        option = super().create_option(
+            name, value, label, selected, index, subindex=subindex, attrs=attrs,
+        )
+        if value not in (None, ''):
+            pk = str(value)
+            product = self.product_map.get(pk)
+            if product is not None:
+                option['attrs']['data-name'] = product.name
+            status = self.status_labels.get(pk)
+            if status:
+                option['attrs']['data-status'] = status
+                option['label'] = f'{option["label"]} — {status}'
+            if pk in self.disabled_product_pks:
+                option['attrs']['disabled'] = True
+                option['attrs']['data-fully-configured'] = 'true'
+        return option
 
 
 class ProductSearchSelect(forms.Select):
@@ -1251,7 +1379,7 @@ class RecipeItemForm(forms.ModelForm):
 
 
 class PackagingProfileForm(forms.ModelForm):
-    """Create or edit a draft PackagingProfile header (no items).
+    """Create or edit a PackagingProfile header (no items).
 
     Revision is assigned by the server from the profile name; it is not a
     form field, so the browser never displays or submits it and a submitted
@@ -1290,8 +1418,8 @@ class PackagingProfileForm(forms.ModelForm):
         """Save with a server-assigned revision number.
 
         A new profile starts at the next number for its name. An existing
-        draft keeps its number unless its name changed, in which case it gets
-        the next number for the new name. The views acquire the profile row
+        editable profile keeps its number unless its name changed, in which
+        case it gets the next number for the new name. The views acquire the profile row
         locks before calling this so concurrent saves serialise; the DB
         unique constraint is the final backstop.
         """
@@ -1317,7 +1445,7 @@ class PackagingItemSearchSelect(IngredientSearchSelect):
 
 
 class PackagingProfileItemForm(forms.ModelForm):
-    """Add or edit a single PackagingProfileItem line on a draft profile.
+    """Add or edit a single PackagingProfileItem line on an editable profile.
 
     Used in two places:
       • the single-row "Add Packaging Item" form on the profile detail page;
@@ -1539,12 +1667,16 @@ class ProductPackagingRuleForm(forms.Form):
         label='Order Type',
         choices=_ProductPackagingRule.ORDER_TYPE_CHOICES,
         widget=forms.Select(attrs={'class': 'form-control'}),
+        help_text=(
+            'An order type that already has an active rule or a pending '
+            'proposal for the chosen size is disabled.'
+        ),
     )
 
     no_packaging = forms.BooleanField(
         label='No packaging required',
         required=False,
-        widget=forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
         help_text=(
             'Check this if no packaging is used for this combination. '
             'Must not be checked if a profile is selected.'
@@ -1558,7 +1690,17 @@ class ProductPackagingRuleForm(forms.Form):
         help_text='Select an approved packaging profile, or check "No packaging" above.',
     )
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, rule=None, submission=None, **kwargs):
+        """``rule`` is the active rule being edited (None when creating).
+
+        It is used to keep the Edit form from flagging its own configuration
+        as a duplicate.  On the Edit form the "Fully Configured" guard is off:
+        editing an existing rule must keep working for every product.
+
+        ``submission`` is the pending proposal shown on the Edit & Approve
+        page.  It is left out of the indicators and of the duplicate checks,
+        so the Owner can approve the proposal with its own values.
+        """
         super().__init__(*args, **kwargs)
         # Only show approved profiles in the dropdown.
         approved = (
@@ -1575,10 +1717,167 @@ class ProductPackagingRuleForm(forms.Form):
             choices=choices,
         )
 
+        # ── Searchable Product dropdown with configuration indicators ─────────
+        from apps.menu.models import Product as _MenuProduct
+
+        product_qs = (
+            _MenuProduct.objects.filter(is_active=True)
+            .select_related('category')
+            .order_by('name')
+        )
+        products = list(product_qs)
+
+        exclude_rule_pk = rule.pk if rule is not None else None
+        exclude_submission_pk = submission.pk if submission is not None else None
+        self._packaging_configs = existing_packaging_configurations(
+            product_qs,
+            exclude_rule_pk=exclude_rule_pk,
+            exclude_submission_target_pk=exclude_rule_pk,
+            exclude_submission_pk=exclude_submission_pk,
+        )
+        # A product that already has an active rule for every valid size and
+        # every order type has nothing left to configure, so a new rule can
+        # never cover a combination.  It is disabled on the Add form only; the
+        # guard is ignored when an existing rule is being edited.
+        self._guard_enabled = rule is None
+        if self._guard_enabled:
+            self._fully_configured_pks = _fully_configured_products(products)
+        else:
+            self._fully_configured_pks = set()
+        self._product_status_labels = {
+            str(p.pk): (
+                FULLY_CONFIGURED_LABEL
+                if str(p.pk) in self._fully_configured_pks
+                else packaging_options_status(
+                    self._packaging_configs.get(str(p.pk), {}),
+                )
+            )
+            for p in products
+        }
+        self._product_map = {str(p.pk): p for p in products}
+
+        # The Add form starts with no product chosen.  Edit, Review and Cashier
+        # proposal forms show the product as read-only text, so only the Add
+        # form renders this select with an empty first option.
+        create_mode = rule is None and submission is None
+        product_choices = []
+        if create_mode:
+            product_choices.append(('', '— Select a product —'))
+        product_choices.extend((p.pk, p.name) for p in products)
+        widget = PackagingRuleProductSelect(
+            attrs={
+                'class': 'form-control',
+                'data-searchable-select': 'product',
+                'data-placeholder': (
+                    '— Select a product —' if create_mode
+                    else 'Search products by name…'
+                ),
+                'data-empty-label': (
+                    '— Select a product —' if create_mode
+                    else 'No product selected'
+                ),
+            },
+            choices=product_choices,
+        )
+        widget.product_map = self._product_map
+        widget.status_labels = self._product_status_labels
+        widget.disabled_product_pks = self._fully_configured_pks
+        self.fields['product_id'].widget = widget
+
+        if create_mode:
+            self.fields['size'].choices = [
+                ('', '— Select a size —'),
+            ] + list(_ProductPackagingRule.SIZE_CHOICES)
+            self.fields['order_type'].choices = [
+                ('', '— Select an order type —'),
+            ] + list(_ProductPackagingRule.ORDER_TYPE_CHOICES)
+            self.initial.setdefault('product_id', '')
+            self.initial.setdefault('size', '')
+            self.initial.setdefault('order_type', '')
+
+        # ── Sizes each product actually sells, plus the status of every
+        # (product, size, order type) combination.  Rendered as JSON so the
+        # template's script can rebuild the Size dropdown when the product or
+        # order type changes, without a page reload.
+        self.size_data = {}
+        for p in products:
+            pk = str(p.pk)
+            combos = self._packaging_configs.get(pk, {})
+            self.size_data[pk] = {
+                'name': p.name,
+                'hasSizes': p.has_sizes,
+                'fullyConfigured': pk in self._fully_configured_pks,
+                'sizes': [
+                    {
+                        'value': value,
+                        'label': label,
+                        'price': _recipe_size_price_display(p, value),
+                    }
+                    for value, label in _available_recipe_sizes(p)
+                ],
+                'combos': {
+                    f'{size}:{order_type}': status
+                    for (size, order_type), status in combos.items()
+                },
+            }
+
+        # ── Locked identity fields ───────────────────────────────────────────
+        # A saved combination is the identity of a rule, so product, size and
+        # order type never change once the rule exists.  On the Edit form the
+        # active rule is locked; on the Edit & Approve page the Cashier's
+        # proposal is locked.  ``disabled`` makes Django clean the field from
+        # ``initial`` and ignore the POST data, so a crafted request cannot
+        # move the rule to another combination.
+        locked = submission if submission is not None else rule
+        self.locked_display = None
+        if locked is not None:
+            locked_values = {
+                'product_id': locked.product_id,
+                'size':       locked.size,
+                'order_type': locked.order_type,
+            }
+            for field_name, field_value in locked_values.items():
+                self.initial[field_name] = field_value
+                self.fields[field_name].disabled = True
+            self.locked_display = {
+                'product': self._product_label(locked.product_id),
+                'size': self._choice_label('size', locked.size),
+                'order_type': self._choice_label(
+                    'order_type', locked.order_type,
+                ),
+            }
+
+    def _product_label(self, product_id):
+        """Show a product name even when the product is no longer active."""
+        product = self._product_map.get(str(product_id))
+        if product is None:
+            from apps.menu.models import Product as _MenuProduct
+            product = _MenuProduct.objects.filter(pk=product_id).first()
+        return product.name if product is not None else str(product_id)
+
+    def _choice_label(self, field_name, value):
+        """Return the human label the dropdown would show for a value."""
+        for choice_value, choice_label in self.fields[field_name].choices:
+            if str(choice_value) == str(value):
+                return choice_label
+        return str(value)
+
     def clean(self):
         cleaned = super().clean()
         no_packaging = cleaned.get('no_packaging', False)
         profile_id   = cleaned.get('profile_id')
+
+        # A disabled option can be skipped by a hand-crafted request, so the
+        # same rule is checked here: a product that already has an active rule
+        # for every valid size and order type cannot receive a new rule.
+        if self._guard_enabled:
+            product = self._product_map.get(str(cleaned.get('product_id')))
+            if product is not None and _is_fully_configured(product):
+                self.add_error(
+                    'product_id',
+                    fully_configured_message(product),
+                )
+                return cleaned
 
         if no_packaging and profile_id:
             raise forms.ValidationError(
@@ -1588,6 +1887,33 @@ class ProductPackagingRuleForm(forms.Form):
             raise forms.ValidationError(
                 'Either select an approved profile or check "No packaging required".'
             )
+
+        # The dropdown disables a taken combination, but the rule is enforced
+        # here too so a hand-crafted request cannot reach the service.  On the
+        # Edit form the rule being changed (and a proposal that targets it) is
+        # already excluded from these configurations, so its own combination
+        # stays allowed.
+        product_pk = str(cleaned.get('product_id'))
+        size = cleaned.get('size')
+        order_type = cleaned.get('order_type')
+        if size and order_type:
+            status = self._packaging_configs.get(product_pk, {}).get(
+                (size, order_type),
+            )
+            if status == 'has_rule':
+                self.add_error(
+                    'order_type',
+                    'An active packaging rule already covers this product, '
+                    'size and order type. Edit that rule instead of creating '
+                    'a new one.',
+                )
+            elif status == 'pending':
+                self.add_error(
+                    'order_type',
+                    'A proposal for this product, size and order type is '
+                    'already waiting for Owner/Admin approval. Wait for the '
+                    'review first.',
+                )
         return cleaned
 
 
@@ -1634,6 +1960,7 @@ class PurchaseUnitForm(forms.ModelForm):
                 'class': 'form-control', 'rows': 2,
                 'placeholder': 'Optional note (e.g. supplier pack size).',
             }),
+            'is_active': forms.CheckboxInput(attrs={'role': 'switch'}),
         }
         labels = {
             'inventory_item': 'Inventory Item',

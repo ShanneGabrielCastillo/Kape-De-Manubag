@@ -207,6 +207,9 @@ def serialize_row(row):
         'customer_name': row['customer_name'],
         'table_number': row['table_number'],
         'order_type': row['order_type'],
+        'order_type_display': dict(Order.ORDER_TYPE_CHOICES).get(
+            row['order_type'], row['order_type']
+        ),
         'status': row['status'],
         'is_paid': row['is_paid'],
         'payment_method': row['payment_method'],

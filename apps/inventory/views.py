@@ -1584,7 +1584,7 @@ def packaging_profile_list(request):
     if q:
         profiles = profiles.filter(name__icontains=q)
     status_filter = request.GET.get('status', '').strip()
-    if status_filter in ('draft', 'pending', 'approved', 'retired'):
+    if status_filter in ('pending', 'approved', 'retired'):
         profiles = profiles.filter(status=status_filter)
     else:
         # Hide retired revisions by default; they remain accessible through
@@ -1634,7 +1634,7 @@ def packaging_profile_create(request):
                     profile.revision = max(
                         (row.revision for row in locked), default=0,
                     ) + 1
-                    profile.status = PackagingProfile.STATUS_DRAFT
+                    profile.status = PackagingProfile.STATUS_PENDING
                     profile.save()
                     formset.instance = profile
                     components = formset.save()
@@ -1659,8 +1659,6 @@ def packaging_profile_create(request):
                             f'{len(components)} packaging item(s).'
                         )
                     else:
-                        profile.status = PackagingProfile.STATUS_PENDING
-                        profile.save(update_fields=['status', 'updated_at'])
                         success = (
                             f'Packaging profile "{profile.name}" saved with '
                             f'{len(components)} packaging item(s). It needs the '
@@ -1711,17 +1709,14 @@ def packaging_profile_detail(request, pk):
         .order_by('-revision')
     )
     pending_revisions = [
-        p for p in siblings
-        if p.status in (PackagingProfile.STATUS_DRAFT,
-                        PackagingProfile.STATUS_PENDING)
+        p for p in siblings if p.status == PackagingProfile.STATUS_PENDING
     ]
     retired_revisions = [
         p for p in siblings if p.status == PackagingProfile.STATUS_RETIRED
     ]
 
     item_form = None
-    if profile.status in (PackagingProfile.STATUS_DRAFT,
-                          PackagingProfile.STATUS_PENDING):
+    if profile.status == PackagingProfile.STATUS_PENDING:
         if request.method == 'POST' and 'add_item' in request.POST:
             item_form = PackagingProfileItemForm(request.POST, profile=profile)
             if item_form.is_valid():
@@ -1753,19 +1748,17 @@ def packaging_profile_detail(request, pk):
 @login_required
 @cashier_or_admin_required
 def packaging_profile_edit(request, pk):
-    """Edit a draft PackagingProfile header and its component rows.
+    """Edit a PackagingProfile header and its component rows.
 
     Existing rows keep their primary key, so changing a quantity updates the
     row and never creates a duplicate. Rows marked DELETE are removed in the
     same transaction.
     """
     profile = get_object_or_404(PackagingProfile, pk=pk)
-    if profile.status not in (PackagingProfile.STATUS_DRAFT,
-                              PackagingProfile.STATUS_PENDING):
+    if profile.status != PackagingProfile.STATUS_PENDING:
         messages.error(
             request,
-            'Only draft packaging profiles or profiles that need approval can '
-            'be edited.',
+            'Only packaging profiles that need approval can be edited.',
         )
         return redirect('inventory:packaging_profile_detail', pk=pk)
     original_name = profile.name
@@ -1971,10 +1964,9 @@ def packaging_profile_revision_create(request, pk):
 @login_required
 @cashier_or_admin_required
 def packaging_profile_item_delete(request, pk, item_pk):
-    """Remove a PackagingProfileItem from a draft PackagingProfile."""
+    """Remove a PackagingProfileItem from an editable PackagingProfile."""
     profile = get_object_or_404(PackagingProfile, pk=pk)
-    if profile.status not in (PackagingProfile.STATUS_DRAFT,
-                              PackagingProfile.STATUS_PENDING):
+    if profile.status != PackagingProfile.STATUS_PENDING:
         messages.error(
             request,
             'Cannot change items on an approved or retired packaging profile.',
@@ -1996,7 +1988,7 @@ def packaging_profile_item_delete(request, pk, item_pk):
 @login_required
 @admin_required
 def packaging_profile_approve(request, pk):
-    """Approve a draft or pending PackagingProfile immediately (Owner only).
+    """Approve a pending PackagingProfile immediately (Owner only).
 
     POST only. No confirmation page or approval note is required. The
     approving Owner and timestamp are recorded automatically. The service
@@ -2045,24 +2037,53 @@ def packaging_profile_retire(request, pk):
 @login_required
 @cashier_or_admin_required
 def packaging_rule_list(request):
-    """List all ProductPackagingRules across all products."""
+    """List active packaging rules and the proposals waiting for review."""
+    from apps.inventory.models import PackagingRuleSubmission
     from apps.menu.models import Product as _Product
     rules = (
         ProductPackagingRule.objects
         .select_related('product', 'profile', 'confirmed_by', 'updated_by')
         .order_by('product__name', 'size', 'order_type')
     )
+    submissions = (
+        PackagingRuleSubmission.objects
+        .select_related('product', 'profile', 'target_rule',
+                        'submitted_by', 'reviewed_by')
+        .order_by('-submitted_at', '-pk')
+    )
+    if not request.user.is_admin_user:
+        # Cashiers only see their own proposals, so they cannot act on or
+        # learn details of another user's proposal.  Owner/Admin still sees
+        # every proposal exactly as before.
+        submissions = submissions.filter(submitted_by=request.user)
     products = _Product.objects.filter(is_active=True).order_by('name')
     product_filter = request.GET.get('product', '').strip()
     if product_filter:
         try:
-            rules = rules.filter(product_id=int(product_filter))
+            product_id = int(product_filter)
+            rules = rules.filter(product_id=product_id)
+            submissions = submissions.filter(product_id=product_id)
         except (ValueError, TypeError):
             product_filter = ''
+
+    # Proposals filter: pending (default), reviewed, or all history.
+    proposal_filter = request.GET.get('proposals', 'pending').strip()
+    if proposal_filter == 'reviewed':
+        submissions = submissions.exclude(
+            status=PackagingRuleSubmission.STATUS_PENDING)
+    elif proposal_filter == 'all':
+        pass
+    else:
+        proposal_filter = 'pending'
+        submissions = submissions.filter(
+            status=PackagingRuleSubmission.STATUS_PENDING)
+
     return render(request, 'inventory/packaging_rule_list.html', {
-        'rules':          rules,
-        'products':       products,
-        'product_filter': product_filter,
+        'rules':            rules,
+        'submissions':      submissions,
+        'products':         products,
+        'product_filter':   product_filter,
+        'proposal_filter':  proposal_filter,
     })
 
 
@@ -2071,23 +2092,47 @@ def packaging_rule_list(request):
 @login_required
 @cashier_or_admin_required
 def packaging_rule_create(request):
-    """Create a new ProductPackagingRule."""
+    """Create a new packaging rule.
+
+    The Owner's save creates the active rule at once.  A Cashier's save is
+    stored as a pending proposal and changes no active rule.
+    """
+    from apps.inventory.services import (
+        is_owner as _is_owner,
+        submit_packaging_rule,
+    )
     from apps.menu.models import Product as _Product
     if request.method == 'POST':
         form = ProductPackagingRuleForm(request.POST)
         if form.is_valid():
+            common = dict(
+                product_id=form.cleaned_data['product_id'],
+                size=form.cleaned_data['size'],
+                order_type=form.cleaned_data['order_type'],
+                profile_id=form.cleaned_data.get('profile_id') or None,
+                no_packaging=form.cleaned_data.get('no_packaging', False),
+            )
             try:
-                rule = save_packaging_rule(
-                    product_id=form.cleaned_data['product_id'],
-                    size=form.cleaned_data['size'],
-                    order_type=form.cleaned_data['order_type'],
-                    profile_id=form.cleaned_data.get('profile_id') or None,
-                    no_packaging=form.cleaned_data.get('no_packaging', False),
-                    confirmed_by=request.user,
-                )
-                log_action(request.user, 'inventory.packaging_rule_create',
-                           rule, detail=str(rule))
-                messages.success(request, 'Packaging rule saved.')
+                if _is_owner(request.user):
+                    rule = save_packaging_rule(
+                        confirmed_by=request.user, **common,
+                    )
+                    log_action(request.user, 'inventory.packaging_rule_create',
+                               rule, detail=str(rule))
+                    messages.success(request, 'Packaging rule saved.')
+                else:
+                    submission = submit_packaging_rule(
+                        submitted_by=request.user, **common,
+                    )
+                    log_action(
+                        request.user, 'inventory.packaging_rule_submit',
+                        submission, detail=str(submission),
+                    )
+                    messages.success(
+                        request,
+                        'Packaging rule submitted. It is waiting for the '
+                        'Owner/Admin approval and is not active yet.',
+                    )
                 return redirect('inventory:packaging_rule_list')
             except (PackagingConfigError, IntegrityError) as exc:
                 messages.error(request, str(exc))
@@ -2106,6 +2151,7 @@ def packaging_rule_create(request):
         'form':     form,
         'title':    'Add Packaging Rule',
         'products': products,
+        'is_owner': _is_owner(request.user),
     })
 
 
@@ -2114,29 +2160,58 @@ def packaging_rule_create(request):
 @login_required
 @cashier_or_admin_required
 def packaging_rule_edit(request, pk):
-    """Edit an existing ProductPackagingRule."""
+    """Edit an existing packaging rule.
+
+    The Owner's save updates the active rule at once.  A Cashier's save is
+    stored as a pending proposal; the active rule keeps working unchanged
+    until the Owner approves the proposal.
+    """
+    from apps.inventory.models import PackagingRuleSubmission
+    from apps.inventory.services import (
+        is_owner as _is_owner,
+        submit_packaging_rule,
+    )
     from apps.menu.models import Product as _Product
     rule = get_object_or_404(ProductPackagingRule.objects.select_related('product', 'profile'), pk=pk)
     if request.method == 'POST':
-        form = ProductPackagingRuleForm(request.POST)
+        form = ProductPackagingRuleForm(request.POST, rule=rule)
         if form.is_valid():
             # Ensure the submitted product_id matches the rule's product.
             if form.cleaned_data['product_id'] != rule.product_id:
                 messages.error(request, 'Product cannot be changed when editing a rule.')
                 return redirect('inventory:packaging_rule_edit', pk=pk)
+            common = dict(
+                product_id=rule.product_id,
+                size=form.cleaned_data['size'],
+                order_type=form.cleaned_data['order_type'],
+                profile_id=form.cleaned_data.get('profile_id') or None,
+                no_packaging=form.cleaned_data.get('no_packaging', False),
+            )
             try:
-                rule = save_packaging_rule(
-                    product_id=rule.product_id,
-                    size=form.cleaned_data['size'],
-                    order_type=form.cleaned_data['order_type'],
-                    profile_id=form.cleaned_data.get('profile_id') or None,
-                    no_packaging=form.cleaned_data.get('no_packaging', False),
-                    confirmed_by=request.user,
-                    existing_rule_id=pk,
-                )
-                log_action(request.user, 'inventory.packaging_rule_edit',
-                           rule, detail=str(rule))
-                messages.success(request, 'Packaging rule updated.')
+                if _is_owner(request.user):
+                    rule = save_packaging_rule(
+                        confirmed_by=request.user,
+                        existing_rule_id=pk,
+                        **common,
+                    )
+                    log_action(request.user, 'inventory.packaging_rule_edit',
+                               rule, detail=str(rule))
+                    messages.success(request, 'Packaging rule updated.')
+                else:
+                    submission = submit_packaging_rule(
+                        submitted_by=request.user,
+                        existing_rule_id=pk,
+                        **common,
+                    )
+                    log_action(
+                        request.user, 'inventory.packaging_rule_submit',
+                        submission, detail=str(submission),
+                    )
+                    messages.success(
+                        request,
+                        'Proposed changes submitted. The current packaging '
+                        'rule stays active until the Owner/Admin approves.',
+                    )
                 return redirect('inventory:packaging_rule_list')
             except (PackagingConfigError, IntegrityError) as exc:
                 messages.error(request, str(exc))
@@ -2147,13 +2222,161 @@ def packaging_rule_edit(request, pk):
             'order_type':   rule.order_type,
             'no_packaging': rule.no_packaging,
             'profile_id':   rule.profile_id or '',
-        })
+        }, rule=rule)
     products = _Product.objects.filter(is_active=True).order_by('name')
     return render(request, 'inventory/packaging_rule_form.html', {
-        'form':     form,
-        'rule':     rule,
-        'title':    'Edit Packaging Rule',
-        'products': products,
+        'form':      form,
+        'rule':      rule,
+        'title':     'Edit Packaging Rule',
+        'products':  products,
+        'is_owner':  _is_owner(request.user),
+        'pending_proposals': (
+            PackagingRuleSubmission.objects.filter(
+                target_rule=rule,
+                status=PackagingRuleSubmission.STATUS_PENDING,
+            ).select_related('profile', 'submitted_by')
+        ),
+    })
+
+
+# ── Packaging rule proposals: Cashier edit (own pending proposals only) ──────
+
+@login_required
+def packaging_rule_submission_edit(request, pk):
+    """Edit a Cashier's own pending proposal without approving it.
+
+    Only the Cashier who submitted the pending proposal may use this page.
+    Product, size and order type stay read-only through the shared
+    ProductPackagingRuleForm.  The save keeps the proposal pending and never
+    touches ProductPackagingRule.
+    """
+    from django.http import HttpResponseForbidden
+
+    from apps.inventory.models import PackagingRuleSubmission
+    from apps.inventory.services import edit_packaging_rule_submission
+    from apps.menu.models import Product as _Product
+
+    if not getattr(request.user, 'is_cashier', False):
+        return HttpResponseForbidden(
+            'Only the Cashier who submitted this proposal can edit it.'
+        )
+
+    submission = get_object_or_404(
+        PackagingRuleSubmission.objects.select_related(
+            'product', 'profile', 'target_rule', 'submitted_by',
+        ),
+        pk=pk,
+        submitted_by=request.user,
+        status=PackagingRuleSubmission.STATUS_PENDING,
+    )
+
+    if request.method == 'POST':
+        form = ProductPackagingRuleForm(
+            request.POST, rule=submission.target_rule, submission=submission,
+        )
+        if form.is_valid():
+            try:
+                edit_packaging_rule_submission(
+                    submission_id=pk,
+                    edited_by=request.user,
+                    profile_id=form.cleaned_data.get('profile_id') or None,
+                    no_packaging=form.cleaned_data.get('no_packaging', False),
+                )
+                messages.success(
+                    request,
+                    'Proposal changes saved. It is still waiting for '
+                    'Owner/Admin review.',
+                )
+                return redirect('inventory:packaging_rule_list')
+            except PackagingConfigError as exc:
+                form.add_error(None, str(exc))
+    else:
+        form = ProductPackagingRuleForm(initial={
+            'no_packaging': submission.no_packaging,
+            'profile_id':   submission.profile_id or '',
+        }, rule=submission.target_rule, submission=submission)
+
+    products = _Product.objects.filter(is_active=True).order_by('name')
+    return render(request, 'inventory/packaging_rule_submission_edit.html', {
+        'form':       form,
+        'submission': submission,
+        'products':   products,
+    })
+
+
+# ── Packaging rule proposals: review / edit & approve (Owner only) ──────────
+
+@login_required
+@admin_required
+def packaging_rule_submission_edit_approve(request, pk):
+    """Review a pending proposal and approve it in one step (Owner only).
+
+    GET shows the form filled with the Cashier's proposed values.  POST applies
+    the corrected configuration and approves the submission in one atomic
+    transaction.  A GET never approves anything.
+    """
+    from apps.inventory.models import PackagingRuleSubmission
+    from apps.inventory.services import approve_packaging_rule_submission
+    from apps.menu.models import Product as _Product
+
+    submission = get_object_or_404(
+        PackagingRuleSubmission.objects.select_related(
+            'product', 'profile', 'target_rule',
+        ),
+        pk=pk,
+    )
+    if submission.status != PackagingRuleSubmission.STATUS_PENDING:
+        messages.error(
+            request,
+            'Only a "Needs Approval" proposal can be edited and approved.',
+        )
+        return redirect('inventory:packaging_rule_list')
+
+    if request.method == 'POST':
+        form = ProductPackagingRuleForm(
+            request.POST, rule=submission.target_rule, submission=submission,
+        )
+        if form.is_valid():
+            product_id = form.cleaned_data['product_id']
+            if (submission.target_rule_id is not None
+                    and product_id != submission.target_rule.product_id):
+                form.add_error(
+                    None,
+                    'The product of an existing packaging rule cannot be changed.',
+                )
+            else:
+                try:
+                    approve_packaging_rule_submission(
+                        submission_id=pk,
+                        approved_by=request.user,
+                        final={
+                            'product_id':   product_id,
+                            'size':         form.cleaned_data['size'],
+                            'order_type':   form.cleaned_data['order_type'],
+                            'profile_id':   form.cleaned_data.get('profile_id') or None,
+                            'no_packaging': form.cleaned_data.get('no_packaging', False),
+                        },
+                    )
+                    messages.success(
+                        request,
+                        'Packaging rule proposal edited and approved.',
+                    )
+                    return redirect('inventory:packaging_rule_list')
+                except PackagingConfigError as exc:
+                    form.add_error(None, str(exc))
+    else:
+        form = ProductPackagingRuleForm(initial={
+            'product_id':   submission.product_id,
+            'size':         submission.size,
+            'order_type':   submission.order_type,
+            'no_packaging': submission.no_packaging,
+            'profile_id':   submission.profile_id or '',
+        }, rule=submission.target_rule, submission=submission)
+    products = _Product.objects.filter(is_active=True).order_by('name')
+    return render(request, 'inventory/packaging_rule_edit_approve.html', {
+        'form':       form,
+        'submission': submission,
+        'products':   products,
     })
 
 

@@ -67,6 +67,12 @@ urlpatterns = [
     path('packaging-rules/', views.packaging_rule_list, name='packaging_rule_list'),
     path('packaging-rules/add/', views.packaging_rule_create, name='packaging_rule_create'),
     path('packaging-rules/<int:pk>/edit/', views.packaging_rule_edit, name='packaging_rule_edit'),
+    path('packaging-rules/proposals/<int:pk>/edit/',
+         views.packaging_rule_submission_edit,
+         name='packaging_rule_submission_edit'),
+    path('packaging-rules/proposals/<int:pk>/edit-approve/',
+         views.packaging_rule_submission_edit_approve,
+         name='packaging_rule_submission_edit_approve'),
 
     # ── Phase 4B-5: configuration completeness ────────────────────────────────
     path('config-status/<int:product_pk>/', views.recipe_config_status, name='recipe_config_status'),

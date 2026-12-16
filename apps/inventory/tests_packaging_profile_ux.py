@@ -53,7 +53,7 @@ def _packaging(name=None, is_active=True):
     )
 
 
-def _profile(name, revision, status=PackagingProfile.STATUS_DRAFT):
+def _profile(name, revision, status=PackagingProfile.STATUS_PENDING):
     return PackagingProfile.objects.create(
         name=name, revision=revision, status=status,
     )
@@ -567,7 +567,7 @@ class PackagingProfileDetailHistoryTests(TestCase):
         )
 
     def test_kitchen_staff_cannot_open_packaging_profile_detail(self):
-        profile = self._profile(1, PackagingProfile.STATUS_DRAFT)
+        profile = self._profile(1, PackagingProfile.STATUS_PENDING)
         self.client.force_login(self.kitchen)
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[profile.pk]),

@@ -36,6 +36,28 @@
             </div>
             {% if form.order_type.errors %}<small style="color:var(--red-accent)">{{ form.order_type.errors.0 }}</small>{% endif %}
           </div>
+          <div id="delivery-fields" style="display:none">
+            <div class="form-group">
+              <label class="form-label" for="{{ form.customer_phone.id_for_label }}">Mobile Number *</label>
+              {{ form.customer_phone }}
+              {% if form.customer_phone.errors %}<small style="color:var(--red-accent)">{{ form.customer_phone.errors.0 }}</small>{% endif %}
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="{{ form.delivery_address.id_for_label }}">Complete Delivery Address *</label>
+              {{ form.delivery_address }}
+              {% if form.delivery_address.errors %}<small style="color:var(--red-accent)">{{ form.delivery_address.errors.0 }}</small>{% endif %}
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="{{ form.barangay.id_for_label }}">Barangay / Area *</label>
+              {{ form.barangay }}
+              {% if form.barangay.errors %}<small style="color:var(--red-accent)">{{ form.barangay.errors.0 }}</small>{% endif %}
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="{{ form.landmark.id_for_label }}">Landmark (Optional)</label>
+              {{ form.landmark }}
+              {% if form.landmark.errors %}<small style="color:var(--red-accent)">{{ form.landmark.errors.0 }}</small>{% endif %}
+            </div>
+          </div>
           <div class="form-group">
             <label class="form-label">Payment Method *</label>
             <div class="order-type-selector" id="payment-method-selector">
@@ -111,6 +133,28 @@
     radio.addEventListener('change', syncPillState);
   });
   syncPillState();
+})();
+
+// ── Delivery fields: show only when Delivery is selected ──
+(function() {
+  const deliveryFields = document.getElementById('delivery-fields');
+  const requiredFields = [
+    document.getElementById('{{ form.customer_phone.id_for_label }}'),
+    document.getElementById('{{ form.delivery_address.id_for_label }}'),
+    document.getElementById('{{ form.barangay.id_for_label }}')
+  ];
+  function syncDeliveryFields() {
+    const selected = document.querySelector('[name="order_type"]:checked');
+    const isDelivery = selected && selected.value === 'delivery';
+    if (deliveryFields) deliveryFields.style.display = isDelivery ? 'block' : 'none';
+    requiredFields.forEach(field => {
+      if (field) field.required = isDelivery;
+    });
+  }
+  document.querySelectorAll('[name="order_type"]').forEach(r =>
+    r.addEventListener('change', syncDeliveryFields)
+  );
+  syncDeliveryFields();
 })();
 
 // ── Payment method hint ──

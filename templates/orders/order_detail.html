@@ -97,6 +97,11 @@
           {% include "partials/info_row.html" with label="Customer" value=order.customer_name %}
           {% if order.customer_phone %}{% include "partials/info_row.html" with label="Phone" value=order.customer_phone %}{% endif %}
           {% include "partials/info_row.html" with label="Type" value=order.get_order_type_display %}
+          {% if order.order_type == 'delivery' %}
+            {% if order.delivery_address %}{% include "partials/info_row.html" with label="Delivery Address" value=order.delivery_address %}{% endif %}
+            {% if order.barangay %}{% include "partials/info_row.html" with label="Barangay / Area" value=order.barangay %}{% endif %}
+            {% if order.landmark %}{% include "partials/info_row.html" with label="Landmark" value=order.landmark %}{% endif %}
+          {% endif %}
           {% if order.table_number %}{% include "partials/info_row.html" with label="Table" value=order.table_number %}{% endif %}
           {% if order.notes %}
           <div class="order-notes-highlight">

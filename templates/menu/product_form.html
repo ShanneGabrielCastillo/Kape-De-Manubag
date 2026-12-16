@@ -335,49 +335,13 @@
         <div class="pf-toggles-list">
 
           {# Has Sizes ─────────────────────────────────────────────────── #}
-          <div class="pf-toggle-row">
-            <div class="pf-toggle-info">
-              <span class="pf-toggle-title">Has Sizes</span>
-              <span class="pf-toggle-desc">Offer Small, Medium, and Large variants on the customer menu and POS. Enables the medium and large price fields above.</span>
-            </div>
-            <label class="pf-toggle-switch" for="{{ form.has_sizes.id_for_label }}"
-                   aria-label="Has Sizes">
-              {{ form.has_sizes }}
-              <span class="pf-toggle-track" aria-hidden="true">
-                <span class="pf-toggle-thumb"></span>
-              </span>
-            </label>
-          </div>
+          {% include "partials/toggle_switch.html" with field=form.has_sizes title="Has Sizes" desc="Offer Small, Medium, and Large variants on the customer menu and POS. Enables the medium and large price fields above." %}
 
           {# Is Available ──────────────────────────────────────────────── #}
-          <div class="pf-toggle-row">
-            <div class="pf-toggle-info">
-              <span class="pf-toggle-title">Is Available</span>
-              <span class="pf-toggle-desc">When enabled, this product is visible and orderable on the customer menu and POS. Disable to temporarily hide it without deactivating the product.</span>
-            </div>
-            <label class="pf-toggle-switch" for="{{ form.is_available.id_for_label }}"
-                   aria-label="Is Available">
-              {{ form.is_available }}
-              <span class="pf-toggle-track" aria-hidden="true">
-                <span class="pf-toggle-thumb"></span>
-              </span>
-            </label>
-          </div>
+          {% include "partials/toggle_switch.html" with field=form.is_available title="Is Available" desc="When enabled, this product is visible and orderable on the customer menu and POS. Disable to temporarily hide it without deactivating the product." %}
 
           {# Is Featured ───────────────────────────────────────────────── #}
-          <div class="pf-toggle-row">
-            <div class="pf-toggle-info">
-              <span class="pf-toggle-title">Is Featured</span>
-              <span class="pf-toggle-desc">Featured products are highlighted in the customer menu and may appear in promotional displays.</span>
-            </div>
-            <label class="pf-toggle-switch" for="{{ form.is_featured.id_for_label }}"
-                   aria-label="Is Featured">
-              {{ form.is_featured }}
-              <span class="pf-toggle-track" aria-hidden="true">
-                <span class="pf-toggle-thumb"></span>
-              </span>
-            </label>
-          </div>
+          {% include "partials/toggle_switch.html" with field=form.is_featured title="Is Featured" desc="Featured products are highlighted in the customer menu and may appear in promotional displays." %}
 
         </div>{# /.pf-toggles-list #}
       </div>{# /.pf-section__body #}

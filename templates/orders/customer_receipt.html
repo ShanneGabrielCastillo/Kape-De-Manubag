@@ -204,6 +204,32 @@
       <span class="receipt-info-label">Order Type</span>
       <span class="receipt-info-value">{{ order.get_order_type_display }}</span>
     </div>
+    {% if order.order_type == 'delivery' %}
+      {% if order.customer_phone %}
+      <div class="receipt-info-row">
+        <span class="receipt-info-label">Mobile</span>
+        <span class="receipt-info-value">{{ order.customer_phone }}</span>
+      </div>
+      {% endif %}
+      {% if order.delivery_address %}
+      <div class="receipt-info-row">
+        <span class="receipt-info-label">Delivery Address</span>
+        <span class="receipt-info-value">{{ order.delivery_address }}</span>
+      </div>
+      {% endif %}
+      {% if order.barangay %}
+      <div class="receipt-info-row">
+        <span class="receipt-info-label">Barangay / Area</span>
+        <span class="receipt-info-value">{{ order.barangay }}</span>
+      </div>
+      {% endif %}
+      {% if order.landmark %}
+      <div class="receipt-info-row">
+        <span class="receipt-info-label">Landmark</span>
+        <span class="receipt-info-value">{{ order.landmark }}</span>
+      </div>
+      {% endif %}
+    {% endif %}
     {% if order.table_number %}
     <div class="receipt-info-row">
       <span class="receipt-info-label">Table</span>

@@ -196,6 +196,8 @@ def calculate_packaging_fee(order):
     global setting for a historical order.
     """
     if order.order_type != 'takeout':
+        # Dine-in never pays the takeout fee. Delivery packaging fee policy is
+        # unresolved; Phase 1 keeps delivery at ₱0.00 rather than guessing.
         return Decimal('0.00')
 
     items = list(order.items.all())

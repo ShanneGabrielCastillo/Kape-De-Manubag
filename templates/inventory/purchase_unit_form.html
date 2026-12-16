@@ -104,17 +104,8 @@
         {% endif %}
       </div>
 
-      {# Active checkbox ────────────────────────────────────────────────────── #}
-      <div class="form-group" style="display:flex;align-items:center;gap:.5rem">
-        {{ form.is_active }}
-        <label for="{{ form.is_active.id_for_label }}" style="margin:0;cursor:pointer">
-          {{ form.is_active.label }}
-        </label>
-        {% if form.is_active.errors %}
-          <p class="pf-field-error" role="alert">{{ form.is_active.errors.0 }}</p>
-        {% endif %}
-      </div>
-      <p class="pf-help-text" style="margin-top:-8px">{{ form.is_active.help_text }}</p>
+      {# Active toggle ──────────────────────────────────────────────────────── #}
+      {% include "partials/toggle_switch.html" with field=form.is_active %}
 
       {# Submit row ────────────────────────────────────────────────────────── #}
       <div style="display:flex;gap:.75rem;margin-top:24px;flex-wrap:wrap">

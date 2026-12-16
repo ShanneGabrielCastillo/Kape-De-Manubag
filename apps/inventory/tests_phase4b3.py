@@ -600,7 +600,7 @@ class ResolvePlanDraftRetiredProfileTests(TestCase):
 
     def test_draft_profile_on_rule_raises_inactive_item_error(self):
         """Rule pointing at a draft profile → InactiveItemError (profile not approved)."""
-        prod = self._setup_with_profile_status('draft')
+        prod = self._setup_with_profile_status('pending')
         with self.assertRaises(InactiveItemError):
             resolve_plan(prod.pk, 'none', 'takeout')
 

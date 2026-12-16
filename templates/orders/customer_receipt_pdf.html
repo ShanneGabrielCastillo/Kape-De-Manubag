@@ -176,6 +176,32 @@
         <td class="label">Order Type</td>
         <td class="value">{{ order.get_order_type_display }}</td>
       </tr>
+      {% if order.order_type == 'delivery' %}
+        {% if order.customer_phone %}
+        <tr>
+          <td class="label">Mobile</td>
+          <td class="value">{{ order.customer_phone }}</td>
+        </tr>
+        {% endif %}
+        {% if order.delivery_address %}
+        <tr>
+          <td class="label">Delivery Address</td>
+          <td class="value">{{ order.delivery_address }}</td>
+        </tr>
+        {% endif %}
+        {% if order.barangay %}
+        <tr>
+          <td class="label">Barangay / Area</td>
+          <td class="value">{{ order.barangay }}</td>
+        </tr>
+        {% endif %}
+        {% if order.landmark %}
+        <tr>
+          <td class="label">Landmark</td>
+          <td class="value">{{ order.landmark }}</td>
+        </tr>
+        {% endif %}
+      {% endif %}
       {% if order.table_number %}
       <tr>
         <td class="label">Table</td>

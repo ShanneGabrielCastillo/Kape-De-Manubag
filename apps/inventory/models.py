@@ -1189,8 +1189,7 @@ class PackagingProfile(models.Model):
     medium takeout drinks use the same lid and cup profile). Each product
     is linked to a profile through ProductPackagingRule.
 
-    Lifecycle mirrors Recipe (§D.4):
-      draft    — work in progress; cannot be pointed to by a rule.
+    Lifecycle:
       pending  — submitted by a Cashier; waiting for Owner approval. No rule
                  may reference it.
       approved — live and immutable; rules may reference it.
@@ -1212,14 +1211,11 @@ class PackagingProfile(models.Model):
     """
 
     # ── Status ────────────────────────────────────────────────────────────────
-    # Same four statuses as Recipe: draft, pending ("Needs Approval"),
-    # approved, retired.
-    STATUS_DRAFT    = 'draft'
+    # pending ("Needs Approval"), approved, retired.
     STATUS_PENDING  = 'pending'
     STATUS_APPROVED = 'approved'
     STATUS_RETIRED  = 'retired'
     STATUS_CHOICES = [
-        (STATUS_DRAFT,    'Draft'),
         (STATUS_PENDING,  'Needs Approval'),
         (STATUS_APPROVED, 'Approved'),
         (STATUS_RETIRED,  'Retired'),
@@ -1237,11 +1233,10 @@ class PackagingProfile(models.Model):
     status = models.CharField(
         max_length=10,
         choices=STATUS_CHOICES,
-        default=STATUS_DRAFT,
+        default=STATUS_PENDING,
         help_text=(
-            'Draft: editable work in progress. Needs Approval: submitted by a '
-            'Cashier, waiting for the Owner. Approved: live and immutable. '
-            'Retired: superseded.'
+            'Needs Approval: submitted by a Cashier, waiting for the Owner. '
+            'Approved: live and immutable. Retired: superseded.'
         ),
     )
     revision = models.PositiveIntegerField(
@@ -1261,7 +1256,7 @@ class PackagingProfile(models.Model):
     )
     approved_at = models.DateTimeField(
         null=True, blank=True,
-        help_text='When this profile was approved. Null for drafts and retired profiles.',
+        help_text='When this profile was approved. Null for profiles that need approval and retired profiles.',
     )
     approval_note = models.TextField(
         blank=True, default='',
@@ -1320,7 +1315,7 @@ class PackagingProfile(models.Model):
             # ── pp_status_valid ───────────────────────────────────────────────
             models.CheckConstraint(
                 **_check(condition=Q(
-                    status__in=['draft', 'pending', 'approved', 'retired']
+                    status__in=['pending', 'approved', 'retired']
                 )),
                 name='pp_status_valid',
             ),
@@ -1358,7 +1353,7 @@ class PackagingProfileItem(models.Model):
     'packaging'. Ingredient materials are handled separately through
     RecipeItem. The DB cannot express this cross-table rule.
 
-    Only drafts can be edited or deleted (same immutability contract as
+    Only profiles that need approval can be edited or deleted (same immutability contract as
     RecipeItem on an approved Recipe).
     """
 
@@ -1366,7 +1361,7 @@ class PackagingProfileItem(models.Model):
         PackagingProfile,
         on_delete=models.CASCADE,
         related_name='items',
-        help_text='The parent packaging profile. Only draft profiles can have items edited.',
+        help_text='The parent packaging profile. Only profiles that need approval can have items edited.',
     )
     inventory_item = models.ForeignKey(
         InventoryItem,
@@ -1605,4 +1600,235 @@ class ProductPackagingRule(models.Model):
         return (
             f'ProductPackagingRule({self.product_id}, {self.size}, '
             f'{self.order_type}, {outcome})'
+        )
+
+
+# ── PackagingRuleSubmission ───────────────────────────────────────────────────
+
+class PackagingRuleSubmission(models.Model):
+    """A Cashier's proposed Packaging Rule, waiting for Owner approval.
+
+    ProductPackagingRule has a unique constraint on
+    (product, size, order_type), so a proposed change cannot live in that
+    table next to the live rule.  It is stored here instead.  A submission
+    never affects order processing: resolve_plan() reads only
+    ProductPackagingRule, so only an approved submission (which writes the
+    active rule) can change what an order uses.
+
+    Lifecycle:
+      pending  — submitted by a Cashier, waiting for Owner/Admin review.
+                 Never used for order placement.
+      approved — reviewed and applied by the Owner.  For a new rule, the
+                 active ProductPackagingRule was created; for an edit, the
+                 existing active rule was updated.  A submission is never
+                 applied to the active rule at any other time.
+      rejected — reviewed and refused by the Owner.  Kept for history; the
+                 existing active rule is unchanged.
+
+    ``target_rule`` is set when the submission proposes a change to an
+    existing active rule, and null for a new rule.
+
+    Guard against ambiguous approvals: at most one pending submission per
+    (product, size, order_type) combination, and at most one pending
+    submission per target rule (both partial unique constraints below).
+    """
+
+    STATUS_PENDING  = 'pending'
+    STATUS_APPROVED = 'approved'
+    STATUS_REJECTED = 'rejected'
+    STATUS_CHOICES = [
+        (STATUS_PENDING,  'Needs Approval'),
+        (STATUS_APPROVED, 'Approved'),
+        (STATUS_REJECTED, 'Rejected'),
+    ]
+
+    # Same vocabularies as ProductPackagingRule.
+    SIZE_CHOICES       = ProductPackagingRule.SIZE_CHOICES
+    ORDER_TYPE_CHOICES = ProductPackagingRule.ORDER_TYPE_CHOICES
+
+    # ── Proposed configuration ────────────────────────────────────────────────
+    product = models.ForeignKey(
+        'menu.Product',
+        on_delete=models.PROTECT,
+        related_name='packaging_rule_submissions',
+        help_text='The product the proposed rule applies to.',
+    )
+    size = models.CharField(max_length=10, choices=ProductPackagingRule.SIZE_CHOICES)
+    order_type = models.CharField(
+        max_length=10, choices=ProductPackagingRule.ORDER_TYPE_CHOICES,
+    )
+    profile = models.ForeignKey(
+        PackagingProfile,
+        on_delete=models.PROTECT,
+        null=True, blank=True,
+        related_name='rule_submissions',
+        help_text=(
+            'Proposed packaging profile. Must be approved when the submission '
+            'is approved. Null when no_packaging is True.'
+        ),
+    )
+    no_packaging = models.BooleanField(
+        default=False,
+        help_text='When True, the proposed rule requires no packaging.',
+    )
+
+    # ── What the submission changes ───────────────────────────────────────────
+    target_rule = models.ForeignKey(
+        ProductPackagingRule,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='submissions',
+        help_text=(
+            'The active rule this submission proposes to change. '
+            'Null when the submission proposes a new rule.'
+        ),
+    )
+
+    # ── Status and review metadata ────────────────────────────────────────────
+    status = models.CharField(
+        max_length=10,
+        choices=STATUS_CHOICES,
+        default=STATUS_PENDING,
+    )
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='submitted_packaging_rules',
+        help_text='Staff member who submitted the proposal.',
+    )
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='reviewed_packaging_rules',
+        help_text='Owner/Admin who approved or rejected the proposal.',
+    )
+    reviewed_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text='When the proposal was approved or rejected.',
+    )
+    review_note = models.TextField(
+        blank=True, default='',
+        help_text='Optional note from the reviewer.',
+    )
+
+    # ── Final approved values (Edit & Approve) ────────────────────────────────
+    # The fields above always keep the Cashier's original proposal unchanged.
+    # The Owner may correct the configuration while approving; the values that
+    # were actually applied to the active rule are recorded here.  They stay
+    # empty while the submission is pending, and for a plain Approve they equal
+    # the proposed values.
+    final_product = models.ForeignKey(
+        'menu.Product',
+        on_delete=models.PROTECT,
+        null=True, blank=True,
+        related_name='final_packaging_rule_submissions',
+        help_text='Product that was actually written when the proposal was approved.',
+    )
+    final_size = models.CharField(
+        max_length=10, choices=ProductPackagingRule.SIZE_CHOICES,
+        blank=True, default='',
+        help_text='Size that was actually written when the proposal was approved.',
+    )
+    final_order_type = models.CharField(
+        max_length=10, choices=ProductPackagingRule.ORDER_TYPE_CHOICES,
+        blank=True, default='',
+        help_text='Order type that was actually written when the proposal was approved.',
+    )
+    final_profile = models.ForeignKey(
+        PackagingProfile,
+        on_delete=models.PROTECT,
+        null=True, blank=True,
+        related_name='final_rule_submissions',
+        help_text='Packaging profile that was actually written when the proposal was approved.',
+    )
+    final_no_packaging = models.BooleanField(
+        null=True, blank=True,
+        help_text='No-packaging outcome that was actually written when the proposal was approved.',
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-submitted_at', '-pk']
+        indexes = [
+            models.Index(fields=['status'], name='idx_pprs_status'),
+            models.Index(
+                fields=['product', 'size', 'order_type'],
+                name='idx_pprs_product_size_otype',
+            ),
+        ]
+        constraints = [
+            # ── pprs_one_pending_combination ─────────────────────────────────
+            # One pending proposal per (product, size, order_type), so two
+            # cashiers cannot create conflicting proposals for one combination.
+            models.UniqueConstraint(
+                fields=['product', 'size', 'order_type'],
+                condition=Q(status='pending'),
+                name='pprs_one_pending_combination',
+                violation_error_message=(
+                    'A pending packaging rule proposal for this '
+                    'product/size/order_type already exists. '
+                    'Wait for the Owner to review it first.'
+                ),
+            ),
+            # ── pprs_one_pending_per_rule ────────────────────────────────────
+            # One pending proposal per active rule, so approving one proposal
+            # cannot silently overwrite a newer approved configuration.
+            models.UniqueConstraint(
+                fields=['target_rule'],
+                condition=Q(status='pending', target_rule__isnull=False),
+                name='pprs_one_pending_per_rule',
+                violation_error_message=(
+                    'A pending proposal for this packaging rule already exists. '
+                    'Wait for the Owner to review it first.'
+                ),
+            ),
+            # ── pprs_profile_xor_none ────────────────────────────────────────
+            models.CheckConstraint(
+                **_check(
+                    condition=(
+                        Q(profile__isnull=False, no_packaging=False)
+                        | Q(profile__isnull=True, no_packaging=True)
+                    ),
+                ),
+                name='pprs_profile_xor_none',
+            ),
+            # ── pprs_status_valid ────────────────────────────────────────────
+            models.CheckConstraint(
+                **_check(condition=Q(status__in=['pending', 'approved', 'rejected'])),
+                name='pprs_status_valid',
+            ),
+            # ── pprs_size_valid ──────────────────────────────────────────────
+            models.CheckConstraint(
+                **_check(condition=Q(size__in=['none', 'small', 'medium', 'large', 'hot'])),
+                name='pprs_size_valid',
+            ),
+            # ── pprs_order_type_valid ────────────────────────────────────────
+            models.CheckConstraint(
+                **_check(condition=Q(order_type__in=['dine_in', 'takeout'])),
+                name='pprs_order_type_valid',
+            ),
+            # ── pprs_reviewed_has_review ─────────────────────────────────────
+            # A reviewed proposal must record when it was reviewed.
+            models.CheckConstraint(
+                **_check(
+                    condition=Q(status='pending') | Q(reviewed_at__isnull=False),
+                ),
+                name='pprs_reviewed_has_review',
+            ),
+        ]
+
+    @property
+    def is_edit(self):
+        """True when this submission proposes a change to an existing rule."""
+        return self.target_rule_id is not None
+
+    def __str__(self):
+        return (
+            f'PackagingRuleSubmission({self.product_id}, {self.size}, '
+            f'{self.order_type}, {self.status})'
         )

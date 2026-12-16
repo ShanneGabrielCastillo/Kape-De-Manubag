@@ -325,7 +325,7 @@ class InventoryItemAdminBaseUnitDependencyTests(_AdminTestCase):
     def test_base_unit_locked_by_packaging_profile_item(self):
         item = _item(name='Guard Packaging Item', base_unit='pcs',
                      item_type=InventoryItem.ITEM_TYPE_PACKAGING)
-        profile = _packaging_profile(status=PackagingProfile.STATUS_DRAFT)
+        profile = _packaging_profile(status=PackagingProfile.STATUS_PENDING)
         PackagingProfileItem.objects.create(
             profile=profile, inventory_item=item, quantity=Decimal('1.000'))
 

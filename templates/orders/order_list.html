@@ -794,7 +794,7 @@ RealtimeConnection.on('new_order', function(order) {
     row.dataset.orderId      = order.order_id;
     row.dataset.orderNumber  = order.order_number  || '';
     row.dataset.customer     = order.customer_name || '';
-    row.dataset.orderType    = order.order_type    || '';
+    row.dataset.orderType    = order.order_type_display || order.order_type || '';
     row.dataset.itemCount    = order.item_count    != null ? order.item_count : '—';
     row.dataset.total        = order.total != null ? `₱${Number(order.total).toFixed(2)}` : '—';
     row.dataset.totalRaw     = order.total         || '0';
@@ -886,7 +886,7 @@ RealtimeConnection.on('new_order', function(order) {
     row.innerHTML = `
       <td><a href="${detailUrl}" class="order-num-link">${escHtml(order.order_number)}</a></td>
       <td>${escHtml(order.customer_name)}</td>
-      <td><div>${escHtml(order.order_type)}</div></td>
+      <td><div>${escHtml(order.order_type_display || order.order_type)}</div></td>
       <td>${itemCountDisplay}</td>
       <td style="font-weight:700">₱${Number(order.total).toFixed(2)}</td>
       <td>${statusCellHtml}</td>
@@ -1109,7 +1109,7 @@ RealtimeConnection.on('gcash_submitted', function(data) {
 (function () {
 
   // Order-type icons
-  const TYPE_ICONS = { 'Dine-In': '🍽️', 'Take-Out': '🥡' };
+  const TYPE_ICONS = { 'Dine-In': '🍽️', 'Take-Out': '🥡', 'Delivery': '🛵' };
 
   // Status dot colours (matches CSS badge colours)
   const STATUS_DOT = {

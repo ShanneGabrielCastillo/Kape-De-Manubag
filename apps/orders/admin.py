@@ -29,7 +29,8 @@ _ORDER_READONLY_BASE = [
     'gcash_proof',
 ]
 _ORDER_READONLY_TERMINAL = [
-    'order_number', 'customer_name', 'customer_phone', 'table_number',
+    'order_number', 'customer_name', 'customer_phone',
+    'delivery_address', 'barangay', 'landmark', 'table_number',
     'order_type', 'status', 'notes',
     'subtotal', 'discount', 'packaging_fee', 'total',
     'is_paid', 'paid_at', 'payment_method', 'amount_paid', 'change_amount',

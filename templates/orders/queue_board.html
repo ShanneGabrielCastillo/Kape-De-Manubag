@@ -318,7 +318,7 @@
         <div class="order-tile preparing-tile">
           <div class="tile-number">#{{ order.queue_number }}</div>
           <div class="tile-name">{{ order.customer_name|truncatechars:12 }}</div>
-          <div class="tile-type">{% if order.order_type == 'dine_in' %}Dine-In{% else %}Take-Out{% endif %}</div>
+          <div class="tile-type">{{ order.get_order_type_display }}</div>
         </div>
         {% empty %}
         <div class="empty-state"><div class="empty-icon"><i data-lucide="cooking-pot" class="action-icon" aria-hidden="true"></i></div><p>No orders preparing</p></div>
@@ -337,7 +337,7 @@
         <div class="order-tile ready-tile">
           <div class="tile-number">#{{ order.queue_number }}</div>
           <div class="tile-name">{{ order.customer_name|truncatechars:12 }}</div>
-          <div class="tile-type">{% if order.order_type == 'dine_in' %}Dine-In{% else %}Take-Out{% endif %}</div>
+          <div class="tile-type">{{ order.get_order_type_display }}</div>
         </div>
         {% empty %}
         <div class="empty-state"><div class="empty-icon"><i data-lucide="circle-check" class="action-icon" aria-hidden="true"></i></div><p>No orders ready for pickup</p></div>

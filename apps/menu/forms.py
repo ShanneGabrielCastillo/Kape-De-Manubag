@@ -218,6 +218,9 @@ class ProductForm(forms.ModelForm):
             'takeout_packaging_fee': _price_input(),
             'stock_quantity': _stock_input(),
             'low_stock_threshold': _stock_input(),
+            'has_sizes': forms.CheckboxInput(attrs={'role': 'switch'}),
+            'is_available': forms.CheckboxInput(attrs={'role': 'switch'}),
+            'is_featured': forms.CheckboxInput(attrs={'role': 'switch'}),
         }
 
 
@@ -250,7 +253,8 @@ class CategoryForm(forms.ModelForm):
         widgets = {
             'name':        forms.TextInput(attrs={'class': 'form-control'}),
             'icon':        forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Emoji icon'}),
-            'description': forms.Textarea(attrs={'class': 'form-control', 'rows': 2}),
+                        'description':   forms.Textarea(attrs={'class': 'form-control', 'rows': 2}),
+            'is_active':     forms.CheckboxInput(attrs={'role': 'switch'}),
         }
 
     def save(self, commit=True):

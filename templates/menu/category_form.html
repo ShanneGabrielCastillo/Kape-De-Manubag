@@ -150,22 +150,7 @@
         <div class="pf-toggles-list">
 
           {# Is Active ─────────────────────────────────────────────────── #}
-          <div class="pf-toggle-row">
-            <div class="pf-toggle-info">
-              <span class="pf-toggle-title">Is Active</span>
-              <span class="pf-toggle-desc">
-                Active categories and their products are visible on the customer menu and the POS.
-                Deactivating hides the entire category without deleting any data.
-              </span>
-            </div>
-            <label class="pf-toggle-switch" for="{{ form.is_active.id_for_label }}"
-                   aria-label="Is Active">
-              {{ form.is_active }}
-              <span class="pf-toggle-track" aria-hidden="true">
-                <span class="pf-toggle-thumb"></span>
-              </span>
-            </label>
-          </div>
+          {% include "partials/toggle_switch.html" with field=form.is_active title="Is Active" desc="Active categories and their products are visible on the customer menu and the POS. Deactivating hides the entire category without deleting any data." %}
 
         </div>
       </div>{# /.pf-section__body #}
