@@ -1,0 +1,151 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Delivery Quotation — {{ order.order_number }} — Kape De Manubag</title>
+  <link rel="icon" type="image/svg+xml" href="{% static 'images/favicon.svg' %}">
+  <link rel="stylesheet" href="{% static 'css/main.css' %}">
+  <link rel="stylesheet" href="{% static 'css/mobile-design-system.css' %}">
+  <link rel="stylesheet" href="{% static 'css/responsive.css' %}">
+  <style>
+    body { background: var(--cream-light); }
+    .quotation-page { max-width: 560px; margin: 0 auto; padding: 20px 16px 60px; }
+    .quotation-card { background: #fff; border-radius: 14px; box-shadow: 0 2px 12px rgba(0,0,0,.08); padding: 18px 20px; margin-bottom: 14px; }
+    .quotation-label { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #999; margin-bottom: 8px; }
+    .quotation-fee { font-size: 2rem; font-weight: 700; color: var(--caramel); }
+    .quotation-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 0.9rem; }
+    .quotation-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+    .badge-quoted { background: #fff3cd; color: #856404; }
+    .badge-approved { background: #d1e7dd; color: #0f5132; }
+    .badge-rejected { background: #f8d7da; color: #842029; }
+    .badge-superseded { background: #e2e3e5; color: #41464b; }
+    .message { border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 0.9rem; background: #eef2ff; }
+    .message.error { background: #fee2e2; color: #991b1b; }
+    .message.success { background: #d1e7dd; color: #0f5132; }
+  </style>
+</head>
+<body>
+<nav style="background:var(--brown-dark);padding:0 20px;display:flex;align-items:center;justify-content:space-between;height:52px">
+  <span style="font-family:'Playfair Display',serif;font-weight:700;color:var(--gold);font-size:1rem">☕ Kape De Manubag</span>
+  <a href="{% url 'orders:order_tracker' order.tracking_token %}" style="color:rgba(255,255,255,0.75);font-size:0.85rem;text-decoration:none">Track Order</a>
+</nav>
+
+<div class="quotation-page">
+  <div style="margin-bottom:16px">
+    <h1 style="font-family:'Playfair Display',serif;color:var(--brown-dark);margin:0 0 4px">Delivery Quotation</h1>
+    <div style="color:#777;font-size:0.9rem">Order {{ order.order_number }} — {{ order.customer_name }}</div>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+    <div class="message {{ message.tags }}">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  <div class="quotation-card">
+    <div class="quotation-label">Delivery Information</div>
+    <div class="quotation-row"><span>Deliver to</span><span>{{ order.delivery_address|default:"—" }}</span></div>
+    <div class="quotation-row"><span>Barangay / Area</span><span>{{ order.barangay|default:"—" }}</span></div>
+    {% if order.landmark %}<div class="quotation-row"><span>Landmark</span><span>{{ order.landmark }}</span></div>{% endif %}
+    <div class="quotation-row"><span>Payment Method</span><span>{{ order.get_payment_method_display }}</span></div>
+    {% if order.order_type == 'delivery' and order.payment_method == 'cash' %}
+    <div class="quotation-row"><span>Payment</span><span>Cash on Delivery</span></div>
+    {% endif %}
+    <div class="quotation-row"><span>Current Order Total</span><span>₱{{ order.total|floatformat:2 }}</span></div>
+    {% if order.delivery_fee and order.delivery_fee > 0 %}
+    <div class="quotation-row"><span>Approved Delivery Fee</span><span>₱{{ order.delivery_fee|floatformat:2 }}</span></div>
+    {% endif %}
+  </div>
+
+  <div class="quotation-card" id="current-quotation">
+    <div class="quotation-label">Current Quotation</div>
+    {% if current_quotation %}
+      <div class="quotation-fee">₱{{ current_quotation.quoted_fee|floatformat:2 }}</div>
+      <div style="margin:6px 0 10px">
+        <span class="badge badge-{{ current_quotation.status }}">{{ current_quotation.get_status_display }}</span>
+        <span style="color:#777;font-size:0.85rem;margin-left:6px">Version {{ current_quotation.version }}</span>
+      </div>
+      {% if current_quotation.zone_name_snapshot %}
+      <div class="quotation-row"><span>Delivery Zone</span><span>{{ current_quotation.zone_name_snapshot }}</span></div>
+      {% endif %}
+      {% if current_quotation.zone_area_snapshot %}
+      <div class="quotation-row"><span>Area</span><span>{{ current_quotation.zone_area_snapshot }}</span></div>
+      {% endif %}
+      {% if current_quotation.adjustment_reason %}
+      <div class="quotation-row"><span>Reason</span><span>{{ current_quotation.adjustment_reason }}</span></div>
+      {% endif %}
+      {% if current_quotation.status == 'quoted' %}
+      <p style="color:#555;font-size:0.88rem;margin:12px 0">
+        Please accept this delivery quotation before payment or staff confirmation.
+      </p>
+      {% if can_respond %}
+      <div class="quotation-actions">
+        <form method="post" action="{% url 'orders:customer_delivery_quotation_accept' order.tracking_token %}">
+          {% csrf_token %}
+          <input type="hidden" name="quotation_version" value="{{ current_quotation.version }}">
+          <button type="submit" class="btn btn-primary">Accept Quotation</button>
+        </form>
+        <form method="post" action="{% url 'orders:customer_delivery_quotation_reject' order.tracking_token %}">
+          {% csrf_token %}
+          <input type="hidden" name="quotation_version" value="{{ current_quotation.version }}">
+          <button type="submit" class="btn btn-outline">Reject Quotation</button>
+        </form>
+      </div>
+      {% endif %}
+      {% elif current_quotation.status == 'approved' %}
+      <p style="color:#0f5132;font-size:0.88rem;margin:12px 0">Quotation approved. Your order is awaiting staff delivery confirmation.</p>
+      {% elif current_quotation.status == 'rejected' %}
+      <p style="color:#842029;font-size:0.88rem;margin:12px 0">Quotation rejected. Staff will review and may send a new quotation.</p>
+      {% endif %}
+    {% else %}
+      <div style="color:#777">No quotation has been created yet. Staff will review your delivery details and send a quotation.</div>
+    {% endif %}
+
+    {% if order.payment_method == 'cash' and order.order_type == 'delivery' %}
+      <div style="background:#fff8e1;border-radius:8px;padding:10px 12px;margin-top:12px;font-size:0.85rem;color:#856404">
+        Cash on Delivery: please prepare ₱{{ order.total|floatformat:2 }} for the rider. Payment is collected upon delivery.
+      </div>
+    {% elif order.payment_method == 'gcash' and order.order_type == 'delivery' %}
+      <div style="margin-top:12px">
+        {% if approved_quotation %}
+          <a href="{% url 'orders:payment_waiting' order.tracking_token %}" class="btn btn-primary">Continue to GCash Payment</a>
+        {% elif order.gcash_status == 'verified' %}
+          <div style="color:#0f5132;font-size:0.88rem">GCash payment verified. Waiting for staff delivery confirmation.</div>
+        {% else %}
+          <div style="color:#777;font-size:0.88rem">GCash payment is available after you accept the quotation.</div>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+
+  {% if quotations %}
+  <div class="quotation-card">
+    <div class="quotation-label">Quotation History</div>
+    {% for quotation in quotations %}
+    <div style="border-bottom:1px solid #f0f0f0;padding:8px 0">
+      <div style="display:flex;justify-content:space-between">
+        <span style="font-weight:700">Version {{ quotation.version }}</span>
+        <span class="badge badge-{{ quotation.status }}">{{ quotation.get_status_display }}</span>
+      </div>
+      <div style="color:#777;font-size:0.85rem">
+        ₱{{ quotation.quoted_fee|floatformat:2 }} · {{ quotation.created_at|date:"M d, Y g:i A" }}
+        {% if quotation.approved_at %} · approved {{ quotation.approved_at|date:"M d, Y g:i A" }}{% endif %}
+        {% if quotation.rejected_at %} · rejected {{ quotation.rejected_at|date:"M d, Y g:i A" }}{% endif %}
+      </div>
+      {% if quotation.adjustment_reason %}<div style="color:#777;font-size:0.82rem">{{ quotation.adjustment_reason }}</div>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <div style="display:flex;gap:10px;flex-wrap:wrap">
+    <a href="{% url 'orders:order_tracker' order.tracking_token %}" class="btn btn-outline">Track Order</a>
+    {% if order.payment_method == 'gcash' and approved_quotation %}
+    <a href="{% url 'orders:payment_waiting' order.tracking_token %}" class="btn btn-outline">Payment Page</a>
+    {% endif %}
+  </div>
+</div>
+</body>
+</html>

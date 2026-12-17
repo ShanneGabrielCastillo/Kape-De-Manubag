@@ -22,6 +22,12 @@ _TERMINAL_STATUSES = frozenset({'completed', 'cancelled'})
 _ORDER_READONLY_BASE = [
     'order_number', 'created_at', 'cancelled_at', 'stock_deducted',
     'request_token', 'tracking_token',
+    # Delivery zone snapshots and fee fields are written only by the delivery
+    # workflow (Phase 2 stores them for future use).
+    'delivery_zone', 'delivery_zone_name', 'delivery_zone_area',
+    'quoted_delivery_fee', 'delivery_fee', 'delivery_fee_adjusted_by',
+    'delivery_fee_adjustment_reason',
+    'delivery_confirmed_at', 'delivery_confirmed_by',
     # The GCash screenshot is evidence attached to the payment.  It is
     # viewable here (the widget renders a link) but never replaceable or
     # removable through the admin form -- only the customer submission flow
@@ -31,6 +37,10 @@ _ORDER_READONLY_BASE = [
 _ORDER_READONLY_TERMINAL = [
     'order_number', 'customer_name', 'customer_phone',
     'delivery_address', 'barangay', 'landmark', 'table_number',
+    'delivery_zone', 'delivery_zone_name', 'delivery_zone_area',
+    'quoted_delivery_fee', 'delivery_fee', 'delivery_fee_adjusted_by',
+    'delivery_fee_adjustment_reason',
+    'delivery_confirmed_at', 'delivery_confirmed_by',
     'order_type', 'status', 'notes',
     'subtotal', 'discount', 'packaging_fee', 'total',
     'is_paid', 'paid_at', 'payment_method', 'amount_paid', 'change_amount',

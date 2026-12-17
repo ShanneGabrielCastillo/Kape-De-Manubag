@@ -12,15 +12,16 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
+from django.core.exceptions import ValidationError
 from django.http import Http404, JsonResponse
 from django.views.decorators.http import require_POST, require_GET
 from django.utils import timezone
-from django.db import transaction, IntegrityError
+from django.db import connection, transaction, IntegrityError, OperationalError
 from django.db.models import Count, Q, Max
 from django.core.paginator import Paginator
 from decimal import Decimal
-from .models import Order, OrderItem, Cart, CartItem
-from .forms import CheckoutForm
+from .models import Order, OrderItem, Cart, CartItem, DeliveryZone, DeliveryQuotation
+from .forms import CheckoutForm, DeliveryZoneForm, DeliveryQuotationForm
 from apps.menu.models import Category, Product
 from apps.accounts.decorators import (
     cashier_or_admin_required,
@@ -52,6 +53,10 @@ from apps.orders.services import (
     on_status_changed,
     DispositionRequired,
     VALID_TRANSITIONS,
+    get_approved_quotation,
+    get_active_quotation,
+    delivery_confirmation_error,
+    cod_collection_error,
 )
 from apps.audit.services import log_action
 
@@ -758,8 +763,9 @@ def payment_waiting(request, tracking_token):
             Order.objects.only(
                 'order_number', 'queue_number', 'customer_name',
                 'order_type', 'table_number', 'total', 'subtotal',
-                'packaging_fee', 'status', 'is_paid', 'tracking_token',
-                'payment_method', 'gcash_status', 'created_at',
+                'packaging_fee', 'delivery_fee', 'status', 'is_paid',
+                'tracking_token', 'payment_method', 'gcash_status',
+                'delivery_confirmed_at', 'created_at',
             ),
             tracking_token=tracking_token,
         )
@@ -771,17 +777,37 @@ def payment_waiting(request, tracking_token):
     from apps.dashboard.models import GCashSettings
     gcash_settings = GCashSettings.get_settings() if order.payment_method == 'gcash' else None
     from .forms import GCashSubmissionForm
+    quotations = []
+    current_quotation = None
+    approved_quotation = None
+    if order.order_type == 'delivery':
+        quotations = list(order.quotations.order_by('version'))
+        approved_quotation = next(
+            (q for q in reversed(quotations) if q.status == 'approved'), None,
+        )
+        current_quotation = get_active_quotation(order)
+        if current_quotation is None and quotations:
+            current_quotation = quotations[-1]
+    gcash_allowed = (
+        order.order_type != 'delivery'
+        or approved_quotation is not None
+    )
     gcash_form = GCashSubmissionForm() if (
         order.payment_method == 'gcash'
         and order.gcash_status in ('none', 'rejected')
         and not order.is_paid
         and order.status == 'awaiting_payment'
+        and gcash_allowed
     ) else None
     return _no_store(render(request, 'orders/payment_waiting.html', {
         'order': order,
         'items': items,
         'gcash_settings': gcash_settings,
         'gcash_form': gcash_form,
+        'quotations': quotations,
+        'current_quotation': current_quotation,
+        'approved_quotation': approved_quotation,
+        'gcash_allowed': gcash_allowed,
     }))
 
 
@@ -797,6 +823,7 @@ def api_payment_waiting_status(request, tracking_token):
             'order_number', 'queue_number', 'customer_name',
             'order_type', 'status', 'is_paid', 'tracking_token',
             'payment_method', 'gcash_status', 'gcash_notes',
+            'total', 'delivery_fee', 'delivery_confirmed_at',
         ).get(tracking_token=tracking_token)
     except Order.DoesNotExist:
         return _poll_json({'error': 'Order not found'}, status=404)
@@ -813,6 +840,7 @@ def api_payment_waiting_status(request, tracking_token):
     ):
         gcash_rejection_note = order.gcash_notes or ''
 
+    latest_quotation = order.quotations.order_by('-version').first()
     return _poll_json({
         'order_number':      order.order_number,
         'queue_number':      order.queue_number,
@@ -821,14 +849,22 @@ def api_payment_waiting_status(request, tracking_token):
         'is_paid':           order.is_paid,
         'payment_method':    order.payment_method,
         'gcash_status':      order.gcash_status,
+        'order_type':        order.order_type,
+        'total':             str(order.total),
+        'delivery_fee':      str(order.delivery_fee),
+        'delivery_confirmed': order.delivery_confirmed_at is not None,
+        'quotation_status':  latest_quotation.status if latest_quotation else '',
+        'quotation_version': latest_quotation.version if latest_quotation else None,
+        'quotation_fee':     (
+            str(latest_quotation.quoted_fee) if latest_quotation else '0'
+        ),
         # Customer-visible rejection reason (empty unless rejected).
         'gcash_notes':       gcash_rejection_note,
-        # True once the cashier has confirmed payment (order moved to
-        # preparing or beyond). The waiting page uses this to show the
-        # "Order Received" overlay and redirect to the tracker.
+        # True once the order has entered preparation (or beyond).
         'order_accepted':    order.status not in ('awaiting_payment', 'cancelled'),
         'is_cancelled':      order.status == 'cancelled',
         'tracker_url':       f'/orders/track/{order.tracking_token}/',
+        'quotation_url':     f'/orders/track/{order.tracking_token}/quotation/',
     })
 
 
@@ -851,6 +887,18 @@ def _gcash_submission_unavailable_reason(order):
             'Cannot submit payment: this order is '
             f'{order.get_status_display().lower()}.'
         )
+    if order.order_type == 'delivery':
+        approved = get_approved_quotation(order)
+        if approved is None:
+            return (
+                'Please accept your delivery quotation before submitting '
+                'GCash payment.'
+            )
+        if order.delivery_fee != approved.quoted_fee:
+            return (
+                'The delivery fee is not yet updated from the approved '
+                'quotation. Please contact staff.'
+            )
     return None
 
 
@@ -888,6 +936,25 @@ def submit_gcash_payment(request, tracking_token):
             'success': False,
             'error': 'Payment cannot be submitted for this order at this stage.',
         }, status=400)
+
+    if order.order_type == 'delivery':
+        approved = get_approved_quotation(order)
+        if approved is None:
+            return JsonResponse({
+                'success': False,
+                'error': (
+                    'Please accept your delivery quotation before submitting '
+                    'GCash payment.'
+                ),
+            }, status=400)
+        if order.delivery_fee != approved.quoted_fee:
+            return JsonResponse({
+                'success': False,
+                'error': (
+                    'The delivery fee is not updated from the approved '
+                    'quotation yet.'
+                ),
+            }, status=400)
 
     # Idempotent: already submitted and pending — tell the customer without re-writing.
     if order.gcash_status == 'pending':
@@ -1095,6 +1162,17 @@ def _no_store(response):
     """
     response['Cache-Control'] = 'no-store'
     return response
+
+
+def _is_sqlite_lock_error(exc):
+    """Return True only for SQLite lock/busy OperationalError messages."""
+    message = str(exc).lower()
+    return connection.vendor == 'sqlite' and any(token in message for token in (
+        'database is locked',
+        'database table is locked',
+        'database is busy',
+        'sqlite_busy',
+    ))
 
 
 def _token_not_found(request):
@@ -1317,19 +1395,61 @@ def order_live_feed(request):
     })
 
 
+def _delivery_quotation_context(order, quotation_form=None):
+    """Build the delivery quotation/workflow context for the order detail page."""
+    quotations = list(
+        order.quotations.select_related('created_by', 'zone').order_by('version')
+    )
+    latest = quotations[-1] if quotations else None
+    approved_quotation = next(
+        (q for q in reversed(quotations) if q.status == 'approved'), None,
+    )
+    can_quote = (
+        order.order_type == 'delivery'
+        and order.status not in ('completed', 'cancelled')
+        and approved_quotation is None
+    )
+    confirmation_error = None
+    can_confirm = False
+    if order.order_type == 'delivery' and order.delivery_confirmed_at is None:
+        confirmation_error = delivery_confirmation_error(order)
+        can_confirm = confirmation_error is None
+    cod_error = cod_collection_error(order) if order.order_type == 'delivery' else None
+    if quotation_form is None and order.order_type == 'delivery':
+        quotation_form = DeliveryQuotationForm(
+            order=order, is_revision=latest is not None,
+        )
+    return {
+        'order': order,
+        'items': order.items.select_related('product').all(),
+        'status_choices': Order.STATUS_CHOICES,
+        'quotations': quotations,
+        'latest_quotation': latest,
+        'approved_quotation': approved_quotation,
+        'can_quote_delivery': can_quote,
+        'quotation_form': quotation_form,
+        'next_quotation_version': (latest.version + 1) if latest else 1,
+        'can_confirm_delivery': can_confirm,
+        'delivery_confirmation_error': confirmation_error,
+        'can_collect_cod': order.order_type == 'delivery' and cod_error is None,
+        'cod_collection_error': cod_error,
+    }
+
+
 @login_required
 @cashier_or_admin_required
 def order_detail(request, pk):
     # select_related preloads FK staff members shown on the page — one query.
     order = get_object_or_404(
-        Order.objects.select_related('cashier', 'gcash_verified_by'), pk=pk
+        Order.objects.select_related(
+            'cashier', 'gcash_verified_by', 'delivery_zone',
+        ),
+        pk=pk,
     )
-    items = order.items.select_related('product').all()
-    return render(request, 'orders/order_detail.html', {
-        'order': order,
-        'items': items,
-        'status_choices': Order.STATUS_CHOICES,
-    })
+    return render(
+        request, 'orders/order_detail.html',
+        _delivery_quotation_context(order),
+    )
 
 
 # ── Phase 6A: Disposition POST parsing helper ───────────────────────────────
@@ -1561,6 +1681,16 @@ def process_payment(request, pk):
             Order.objects.select_for_update(), pk=pk
         )
 
+        if order.order_type == 'delivery':
+            return JsonResponse({
+                'success': False,
+                'error': (
+                    'Delivery orders cannot use the generic payment action. '
+                    'GCash payments require an approved quotation and cashier '
+                    'verification; COD is collected upon delivery.'
+                ),
+            }, status=400)
+
         # Idempotency guard: if payment was already recorded (by a concurrent
         # request that won the lock, or a previous submission) return the
         # original result instead of writing again.
@@ -1648,6 +1778,10 @@ def process_payment(request, pk):
             # Phase 5B-3: call coordinator before persisting the new status.
             # This is a no-op in Phase 5B-3 (non-cancel); Phase 6B will add
             # consumption here.  Must be called before order.save().
+            try:
+                validate_status_transition(order.status, 'preparing', order=order)
+            except ValueError as exc:
+                return JsonResponse({'success': False, 'error': str(exc)}, status=400)
             # Persist payment fields first so the coordinator's locked read
             # sees is_paid=True (the transition guard requires it).
             order.save(update_fields=[
@@ -1725,6 +1859,16 @@ def accept_order(request, pk):
     with transaction.atomic():
         order = get_object_or_404(Order.objects.select_for_update(), pk=pk)
 
+        if order.order_type == 'delivery':
+            return JsonResponse({
+                'success': False,
+                'error': (
+                    'Delivery orders cannot be accepted through the generic '
+                    'order acceptance action. Use staff delivery confirmation '
+                    'after the customer approves the quotation.'
+                ),
+            }, status=400)
+
         # ── Guard: must be in awaiting_payment ───────────────────────────
         if order.status != 'awaiting_payment':
             return JsonResponse({
@@ -1755,6 +1899,11 @@ def accept_order(request, pk):
                     'Please process the payment first.'
                 ),
             }, status=400)
+
+        try:
+            validate_status_transition(order.status, 'preparing', order=order)
+        except ValueError as exc:
+            return JsonResponse({'success': False, 'error': str(exc)}, status=400)
 
         # All checks pass — accept the order and move it into the prep queue.
         # Phase 5B-3: call coordinator before persisting the new status.
@@ -1852,6 +2001,26 @@ def verify_gcash_payment(request, pk):
                 'error': f'Cannot verify: order status is "{order.get_status_display()}".',
             }, status=400)
 
+        is_delivery = order.order_type == 'delivery'
+        if is_delivery:
+            approved = get_approved_quotation(order)
+            if approved is None:
+                return JsonResponse({
+                    'success': False,
+                    'error': (
+                        'Cannot verify: the customer has not approved a '
+                        'delivery quotation yet.'
+                    ),
+                }, status=400)
+            if order.delivery_fee != approved.quoted_fee:
+                return JsonResponse({
+                    'success': False,
+                    'error': (
+                        'Cannot verify: the order delivery fee does not match '
+                        'the approved quotation.'
+                    ),
+                }, status=400)
+
         now = timezone.now()
 
         # Mark payment as verified + paid.
@@ -1870,20 +2039,32 @@ def verify_gcash_payment(request, pk):
         # Advance order into preparation queue (same as process_payment for Cash).
         # Phase 5B-3: call coordinator before persisting the new status.
         # No-op for non-cancel in Phase 5B-3; Phase 6B will add consumption.
+        if not is_delivery:
+            try:
+                validate_status_transition(order.status, 'preparing', order=order)
+            except ValueError as exc:
+                return JsonResponse({'success': False, 'error': str(exc)}, status=400)
+
         # Persist payment fields first so the coordinator's locked read
         # sees is_paid=True (the transition guard requires it).
         order.save(update_fields=[
             'gcash_status', 'gcash_verified_at', 'gcash_verified_by',
             'is_paid', 'paid_at', 'amount_paid', 'change_amount', 'cashier',
         ])
-        on_status_changed(order.pk, 'preparing', actor=request.user)
-        order.status = 'preparing'
-
-        order.save()
+        if not is_delivery:
+            on_status_changed(order.pk, 'preparing', actor=request.user)
+            order.status = 'preparing'
+            order.save()
 
         log_action(
             request.user, 'order.gcash_verified', order,
-            detail=f'GCash ref {order.gcash_reference} verified — order moved to Preparing.',
+            detail=(
+                f'GCash ref {order.gcash_reference} verified — '
+                + (
+                    'awaiting staff delivery confirmation.'
+                    if is_delivery else 'order moved to Preparing.'
+                )
+            ),
         )
         log_action(
             request.user, 'order.payment', order,
@@ -1897,12 +2078,13 @@ def verify_gcash_payment(request, pk):
             'is_paid':       True,
             'status':        order.status,
         })
-        rt_publish('order_accepted', {
-            'order_id':           order.pk,
-            'order_number':       order.order_number,
-            'new_status':         order.status,
-            'new_status_display': order.get_status_display(),
-        })
+        if not is_delivery:
+            rt_publish('order_accepted', {
+                'order_id':           order.pk,
+                'order_number':       order.order_number,
+                'new_status':         order.status,
+                'new_status_display': order.get_status_display(),
+            })
 
     return JsonResponse({
         'success':           True,
@@ -2542,8 +2724,9 @@ def order_tracker(request, tracking_token):
                 'order_number', 'queue_number', 'status',
                 'customer_name', 'customer_phone', 'order_type', 'table_number',
                 'delivery_address', 'barangay', 'landmark',
-                'packaging_fee', 'total', 'created_at', 'tracking_token',
-                'is_paid',
+                'packaging_fee', 'delivery_fee', 'total', 'created_at',
+                'tracking_token', 'is_paid', 'payment_method', 'gcash_status',
+                'delivery_confirmed_at',
             ),
             tracking_token=tracking_token,
         )
@@ -2552,10 +2735,24 @@ def order_tracker(request, tracking_token):
     items = order.items.only(
         'product_name', 'size', 'quantity', 'subtotal',
     )
+    quotations = []
+    current_quotation = None
+    approved_quotation = None
+    if order.order_type == 'delivery':
+        quotations = list(order.quotations.order_by('version'))
+        approved_quotation = next(
+            (q for q in reversed(quotations) if q.status == 'approved'), None,
+        )
+        current_quotation = get_active_quotation(order)
+        if current_quotation is None and quotations:
+            current_quotation = quotations[-1]
     return _no_store(render(request, 'orders/order_tracker.html', {
         'order': order,
         'items': items,
         'queue_position': order.get_queue_position(),
+        'quotations': quotations,
+        'current_quotation': current_quotation,
+        'approved_quotation': approved_quotation,
     }))
 
 
@@ -2810,8 +3007,9 @@ def customer_receipt(request, tracking_token):
                 'delivery_address', 'barangay', 'landmark', 'table_number',
                 'status', 'is_paid', 'payment_method', 'amount_paid',
                 'change_amount', 'subtotal', 'discount', 'packaging_fee',
-                'total', 'created_at', 'gcash_status', 'gcash_reference',
-                'gcash_verified_at', 'paid_at', 'tracking_token',
+                'delivery_fee', 'total', 'created_at', 'gcash_status',
+                'gcash_reference', 'gcash_verified_at', 'paid_at',
+                'tracking_token',
             ),
             tracking_token=tracking_token,
         )
@@ -2862,8 +3060,9 @@ def customer_receipt_pdf(request, tracking_token):
                 'delivery_address', 'barangay', 'landmark', 'table_number',
                 'status', 'is_paid', 'payment_method', 'amount_paid',
                 'change_amount', 'subtotal', 'discount', 'packaging_fee',
-                'total', 'created_at', 'gcash_status', 'gcash_reference',
-                'gcash_verified_at', 'paid_at', 'tracking_token',
+                'delivery_fee', 'total', 'created_at', 'gcash_status',
+                'gcash_reference', 'gcash_verified_at', 'paid_at',
+                'tracking_token',
             ),
             tracking_token=tracking_token,
         )
@@ -2919,3 +3118,682 @@ def customer_receipt_pdf(request, tracking_token):
     response = HttpResponse(pdf_bytes, content_type='application/pdf')
     response['Content-Disposition'] = f'attachment; filename="{filename}"'
     return _no_store(response)
+
+
+# ── Phase 4: Customer delivery quotation approval ───────────────────────────
+
+def _customer_quotation_redirect(request, tracking_token, level, message):
+    getattr(messages, level)(request, message)
+    return _no_store(redirect(
+        'orders:customer_delivery_quotation', tracking_token=tracking_token,
+    ))
+
+
+@require_GET
+def customer_delivery_quotation(request, tracking_token):
+    """Customer page showing the current delivery quotation and history."""
+    try:
+        order = get_object_or_404(
+            Order.objects.only(
+                'order_number', 'customer_name', 'customer_phone', 'order_type',
+                'status', 'delivery_address', 'barangay', 'landmark',
+                'delivery_fee', 'quoted_delivery_fee', 'total', 'is_paid',
+                'payment_method', 'gcash_status', 'delivery_confirmed_at',
+                'tracking_token',
+            ),
+            tracking_token=tracking_token,
+        )
+    except Http404:
+        return _token_not_found(request)
+
+    quotations = list(order.quotations.select_related('zone').order_by('version'))
+    approved_quotation = next(
+        (q for q in reversed(quotations) if q.status == 'approved'), None,
+    )
+    active_quotation = next(
+        (q for q in reversed(quotations)
+         if q.status in ('quoted', 'approved')), None,
+    )
+    current_quotation = active_quotation or (quotations[-1] if quotations else None)
+    can_respond = (
+        order.order_type == 'delivery'
+        and order.status not in ('completed', 'cancelled')
+        and current_quotation is not None
+        and current_quotation.status == 'quoted'
+        and approved_quotation is None
+    )
+    return _no_store(render(request, 'orders/delivery_quotation_customer.html', {
+        'order': order,
+        'quotations': quotations,
+        'current_quotation': current_quotation,
+        'approved_quotation': approved_quotation,
+        'can_respond': can_respond,
+    }))
+
+
+@require_POST
+def customer_delivery_quotation_accept(request, tracking_token):
+    try:
+        initial = get_object_or_404(Order, tracking_token=tracking_token)
+    except Http404:
+        return _token_not_found(request)
+
+    submitted_version = (request.POST.get('quotation_version') or '').strip()
+    if not submitted_version:
+        return _customer_quotation_redirect(
+            request, tracking_token, 'error',
+            'Quotation version is missing. Please reload the page and try again.',
+        )
+
+    try:
+        with transaction.atomic():
+            order = get_object_or_404(
+                Order.objects.select_for_update(), pk=initial.pk,
+            )
+            if order.order_type != 'delivery':
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'Quotations apply only to delivery orders.',
+                )
+            if order.status in ('completed', 'cancelled'):
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'This order is no longer eligible for quotation acceptance.',
+                )
+
+            approved = (
+                order.quotations.select_for_update()
+                .filter(status='approved').order_by('-version').first()
+            )
+            if approved is not None:
+                if submitted_version == str(approved.version):
+                    return _customer_quotation_redirect(
+                        request, tracking_token, 'info',
+                        'This quotation is already approved.',
+                    )
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'This quotation is no longer current. Please reload the page.',
+                )
+
+            current = (
+                order.quotations.select_for_update()
+                .filter(status='quoted').order_by('-version').first()
+            )
+            if current is None:
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'No quotation is currently awaiting your acceptance.',
+                )
+            if submitted_version != str(current.version):
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'This quotation is out of date. Please reload the page.',
+                )
+
+            now = timezone.now()
+            updated = DeliveryQuotation.objects.filter(
+                pk=current.pk, order_id=order.pk, status='quoted',
+            ).update(status='approved', approved_at=now)
+            if updated != 1:
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'This quotation could not be approved because its state '
+                    'changed. Please reload the page.',
+                )
+
+            current.status = DeliveryQuotation.STATUS_APPROVED
+            current.approved_at = now
+            order.delivery_fee = current.quoted_fee
+            order.calculate_total()
+
+            log_action(
+                request.user if request.user.is_authenticated else None,
+                'delivery_quotation.approve', current,
+                detail=(
+                    f'order_id={order.pk}; order_number={order.order_number}; '
+                    f'quotation_id={current.pk}; version={current.version}; '
+                    f'quoted_fee={current.quoted_fee}'
+                ),
+                strict=True,
+            )
+    except IntegrityError:
+        return _customer_quotation_redirect(
+            request, tracking_token, 'error',
+            'This quotation could not be approved because of a conflicting '
+            'change. Please reload the page and try again.',
+        )
+    except OperationalError as exc:
+        if not _is_sqlite_lock_error(exc):
+            raise
+        return _customer_quotation_redirect(
+            request, tracking_token, 'error',
+            'The database was busy. Nothing was saved. Please try again.',
+        )
+
+    messages.success(request, 'Delivery quotation approved.')
+    return _no_store(redirect(
+        'orders:customer_delivery_quotation', tracking_token=tracking_token,
+    ))
+
+
+@require_POST
+def customer_delivery_quotation_reject(request, tracking_token):
+    try:
+        initial = get_object_or_404(Order, tracking_token=tracking_token)
+    except Http404:
+        return _token_not_found(request)
+
+    submitted_version = (request.POST.get('quotation_version') or '').strip()
+    if not submitted_version:
+        return _customer_quotation_redirect(
+            request, tracking_token, 'error',
+            'Quotation version is missing. Please reload the page and try again.',
+        )
+
+    try:
+        with transaction.atomic():
+            order = get_object_or_404(
+                Order.objects.select_for_update(), pk=initial.pk,
+            )
+            if order.order_type != 'delivery':
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'Quotations apply only to delivery orders.',
+                )
+            if order.status in ('completed', 'cancelled'):
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'This order is no longer eligible for quotation rejection.',
+                )
+
+            current = (
+                order.quotations.select_for_update()
+                .filter(status='quoted').order_by('-version').first()
+            )
+            if current is None:
+                latest = order.quotations.order_by('-version').first()
+                if (
+                    latest is not None
+                    and latest.status == DeliveryQuotation.STATUS_REJECTED
+                    and submitted_version == str(latest.version)
+                ):
+                    return _customer_quotation_redirect(
+                        request, tracking_token, 'info',
+                        'This quotation is already rejected.',
+                    )
+                if (
+                    latest is not None
+                    and latest.status == DeliveryQuotation.STATUS_APPROVED
+                    and submitted_version == str(latest.version)
+                ):
+                    return _customer_quotation_redirect(
+                        request, tracking_token, 'error',
+                        'An approved quotation cannot be rejected.',
+                    )
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'No quotation is currently awaiting your decision.',
+                )
+            if submitted_version != str(current.version):
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'This quotation is out of date. Please reload the page.',
+                )
+
+            now = timezone.now()
+            updated = DeliveryQuotation.objects.filter(
+                pk=current.pk, order_id=order.pk, status='quoted',
+            ).update(status='rejected', rejected_at=now)
+            if updated != 1:
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error',
+                    'This quotation could not be rejected because its state '
+                    'changed. Please reload the page.',
+                )
+
+            current.status = DeliveryQuotation.STATUS_REJECTED
+            current.rejected_at = now
+            log_action(
+                request.user if request.user.is_authenticated else None,
+                'delivery_quotation.reject', current,
+                detail=(
+                    f'order_id={order.pk}; order_number={order.order_number}; '
+                    f'quotation_id={current.pk}; version={current.version}; '
+                    f'quoted_fee={current.quoted_fee}'
+                ),
+                strict=True,
+            )
+    except IntegrityError:
+        return _customer_quotation_redirect(
+            request, tracking_token, 'error',
+            'This quotation could not be rejected because of a conflicting '
+            'change. Please reload the page and try again.',
+        )
+    except OperationalError as exc:
+        if not _is_sqlite_lock_error(exc):
+            raise
+        return _customer_quotation_redirect(
+            request, tracking_token, 'error',
+            'The database was busy. Nothing was saved. Please try again.',
+        )
+
+    messages.success(request, 'Delivery quotation rejected.')
+    return _no_store(redirect(
+        'orders:customer_delivery_quotation', tracking_token=tracking_token,
+    ))
+
+
+# ── Phase 4: Staff delivery confirmation and COD collection ─────────────────
+
+@login_required
+@cashier_or_admin_required
+@require_POST
+def delivery_order_confirm(request, pk):
+    """Staff confirms an eligible delivery order for kitchen preparation."""
+    try:
+        with transaction.atomic():
+            order = get_object_or_404(
+                Order.objects.select_for_update(), pk=pk,
+            )
+            if order.order_type != 'delivery':
+                messages.error(
+                    request, 'Only delivery orders can be confirmed for delivery.',
+                )
+                return redirect('orders:order_detail', pk=pk)
+            if order.delivery_confirmed_at is not None:
+                messages.info(request, 'This delivery order is already confirmed.')
+                return redirect('orders:order_detail', pk=pk)
+
+            error = delivery_confirmation_error(order)
+            if error:
+                messages.error(request, error)
+                return redirect('orders:order_detail', pk=pk)
+
+            now = timezone.now()
+            order.delivery_confirmed_at = now
+            order.delivery_confirmed_by = request.user
+            try:
+                validate_status_transition(
+                    order.status, 'preparing', order=order,
+                )
+            except ValueError as exc:
+                messages.error(request, str(exc))
+                return redirect('orders:order_detail', pk=pk)
+
+            # Persist confirmation fields before on_status_changed(), which
+            # re-reads the order under its own lock and validates the central
+            # delivery rules again.
+            order.save(update_fields=[
+                'delivery_confirmed_at', 'delivery_confirmed_by',
+            ])
+            on_status_changed(order.pk, 'preparing', actor=request.user)
+            order.status = 'preparing'
+            order.cashier = request.user
+            order.queued_at = now
+            order.save()
+            log_action(
+                request.user, 'delivery_order.confirm', order,
+                detail=(
+                    f'order_number={order.order_number}; '
+                    f'payment_method={order.payment_method}; '
+                    f'delivery_fee={order.delivery_fee}; '
+                    f'total={order.total}'
+                ),
+                strict=True,
+            )
+    except IntegrityError:
+        messages.error(
+            request,
+            'Delivery confirmation could not be saved because of a '
+            'conflicting database change. Please reload and try again.',
+        )
+        return redirect('orders:order_detail', pk=pk)
+    except OperationalError as exc:
+        if not _is_sqlite_lock_error(exc):
+            raise
+        messages.error(
+            request,
+            'The database was busy while confirming the delivery. '
+            'Nothing was saved. Please try again.',
+        )
+        return redirect('orders:order_detail', pk=pk)
+
+    messages.success(request, 'Delivery order confirmed and sent to the kitchen.')
+    return redirect('orders:order_detail', pk=pk)
+
+
+@login_required
+@cashier_or_admin_required
+@require_POST
+def delivery_cod_collect(request, pk):
+    """Record COD cash collection separately from order completion."""
+    try:
+        with transaction.atomic():
+            order = get_object_or_404(
+                Order.objects.select_for_update(), pk=pk,
+            )
+            error = cod_collection_error(order)
+            if error:
+                messages.error(request, error)
+                return redirect('orders:order_detail', pk=pk)
+
+            raw_amount = (request.POST.get('amount_paid') or '').strip()
+            if raw_amount:
+                try:
+                    amount = Decimal(str(raw_amount))
+                except Exception:
+                    messages.error(request, 'Invalid COD collection amount.')
+                    return redirect('orders:order_detail', pk=pk)
+            else:
+                amount = order.total
+            if amount < order.total:
+                messages.error(
+                    request,
+                    f'COD collection amount must be at least '
+                    f'₱{order.total:.2f}.',
+                )
+                return redirect('orders:order_detail', pk=pk)
+
+            now = timezone.now()
+            order.is_paid = True
+            order.paid_at = now
+            order.amount_paid = amount
+            order.change_amount = amount - order.total
+            order.payment_method = order.payment_method or 'cash'
+            order.cashier = request.user
+            order.save(update_fields=[
+                'is_paid', 'paid_at', 'amount_paid', 'change_amount',
+                'payment_method', 'cashier',
+            ])
+            log_action(
+                request.user, 'delivery_order.cod_collected', order,
+                detail=(
+                    f'order_number={order.order_number}; '
+                    f'amount_collected={amount}; '
+                    f'order_total={order.total}'
+                ),
+                strict=True,
+            )
+    except IntegrityError:
+        messages.error(
+            request,
+            'COD collection could not be saved because of a conflicting '
+            'database change. Please reload and try again.',
+        )
+        return redirect('orders:order_detail', pk=pk)
+    except OperationalError as exc:
+        if not _is_sqlite_lock_error(exc):
+            raise
+        messages.error(
+            request,
+            'The database was busy while recording COD collection. '
+            'Nothing was saved. Please try again.',
+        )
+        return redirect('orders:order_detail', pk=pk)
+
+    messages.success(request, 'COD collection recorded.')
+    return redirect('orders:order_detail', pk=pk)
+
+
+# ── Phase 3: Staff delivery quotation management ─────────────────────────────
+
+@login_required
+@cashier_or_admin_required
+def delivery_quotation_list(request):
+    """Staff list of delivery orders and their current quotation state."""
+    search = request.GET.get('q', '').strip()
+    status_filter = request.GET.get('status', '').strip()
+
+    orders = (
+        Order.objects
+        .filter(order_type='delivery')
+        .select_related('delivery_zone')
+        .prefetch_related('quotations')
+        .order_by('-created_at')
+    )
+    if status_filter in dict(Order.STATUS_CHOICES):
+        orders = orders.filter(status=status_filter)
+    if search:
+        orders = orders.filter(
+            Q(order_number__icontains=search)
+            | Q(customer_name__icontains=search)
+            | Q(customer_phone__icontains=search)
+            | Q(barangay__icontains=search)
+        )
+
+    paginator = Paginator(orders, 10)
+    orders_page = paginator.get_page(request.GET.get('page', 1))
+    for order in orders_page:
+        history = sorted(order.quotations.all(), key=lambda q: q.version)
+        order.quotation_history = history
+        order.latest_quotation = history[-1] if history else None
+
+    return render(request, 'orders/delivery_quotation_list.html', {
+        'orders': orders_page,
+        'search': search,
+        'status_filter': status_filter,
+        'status_choices': Order.STATUS_CHOICES,
+    })
+
+
+@login_required
+@cashier_or_admin_required
+@require_POST
+def delivery_quotation_submit(request, pk):
+    """Create version 1 or revise by appending a new quotation version."""
+    try:
+        with transaction.atomic():
+            order = get_object_or_404(
+                Order.objects.select_for_update().select_related('delivery_zone'),
+                pk=pk,
+            )
+            if order.order_type != 'delivery':
+                messages.error(
+                    request, 'Delivery quotations apply only to delivery orders.',
+                )
+                return redirect('orders:order_detail', pk=order.pk)
+            if order.status in ('completed', 'cancelled'):
+                messages.error(
+                    request,
+                    'Completed or cancelled orders cannot receive new quotations.',
+                )
+                return redirect('orders:order_detail', pk=order.pk)
+            if order.quotations.filter(status='approved').exists():
+                messages.error(
+                    request,
+                    'An approved quotation cannot be revised or replaced.',
+                )
+                return redirect('orders:order_detail', pk=order.pk)
+
+            # Lock and recheck the latest quotation while holding the order
+            # lock so the next version is serialized and cannot race.
+            latest = (
+                DeliveryQuotation.objects.select_for_update()
+                .filter(order=order)
+                .order_by('-version')
+                .first()
+            )
+            is_revision = latest is not None
+            next_version = latest.version + 1 if latest else 1
+
+            form = DeliveryQuotationForm(
+                request.POST, order=order, is_revision=is_revision,
+            )
+            if not form.is_valid():
+                return render(
+                    request, 'orders/order_detail.html',
+                    _delivery_quotation_context(order, quotation_form=form),
+                )
+
+            quoted_fee = form.cleaned_data['quoted_fee']
+            reason = form.cleaned_data['adjustment_reason']
+            zone = order.delivery_zone
+            area_snapshot = order.delivery_zone_area or order.barangay or ''
+
+            # Supersede the previous current quoted quotation before creating
+            # the new quoted row.  A rejected quotation remains rejected in
+            # history and staff may issue a new quotation after rejection.
+            superseded_latest = None
+            if latest is not None and latest.status == DeliveryQuotation.STATUS_QUOTED:
+                latest.status = DeliveryQuotation.STATUS_SUPERSEDED
+                latest.superseded_at = timezone.now()
+                latest.save(update_fields=['status', 'superseded_at'])
+                superseded_latest = latest
+
+            quotation = DeliveryQuotation.objects.create(
+                order=order,
+                version=next_version,
+                status=DeliveryQuotation.STATUS_QUOTED,
+                quoted_fee=quoted_fee,
+                zone=zone,
+                zone_name_snapshot=zone.name if zone else '',
+                zone_area_snapshot=area_snapshot,
+                zone_default_fee_snapshot=(
+                    zone.default_fee if zone is not None else None
+                ),
+                adjustment_reason=reason,
+                created_by=request.user,
+            )
+
+            if superseded_latest is not None:
+                superseded_latest.superseded_by = quotation
+                superseded_latest.save(update_fields=['superseded_by'])
+
+            # Mirror only the quoted fee.  Order.delivery_fee stays zero and
+            # the order total calculation is untouched in Phase 3.
+            order.quoted_delivery_fee = quoted_fee
+            order.save(update_fields=['quoted_delivery_fee'])
+
+            action = (
+                'delivery_quotation.revise' if is_revision
+                else 'delivery_quotation.create'
+            )
+            log_action(
+                request.user, action, quotation,
+                detail=(
+                    f'order_id={order.pk}; order_number={order.order_number}; '
+                    f'quotation_id={quotation.pk}; version={next_version}; '
+                    f'quoted_fee={quoted_fee}; '
+                    f'zone={zone.name if zone else "none"}; '
+                    f'reason={reason}'
+                ),
+                strict=True,
+            )
+    except IntegrityError:
+        messages.error(
+            request,
+            'Quotation could not be saved because of a conflicting database '
+            'change. Please reload the page and try again.',
+        )
+        return redirect('orders:order_detail', pk=pk)
+    except OperationalError as exc:
+        # SQLite does not provide effective select_for_update() locking.
+        # Concurrent writers can fail with a lock/busy error instead of an
+        # IntegrityError.  Handle only those lock errors; re-raise all other
+        # OperationalErrors so real database faults are not hidden.
+        if not _is_sqlite_lock_error(exc):
+            raise
+        messages.error(
+            request,
+            'The database was busy while saving the quotation. '
+            'Nothing was saved. Please try again.',
+        )
+        return redirect('orders:order_detail', pk=pk)
+
+    messages.success(
+        request,
+        f'Delivery quotation version {next_version} saved.',
+    )
+    return redirect('orders:order_detail', pk=order.pk)
+
+
+# ── Phase 2: Delivery Zone management ───────────────────────────────────────
+
+@login_required
+@cashier_or_admin_required
+def delivery_zone_list(request):
+    zones = DeliveryZone.objects.prefetch_related('areas').order_by('name')
+    return render(request, 'orders/delivery_zone_list.html', {
+        'zones': zones,
+        'can_manage_zones': request.user.is_admin_user,
+    })
+
+
+@login_required
+@admin_required
+def delivery_zone_create(request):
+    form = DeliveryZoneForm(request.POST or None)
+    if request.method == 'POST' and form.is_valid():
+        try:
+            with transaction.atomic():
+                zone = form.save(commit=False)
+                zone.created_by = request.user
+                zone.updated_by = request.user
+                zone.save()
+                form._sync_areas(zone)
+        except ValidationError as exc:
+            form.add_error(None, ' '.join(exc.messages))
+        else:
+            log_action(
+                request.user, 'delivery_zone.create', zone,
+                detail=f'default_fee={zone.default_fee}',
+            )
+            messages.success(request, 'Delivery zone created.')
+            return redirect('orders:delivery_zone_list')
+    return render(request, 'orders/delivery_zone_form.html', {
+        'form': form,
+        'title': 'Add Delivery Zone',
+        'zone': None,
+    })
+
+
+@login_required
+@admin_required
+def delivery_zone_edit(request, pk):
+    zone = get_object_or_404(DeliveryZone, pk=pk)
+    form = DeliveryZoneForm(request.POST or None, instance=zone)
+    if request.method == 'POST' and form.is_valid():
+        try:
+            with transaction.atomic():
+                zone = form.save(commit=False)
+                zone.updated_by = request.user
+                zone.save()
+                form._sync_areas(zone)
+        except ValidationError as exc:
+            form.add_error(None, ' '.join(exc.messages))
+        else:
+            log_action(
+                request.user, 'delivery_zone.update', zone,
+                detail=f'default_fee={zone.default_fee}',
+            )
+            messages.success(request, 'Delivery zone updated.')
+            return redirect('orders:delivery_zone_list')
+    return render(request, 'orders/delivery_zone_form.html', {
+        'form': form,
+        'title': 'Edit Delivery Zone',
+        'zone': zone,
+    })
+
+
+@login_required
+@admin_required
+@require_POST
+def delivery_zone_toggle_active(request, pk):
+    with transaction.atomic():
+        # Lock the zone row so two concurrent toggles cannot both read the
+        # same state and write the same new state.
+        zone = get_object_or_404(
+            DeliveryZone.objects.select_for_update(), pk=pk,
+        )
+        zone.is_active = not zone.is_active
+        zone.updated_by = request.user
+        zone.save(update_fields=['is_active', 'updated_by', 'updated_at'])
+        action = (
+            'delivery_zone.activate' if zone.is_active
+            else 'delivery_zone.deactivate'
+        )
+        log_action(request.user, action, zone)
+    state = 'activated' if zone.is_active else 'deactivated'
+    messages.success(request, f'Delivery zone "{zone.name}" {state}.')
+    return redirect('orders:delivery_zone_list')

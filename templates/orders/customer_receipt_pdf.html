@@ -264,6 +264,12 @@
         <td class="right">&#x20B1;{{ order.packaging_fee|floatformat:2 }}</td>
       </tr>
       {% endif %}
+      {% if order.delivery_fee and order.delivery_fee > 0 %}
+      <tr>
+        <td>Delivery Fee</td>
+        <td class="right">&#x20B1;{{ order.delivery_fee|floatformat:2 }}</td>
+      </tr>
+      {% endif %}
       {% if order.discount and order.discount > 0 %}
       <tr>
         <td>Discount</td>

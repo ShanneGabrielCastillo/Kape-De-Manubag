@@ -1,0 +1,122 @@
+{% extends "base_admin.html" %}
+{% block page_title %}Delivery Quotations{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Delivery Quotations</h1>
+    <p style="color:#777;margin-top:4px">Review delivery orders and their official quotation history.</p>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:16px">
+  <div class="card-body">
+    <form method="get" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <div>
+        <label for="quotation-search" style="font-size:0.85rem;display:block;margin-bottom:4px">Search</label>
+        <input id="quotation-search" type="text" name="q" value="{{ search }}"
+               class="form-control" placeholder="Order no., customer, phone, barangay"
+               style="min-width:240px">
+      </div>
+      <div>
+        <label for="quotation-status" style="font-size:0.85rem;display:block;margin-bottom:4px">Order Status</label>
+        <select id="quotation-status" name="status" class="form-control">
+          <option value="">All statuses</option>
+          {% for value, label in status_choices %}
+          <option value="{{ value }}" {% if status_filter == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn btn-primary">Filter</button>
+      {% if search or status_filter %}
+      <a href="{% url 'orders:delivery_quotation_list' %}" class="btn btn-outline">Clear</a>
+      {% endif %}
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="table-wrapper">
+    <table class="table-categories" data-mobile-cards="true">
+      <thead>
+        <tr>
+          <th data-role="primary">Order</th>
+          <th data-role="secondary">Customer</th>
+          <th data-role="secondary">Delivery Info</th>
+          <th data-role="secondary">Assigned Zone</th>
+          <th data-role="status">Quotation</th>
+          <th data-role="secondary">Latest</th>
+          <th data-role="actions">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for order in orders %}
+        <tr>
+          <td style="font-weight:700">
+            {{ order.order_number }}
+            <div style="font-weight:400;color:#888;font-size:0.8rem">{{ order.get_status_display }}</div>
+          </td>
+          <td>
+            {{ order.customer_name }}
+            <div style="color:#888;font-size:0.82rem">{{ order.customer_phone|default:"No phone" }}</div>
+          </td>
+          <td>
+            <div>{{ order.delivery_address|default:"No address" }}</div>
+            <div style="color:#888;font-size:0.82rem">
+              Barangay: {{ order.barangay|default:"—" }}
+              {% if order.landmark %}· Landmark: {{ order.landmark }}{% endif %}
+            </div>
+          </td>
+          <td>
+            {% if order.delivery_zone or order.delivery_zone_name %}
+              {{ order.delivery_zone.name|default:order.delivery_zone_name }}
+              <div style="color:#888;font-size:0.82rem">{{ order.delivery_zone_area|default:order.barangay|default:"—" }}</div>
+            {% else %}
+              <span style="color:#b45309">No delivery zone assigned</span>
+            {% endif %}
+          </td>
+          <td>
+            {% with latest=order.latest_quotation %}
+            {% if latest %}
+              <span class="badge {% if latest.status == 'quoted' %}badge-ready{% else %}badge-cancelled{% endif %}">
+                {{ latest.get_status_display }}
+              </span>
+              <div style="font-weight:700;margin-top:4px">&#8369;{{ latest.quoted_fee|floatformat:2 }}</div>
+            {% else %}
+              <span style="color:#aaa">Not quoted</span>
+            {% endif %}
+            {% endwith %}
+          </td>
+          <td>
+            {% with latest=order.latest_quotation %}
+            {% if latest %}
+              v{{ latest.version }}
+              <div style="color:#888;font-size:0.82rem">{{ latest.created_at|date:"M d, Y g:i A" }}</div>
+            {% else %}
+              &mdash;
+            {% endif %}
+            {% endwith %}
+          </td>
+          <td>
+            <a href="{% url 'orders:order_detail' order.pk %}" class="btn btn-sm btn-outline">Open Order</a>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="7" style="text-align:center;color:#aaa;padding:32px">No delivery orders found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% if orders.has_other_pages %}
+<div style="display:flex;justify-content:center;gap:8px;margin-top:16px">
+  {% if orders.has_previous %}
+  <a class="btn btn-sm btn-outline" href="?page={{ orders.previous_page_number }}{% if search %}&q={{ search|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}">Previous</a>
+  {% endif %}
+  <span style="align-self:center;font-size:0.85rem;color:#888">Page {{ orders.number }} of {{ orders.paginator.num_pages }}</span>
+  {% if orders.has_next %}
+  <a class="btn btn-sm btn-outline" href="?page={{ orders.next_page_number }}{% if search %}&q={{ search|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}">Next</a>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

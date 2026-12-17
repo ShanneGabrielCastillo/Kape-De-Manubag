@@ -417,7 +417,9 @@
             {% endif %}
           </td>
           <td>
-            {% if order.status == 'awaiting_payment' %}
+            {% if order.order_type == 'delivery' %}
+              <a href="{% url 'orders:order_detail' order.pk %}" class="btn btn-sm btn-outline">Delivery</a>
+            {% elif order.status == 'awaiting_payment' %}
               {# Show payment action based on exact GCash state #}
               {% if order.payment_method == 'gcash' and order.gcash_status == 'pending' %}
                 <button type="button" class="btn btn-sm btn-primary js-gcash-verify"
@@ -435,7 +437,7 @@
               {% endif %}
             {% elif order.is_paid %}
               <span class="badge badge-paid">Paid</span>
-            {% elif order.status != 'cancelled' %}
+            {% elif order.status != 'cancelled' and order.order_type != 'delivery' %}
               <button type="button" class="btn btn-sm btn-caramel js-pay"
                       data-order-id="{{ order.pk }}"
                       data-total="{{ order.total }}"
@@ -852,6 +854,8 @@ RealtimeConnection.on('new_order', function(order) {
 
     // ── Determine if this is an awaiting_payment customer order ──
     const isAwaitingPayment = order.status === 'awaiting_payment';
+    const isDeliveryOrder = String(order.order_type || '').toLowerCase() === 'delivery'
+      || String(order.order_type_display || '').toLowerCase().indexOf('delivery') !== -1;
 
     let statusCellHtml, paymentCellHtml, actionCellHtml;
 
@@ -896,24 +900,36 @@ RealtimeConnection.on('new_order', function(order) {
 
     const paySlot = row.querySelector('.pay-slot');
     if (paySlot) {
-      paySlot.replaceWith(createPayButton(
-        order.order_id,
-        Number(order.total).toFixed(2),
-        payUrl,
-        order.payment_method || 'cash',
-        isAwaitingPayment
-      ));
+      if (isDeliveryOrder) {
+        const link = document.createElement('a');
+        link.href = detailUrl;
+        link.className = 'btn btn-sm btn-outline';
+        link.textContent = 'Delivery';
+        paySlot.replaceWith(link);
+      } else {
+        paySlot.replaceWith(createPayButton(
+          order.order_id,
+          Number(order.total).toFixed(2),
+          payUrl,
+          order.payment_method || 'cash',
+          isAwaitingPayment
+        ));
+      }
     }
 
     const advanceSlot = row.querySelector('.advance-slot');
     if (advanceSlot) {
-      // This path historically called quickAdvance(url) without the button,
-      // so keep passButton=false to preserve that behaviour exactly.
-      const advanceBtn = createAdvanceButton(
-        advanceUrl, 'Preparing', null, null, false
-      );
-      advanceBtn.title = 'Advance to Preparing';
-      advanceSlot.replaceWith(advanceBtn);
+      if (isDeliveryOrder && isAwaitingPayment) {
+        advanceSlot.remove();
+      } else {
+        // This path historically called quickAdvance(url) without the button,
+        // so keep passButton=false to preserve that behaviour exactly.
+        const advanceBtn = createAdvanceButton(
+          advanceUrl, 'Preparing', null, null, false
+        );
+        advanceBtn.title = 'Advance to Preparing';
+        advanceSlot.replaceWith(advanceBtn);
+      }
     }
 
     tbody.prepend(row);
@@ -1134,6 +1150,7 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     const nextStatus = d.nextStatus || '';
     const csrf      = document.querySelector('[name=csrfmiddlewaretoken]')?.value || '';
     const orderType = d.orderType || '';
+    const isDeliveryOrder = orderType.toLowerCase().indexOf('delivery') !== -1;
 
     // ── Card wrapper ──
     const card = document.createElement('div');
@@ -1164,7 +1181,9 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     let payHtml;
     let payButton = null;
     let advanceButton = null;
-    if (status === 'awaiting_payment' && !isPaid) {
+    if (isDeliveryOrder) {
+      payHtml = `<a href="${escHtml(d.detailUrl || '')}" class="btn btn-sm btn-outline">Delivery</a>`;
+    } else if (status === 'awaiting_payment' && !isPaid) {
       const gcashStatus = d.gcashStatus || 'none';
       const payMethod   = d.paymentMethod || 'cash';
 

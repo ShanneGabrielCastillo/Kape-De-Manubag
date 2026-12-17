@@ -39,6 +39,10 @@ urlpatterns = [
     # rather than the predictable order_number.  The token is URL-safe base64
     # (~43 characters) and cannot be enumerated from the order number.
     path('track/<str:tracking_token>/', views.order_tracker, name='order_tracker'),
+    # Phase 4: customer delivery quotation view / accept / reject
+    path('track/<str:tracking_token>/quotation/', views.customer_delivery_quotation, name='customer_delivery_quotation'),
+    path('track/<str:tracking_token>/quotation/accept/', views.customer_delivery_quotation_accept, name='customer_delivery_quotation_accept'),
+    path('track/<str:tracking_token>/quotation/reject/', views.customer_delivery_quotation_reject, name='customer_delivery_quotation_reject'),
     # Customer digital receipts — available only after payment is confirmed.
     # Both endpoints are gated server-side by order.is_paid via the same
     # tracking_token mechanism as the rest of the customer-facing tracker.
@@ -48,6 +52,19 @@ urlpatterns = [
     path('api/track/<str:tracking_token>/', views.api_track_order, name='api_track_order'),
     path('api/queue-board/', views.api_queue_board, name='api_queue_board'),
     path('manage/<int:pk>/advance/', views.quick_status_advance, name='quick_status_advance'),
+
+    # Phase 3: Staff delivery quotation list and submit (admin + cashier)
+    path('manage/delivery-quotations/', views.delivery_quotation_list, name='delivery_quotation_list'),
+    path('manage/<int:pk>/delivery-quotation/', views.delivery_quotation_submit, name='delivery_quotation_submit'),
+    # Phase 4: Staff delivery confirmation and COD collection (admin + cashier)
+    path('manage/<int:pk>/delivery-confirm/', views.delivery_order_confirm, name='delivery_order_confirm'),
+    path('manage/<int:pk>/cod-collect/', views.delivery_cod_collect, name='delivery_cod_collect'),
+
+    # Phase 2: Delivery zone management (view: cashier+admin; manage: admin only)
+    path('manage/delivery-zones/', views.delivery_zone_list, name='delivery_zone_list'),
+    path('manage/delivery-zones/create/', views.delivery_zone_create, name='delivery_zone_create'),
+    path('manage/delivery-zones/<int:pk>/edit/', views.delivery_zone_edit, name='delivery_zone_edit'),
+    path('manage/delivery-zones/<int:pk>/toggle/', views.delivery_zone_toggle_active, name='delivery_zone_toggle_active'),
 
     # Mobile badge — staff-only, returns awaiting_payment order ids + count
     path('api/awaiting-count/', views.api_awaiting_payment_count, name='api_awaiting_count'),

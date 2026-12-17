@@ -41,6 +41,12 @@
               <td style="color:var(--caramel);font-weight:600">₱{{ order.packaging_fee|floatformat:2 }}</td>
             </tr>
             {% endif %}
+            {% if order.delivery_fee and order.delivery_fee > 0 %}
+            <tr>
+              <td colspan="4" style="text-align:right;color:#888;font-size:0.85rem">🛵 Delivery Fee</td>
+              <td style="color:var(--caramel);font-weight:600">₱{{ order.delivery_fee|floatformat:2 }}</td>
+            </tr>
+            {% endif %}
             <tr style="background:var(--cream)">
               <td colspan="4" style="text-align:right;font-weight:700">Total</td>
               <td style="font-weight:700;font-size:1.1rem;color:var(--brown-dark)">₱{{ order.total|floatformat:2 }}</td>
@@ -73,6 +79,12 @@
         <div class="order-summary-line">
           <span>📦 Packaging Fee</span>
           <span>₱{{ order.packaging_fee|floatformat:2 }}</span>
+        </div>
+        {% endif %}
+        {% if order.delivery_fee and order.delivery_fee > 0 %}
+        <div class="order-summary-line">
+          <span>🛵 Delivery Fee</span>
+          <span>₱{{ order.delivery_fee|floatformat:2 }}</span>
         </div>
         {% endif %}
         {% if order.discount and order.discount > 0 %}
@@ -118,6 +130,38 @@
       <div class="card-header"><h3>Order Status</h3></div>
       <div class="card-body">
         {% if order.status == 'awaiting_payment' %}
+          {% if order.order_type == 'delivery' %}
+          <div style="background:#fff8e1;border:1px solid #ffc107;border-radius:8px;padding:12px 16px;margin-bottom:12px;font-size:0.85rem">
+            <strong><i data-lucide="clock" class="status-icon" aria-hidden="true"></i> Delivery Order — Awaiting Approval / Confirmation</strong>
+            <div style="margin-top:6px">Quotation: <strong>{% if latest_quotation %}{{ latest_quotation.get_status_display }} (v{{ latest_quotation.version }}){% else %}Not created{% endif %}</strong></div>
+            <div>Payment: <strong>{{ order.get_payment_method_display }}</strong>{% if order.payment_method == 'cash' %} (Cash on Delivery){% elif order.payment_method == 'gcash' %} — GCash {{ order.get_gcash_status_display }}{% endif %}</div>
+            <div>Delivery confirmation: <strong>{% if order.delivery_confirmed_at %}Confirmed{% else %}Not yet confirmed{% endif %}</strong></div>
+          </div>
+          {% if approved_quotation %}
+            {% if order.payment_method == 'gcash' %}
+              {% if order.gcash_status == 'pending' %}
+                {% if order.gcash_reference %}<p style="font-size:0.85rem;margin-bottom:8px"><strong>GCash Reference #:</strong> <code>{{ order.gcash_reference }}</code></p>{% endif %}
+                {% if order.gcash_proof %}<div style="margin-bottom:10px"><a href="{{ order.gcash_proof.url }}" target="_blank" rel="noopener"><img src="{{ order.gcash_proof.url }}" alt="GCash proof" style="max-width:100%;max-height:180px;border-radius:8px;border:1px solid #93c5fd;object-fit:contain"></a></div>{% endif %}
+                <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+                  <button onclick="verifyGcash({{ order.pk }}, '{% url 'orders:verify_gcash_payment' order.pk %}')" class="btn btn-primary btn-block">Verify Payment</button>
+                  <button onclick="rejectGcash({{ order.pk }}, '{% url 'orders:reject_gcash_payment' order.pk %}')" class="btn btn-outline btn-block" style="color:var(--red-accent);border-color:var(--red-accent)">Reject Payment</button>
+                </div>
+              {% elif order.gcash_status == 'verified' and order.is_paid %}
+                <div style="background:#d1e7dd;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:0.85rem;color:#0f5132">GCash payment verified. Complete delivery confirmation below.</div>
+              {% elif order.gcash_status == 'rejected' %}
+                <div style="background:#fee2e2;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:0.85rem;color:#991b1b">GCash payment rejected. Customer must re-submit.{% if order.gcash_notes %}<br>{{ order.gcash_notes }}{% endif %}</div>
+              {% else %}
+                <div style="background:#e8f4ff;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:0.85rem;color:#1e40af">Quotation approved. Waiting for customer to submit GCash payment.</div>
+              {% endif %}
+            {% else %}
+              <div style="background:#e8f4ff;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:0.85rem;color:#1e40af">Cash on Delivery. Payment is collected upon delivery and is not marked paid at confirmation.</div>
+            {% endif %}
+          {% else %}
+            <div style="background:#f5f5f5;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:0.85rem;color:#666">
+              Waiting for customer quotation acceptance. {% if delivery_confirmation_error %}{{ delivery_confirmation_error }}{% endif %}
+            </div>
+          {% endif %}
+          {% else %}
           <div style="background:#fff8e1;border:1px solid #ffc107;border-radius:8px;padding:12px 16px;margin-bottom:12px;font-size:0.85rem">
             <strong><i data-lucide="clock" class="status-icon" aria-hidden="true"></i> Awaiting Payment</strong> — confirming payment will automatically move this order to Preparing.
           </div>
@@ -191,6 +235,7 @@
             </button>
           {% endif %}
 
+          {% endif %}
           <button onclick="cancelOrder({{ order.pk }}, '{% url 'orders:update_status' order.pk %}')" class="btn btn-outline btn-block" style="color:var(--red-accent);border-color:var(--red-accent)">
             <i data-lucide="circle-x" class="btn-icon" aria-hidden="true"></i> Cancel Order
           </button>
@@ -200,7 +245,7 @@
           {# Active order: show next-step advance button + cancel #}
           <div style="display:flex;flex-direction:column;gap:8px">
             <span class="badge badge-{{ order.status }}" style="font-size:0.9rem;padding:6px 12px;display:inline-block;width:fit-content">{{ order.get_status_display }}</span>
-            {% if order.next_status %}
+            {% if order.next_status and not order.order_type == 'delivery' or order.next_status and order.status != 'awaiting_payment' %}
             <button onclick="quickAdvanceDetail({{ order.pk }}, '{% url 'orders:quick_status_advance' order.pk %}', '{{ order.next_status|title }}')" class="btn btn-caramel btn-block">
               <i data-lucide="chevron-right" class="btn-icon" aria-hidden="true"></i> Mark as {{ order.next_status|title }}
             </button>
@@ -213,7 +258,71 @@
       </div>
     </div>
 
-    {% if not order.is_paid and order.status != 'cancelled' and order.status != 'awaiting_payment' %}
+    {% if order.order_type == 'delivery' %}
+    <div class="card" style="margin-bottom:16px" id="delivery-workflow-card">
+      <div class="card-header"><h3>Delivery Workflow</h3></div>
+      <div class="card-body">
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div>
+            <strong>Quotation:</strong>
+            {% if latest_quotation %}
+              {{ latest_quotation.get_status_display }} — v{{ latest_quotation.version }} — ₱{{ latest_quotation.quoted_fee|floatformat:2 }}
+            {% else %}Not created{% endif %}
+          </div>
+          <div><strong>Approved delivery fee:</strong> ₱{{ order.delivery_fee|floatformat:2 }}</div>
+          <div><strong>Order total:</strong> ₱{{ order.total|floatformat:2 }}</div>
+          <div><strong>Payment method:</strong> {{ order.get_payment_method_display }}
+            {% if order.payment_method == 'gcash' %} — GCash {{ order.get_gcash_status_display }}{% endif %}
+          </div>
+          <div><strong>Customer decision:</strong>
+            {% if latest_quotation and latest_quotation.status == 'approved' %}Approved{% if latest_quotation.approved_at %} {{ latest_quotation.approved_at|date:"M d, Y g:i A" }}{% endif %}
+            {% elif latest_quotation and latest_quotation.status == 'rejected' %}Rejected{% if latest_quotation.rejected_at %} {{ latest_quotation.rejected_at|date:"M d, Y g:i A" }}{% endif %}
+            {% elif latest_quotation and latest_quotation.status == 'quoted' %}Awaiting acceptance
+            {% else %}—{% endif %}
+          </div>
+          <div><strong>Delivery confirmation:</strong>
+            {% if order.delivery_confirmed_at %}
+              Confirmed {{ order.delivery_confirmed_at|date:"M d, Y g:i A" }}{% if order.delivery_confirmed_by %} by {{ order.delivery_confirmed_by.get_full_name|default:order.delivery_confirmed_by.username }}{% endif %}
+            {% else %}Not confirmed{% endif %}
+          </div>
+          <div><strong>COD collection:</strong>
+            {% if order.payment_method == 'cash' %}
+              {% if order.is_paid %}Collected{% if order.paid_at %} {{ order.paid_at|date:"M d, Y g:i A" }}{% endif %} (₱{{ order.amount_paid|floatformat:2 }})
+              {% else %}Not collected{% endif %}
+            {% else %}Not applicable{% endif %}
+          </div>
+
+          {% if order.status != 'cancelled' and order.status != 'completed' %}
+            {% if order.delivery_confirmed_at %}
+              <div style="background:#d1e7dd;border-radius:8px;padding:10px 12px;font-size:0.85rem;color:#0f5132">Delivery confirmed.</div>
+            {% elif can_confirm_delivery %}
+              <form method="post" action="{% url 'orders:delivery_order_confirm' order.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-primary btn-block">Confirm Delivery Order</button>
+              </form>
+            {% else %}
+              <div style="background:#fff8e1;border-radius:8px;padding:10px 12px;font-size:0.85rem;color:#856404">
+                {{ delivery_confirmation_error|default:"Delivery confirmation is not available yet." }}
+              </div>
+            {% endif %}
+
+            {% if can_collect_cod %}
+              <form method="post" action="{% url 'orders:delivery_cod_collect' order.pk %}" style="border-top:1px solid #eee;padding-top:10px">
+                {% csrf_token %}
+                <label for="id_cod_amount_paid" style="display:block;font-weight:600;margin-bottom:4px">COD Amount Collected</label>
+                <input id="id_cod_amount_paid" type="number" name="amount_paid" step="0.01" min="{{ order.total }}" value="{{ order.total }}" class="form-input" style="width:100%;margin-bottom:8px">
+                <button type="submit" class="btn btn-caramel btn-block">Record COD Collection</button>
+              </form>
+            {% elif order.payment_method == 'cash' and not order.is_paid and cod_collection_error %}
+              <div style="background:#f5f5f5;border-radius:8px;padding:10px 12px;font-size:0.82rem;color:#666">{{ cod_collection_error }}</div>
+            {% endif %}
+          {% endif %}
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
+    {% if order.order_type != 'delivery' and not order.is_paid and order.status != 'cancelled' and order.status != 'awaiting_payment' %}
     <div class="card">
       <div class="card-header"><h3>Payment</h3></div>
       <div class="card-body">
@@ -231,6 +340,122 @@
     {% endif %}
   </div>
 </div>
+
+{% if order.order_type == 'delivery' %}
+<div class="card" style="margin-top:20px" id="delivery-quotation-section">
+  <div class="card-header"><h3>Delivery Quotation</h3></div>
+  <div class="card-body">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:16px">
+      <div>
+        <div style="font-size:0.75rem;text-transform:uppercase;color:#aaa;font-weight:700">Customer Contact</div>
+        <div>{{ order.customer_name }}</div>
+        <div style="color:#777">{{ order.customer_phone|default:"No phone" }}</div>
+        <div style="color:#777;margin-top:4px">{{ order.delivery_address|default:"No address" }}</div>
+        <div style="color:#777">Barangay: {{ order.barangay|default:"—" }}</div>
+        {% if order.landmark %}<div style="color:#777">Landmark: {{ order.landmark }}</div>{% endif %}
+      </div>
+      <div>
+        <div style="font-size:0.75rem;text-transform:uppercase;color:#aaa;font-weight:700">Assigned Zone</div>
+        {% if order.delivery_zone or order.delivery_zone_name %}
+          <div>{{ order.delivery_zone.name|default:order.delivery_zone_name }}</div>
+          <div style="color:#777">Area: {{ order.delivery_zone_area|default:order.barangay|default:"—" }}</div>
+          {% if latest_quotation.zone_default_fee_snapshot is not None %}
+          <div style="color:#777">Zone default fee snapshot: &#8369;{{ latest_quotation.zone_default_fee_snapshot|floatformat:2 }}</div>
+          {% elif order.delivery_zone %}
+          <div style="color:#777">Zone default fee: &#8369;{{ order.delivery_zone.default_fee|floatformat:2 }}</div>
+          {% endif %}
+        {% else %}
+          <div style="color:#b45309;font-weight:600">No delivery zone assigned</div>
+        {% endif %}
+      </div>
+      <div>
+        <div style="font-size:0.75rem;text-transform:uppercase;color:#aaa;font-weight:700">Current Quotation</div>
+        {% if latest_quotation %}
+          <div><span class="badge {% if latest_quotation.status == 'quoted' %}badge-ready{% else %}badge-cancelled{% endif %}">{{ latest_quotation.get_status_display }}</span></div>
+          <div style="font-size:1.15rem;font-weight:700;margin-top:4px">&#8369;{{ latest_quotation.quoted_fee|floatformat:2 }}</div>
+          <div style="color:#777">Version {{ latest_quotation.version }}</div>
+          <div style="color:#777">By {{ latest_quotation.created_by.get_full_name|default:latest_quotation.created_by.username|default:"Unknown" }}</div>
+          <div style="color:#777">{{ latest_quotation.created_at|date:"M d, Y g:i A" }}</div>
+          {% if latest_quotation.adjustment_reason %}
+          <div style="color:#777;margin-top:4px"><strong>Reason:</strong> {{ latest_quotation.adjustment_reason }}</div>
+          {% endif %}
+        {% else %}
+          <div style="color:#aaa">No quotation yet.</div>
+        {% endif %}
+        <div style="color:#777;margin-top:6px;font-size:0.85rem">Order quoted mirror: &#8369;{{ order.quoted_delivery_fee|floatformat:2 }}</div>
+      </div>
+    </div>
+
+    {% if quotations %}
+    <h4 style="margin-bottom:8px">Quotation History</h4>
+    <div class="table-wrapper" style="margin-bottom:16px">
+      <table>
+        <thead>
+          <tr>
+            <th>Version</th>
+            <th>Status</th>
+            <th>Quoted Fee</th>
+            <th>Zone Snapshot</th>
+            <th>Zone Default</th>
+            <th>Created By</th>
+            <th>Created At</th>
+            <th>Superseded</th>
+            <th>Reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for quotation in quotations %}
+          <tr>
+            <td>v{{ quotation.version }}</td>
+            <td><span class="badge {% if quotation.status == 'quoted' %}badge-ready{% else %}badge-cancelled{% endif %}">{{ quotation.get_status_display }}</span></td>
+            <td>&#8369;{{ quotation.quoted_fee|floatformat:2 }}</td>
+            <td>
+              {% if quotation.zone_name_snapshot %}{{ quotation.zone_name_snapshot }}{% else %}No zone{% endif %}
+              {% if quotation.zone_area_snapshot %}<div style="color:#888;font-size:0.8rem">{{ quotation.zone_area_snapshot }}</div>{% endif %}
+            </td>
+            <td>{% if quotation.zone_default_fee_snapshot is not None %}&#8369;{{ quotation.zone_default_fee_snapshot|floatformat:2 }}{% else %}&mdash;{% endif %}</td>
+            <td>{{ quotation.created_by.get_full_name|default:quotation.created_by.username|default:"Unknown" }}</td>
+            <td>{{ quotation.created_at|date:"M d, Y g:i A" }}</td>
+            <td>{% if quotation.superseded_at %}{{ quotation.superseded_at|date:"M d, Y g:i A" }}{% if quotation.superseded_by %} → v{{ quotation.superseded_by.version }}{% endif %}{% else %}&mdash;{% endif %}</td>
+            <td>{{ quotation.adjustment_reason|default:"—" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if can_quote_delivery %}
+    <div style="border-top:1px solid #eee;padding-top:16px">
+      <h4 style="margin-bottom:8px">{% if latest_quotation %}Revise Quotation (Version {{ next_quotation_version }}){% else %}Create Quotation (Version 1){% endif %}</h4>
+      <p style="color:#777;font-size:0.85rem;margin-bottom:12px">
+        Submitting creates an official quotation immediately. It does not change the order status, payment status, or order total.
+        {% if latest_quotation %}A reason is required for every revision.{% elif not order.delivery_zone %}A reason is required because no delivery zone is assigned.{% endif %}
+      </p>
+      <form method="post" action="{% url 'orders:delivery_quotation_submit' order.pk %}">
+        {% csrf_token %}
+        {% if quotation_form.non_field_errors %}<div class="form-error">{{ quotation_form.non_field_errors }}</div>{% endif %}
+        <div style="margin-bottom:12px">
+          <label for="id_quoted_fee" style="display:block;font-weight:600;margin-bottom:4px">{{ quotation_form.quoted_fee.label }}</label>
+          {{ quotation_form.quoted_fee }}
+          {% if quotation_form.quoted_fee.errors %}<div class="form-error" style="color:#dc3545;font-size:0.85rem">{{ quotation_form.quoted_fee.errors }}</div>{% endif %}
+        </div>
+        <div style="margin-bottom:12px">
+          <label for="id_adjustment_reason" style="display:block;font-weight:600;margin-bottom:4px">{{ quotation_form.adjustment_reason.label }}</label>
+          {{ quotation_form.adjustment_reason }}
+          {% if quotation_form.adjustment_reason.errors %}<div class="form-error" style="color:#dc3545;font-size:0.85rem">{{ quotation_form.adjustment_reason.errors }}</div>{% endif %}
+        </div>
+        <button type="submit" class="btn btn-primary">{% if latest_quotation %}Save Revised Quotation{% else %}Save Quotation{% endif %}</button>
+      </form>
+    </div>
+    {% else %}
+    <div style="background:#f5f5f5;border-radius:8px;padding:12px 16px;font-size:0.85rem;color:#666">
+      This order is {{ order.get_status_display|lower }}. Quotation history is shown, but new quotations and revisions are disabled.
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 
 <!-- GCash Payment Verification Modal -->
 <div id="gcash-verify-backdrop" class="modal-backdrop" style="display:none"

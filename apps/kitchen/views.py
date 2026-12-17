@@ -4,6 +4,7 @@ from django.views.decorators.http import require_GET, require_POST
 from django.http import JsonResponse
 from django.contrib import messages
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.formats import date_format
 from apps.accounts.decorators import (
@@ -15,10 +16,35 @@ from apps.orders.services import validate_status_transition
 from apps.audit.services import log_action
 
 
+def _kitchen_eligible_orders():
+    """Orders allowed on the kitchen board.
+
+    Non-delivery orders use the existing status-based rule.  Delivery orders
+    need defense-in-depth: approved quotation, staff delivery confirmation,
+    and verified payment when the payment method is GCash.
+    """
+    non_delivery = Q(order_type__in=['dine_in', 'takeout'])
+    delivery = (
+        Q(order_type='delivery')
+        & Q(delivery_confirmed_at__isnull=False)
+        & Q(delivery_confirmed_by__isnull=False)
+        & Q(quotations__status='approved')
+        & (
+            Q(payment_method='cash')
+            | Q(
+                payment_method='gcash',
+                is_paid=True,
+                gcash_status='verified',
+            )
+        )
+    )
+    return Order.objects.filter(non_delivery | delivery).distinct()
+
+
 @login_required
 @kitchen_staff_required
 def kitchen_orders(request):
-    orders = Order.objects.filter(
+    orders = _kitchen_eligible_orders().filter(
         status='preparing'
     ).prefetch_related('items__product').order_by('created_at')
     context = {
@@ -46,7 +72,7 @@ def api_kitchen_orders(request):
     Read-only, kitchen-staff only, never cached.
     """
     preparing = (
-        Order.objects.filter(status='preparing')
+        _kitchen_eligible_orders().filter(status='preparing')
         .prefetch_related('items')
         .order_by('created_at', 'pk')
     )
@@ -75,7 +101,7 @@ def api_kitchen_orders(request):
 
     ready = [
         {'order_id': row['pk'], 'order_number': row['order_number']}
-        for row in Order.objects.filter(status='ready')
+        for row in _kitchen_eligible_orders().filter(status='ready')
         .order_by('-ready_at', '-pk')
         .values('pk', 'order_number')[:20]
     ]

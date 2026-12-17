@@ -1,0 +1,69 @@
+{% extends "base_admin.html" %}
+{% block page_title %}Delivery Zones{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Delivery Zones</h1>
+    <p style="color:#777;margin-top:4px">Reference areas and default fees for delivery orders.</p>
+  </div>
+  {% if can_manage_zones %}
+  <a href="{% url 'orders:delivery_zone_create' %}" class="btn btn-primary">+ Add Delivery Zone</a>
+  {% endif %}
+</div>
+<div class="card">
+  <div class="table-wrapper">
+    <table class="table-categories" data-mobile-cards="true">
+      <thead>
+        <tr>
+          <th data-role="primary">Zone Name</th>
+          <th data-role="secondary">Covered Areas</th>
+          <th data-role="secondary">Default Fee</th>
+          <th data-role="secondary">Minimum Order</th>
+          <th data-role="status">Status</th>
+          <th data-role="secondary">Last Update</th>
+          {% if can_manage_zones %}<th data-role="actions">Actions</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for zone in zones %}
+        <tr>
+          <td style="font-weight:700">{{ zone.name }}</td>
+          <td>
+            {% for area in zone.areas.all %}
+              {{ area.area_name }}{% if not forloop.last %}, {% endif %}
+            {% empty %}
+              <span style="color:#aaa">No areas</span>
+            {% endfor %}
+          </td>
+          <td>&#8369;{{ zone.default_fee }}</td>
+          <td>{% if zone.minimum_order_amount is not None %}&#8369;{{ zone.minimum_order_amount }}{% else %}&mdash;{% endif %}</td>
+          <td>
+            <span class="badge {% if zone.is_active %}badge-ready{% else %}badge-cancelled{% endif %}">
+              {% if zone.is_active %}Active{% else %}Inactive{% endif %}
+            </span>
+          </td>
+          <td>{{ zone.updated_at|date:"M d, Y H:i" }}</td>
+          {% if can_manage_zones %}
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <a href="{% url 'orders:delivery_zone_edit' zone.pk %}" class="btn btn-sm btn-outline">Edit</a>
+              <form method="post" action="{% url 'orders:delivery_zone_toggle_active' zone.pk %}"
+                    style="display:inline"
+                    onsubmit="return confirm('{% if zone.is_active %}Deactivate{% else %}Activate{% endif %} this delivery zone? Historical orders are not changed.');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm {% if zone.is_active %}btn-outline{% else %}btn-caramel{% endif %}">
+                  {% if zone.is_active %}Deactivate{% else %}Activate{% endif %}
+                </button>
+              </form>
+            </div>
+          </td>
+          {% endif %}
+        </tr>
+        {% empty %}
+        <tr><td colspan="7" style="text-align:center;color:#aaa;padding:32px">No delivery zones yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

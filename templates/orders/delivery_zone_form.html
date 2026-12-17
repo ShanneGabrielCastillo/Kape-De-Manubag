@@ -1,0 +1,80 @@
+{% extends "base_admin.html" %}
+{% block page_title %}{{ title }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ title }}</h1>
+    <p style="color:#777;margin-top:4px">Set the zone details and the areas it covers. Changes do not change past orders.</p>
+  </div>
+  <a href="{% url 'orders:delivery_zone_list' %}" class="btn btn-outline">Back to Delivery Zones</a>
+</div>
+
+{% if form.non_field_errors %}
+<div class="alert alert-danger" style="margin-bottom:20px">
+  {% for error in form.non_field_errors %}<div>{{ error }}</div>{% endfor %}
+</div>
+{% endif %}
+
+<div class="card" style="padding:24px;max-width:760px">
+  <form method="post" novalidate>
+    {% csrf_token %}
+
+    <div class="form-group{% if form.name.errors %} has-error{% endif %}">
+      <label class="form-label" for="{{ form.name.id_for_label }}">Zone Name *</label>
+      {{ form.name }}
+      {% if form.name.errors %}<p style="color:var(--red-accent)">{{ form.name.errors.0 }}</p>{% endif %}
+    </div>
+
+    <div class="form-group{% if form.default_fee.errors %} has-error{% endif %}">
+      <label class="form-label" for="{{ form.default_fee.id_for_label }}">Default Delivery Fee *</label>
+      {{ form.default_fee }}
+      {% if form.default_fee.errors %}<p style="color:var(--red-accent)">{{ form.default_fee.errors.0 }}</p>{% endif %}
+      <p style="color:#777;font-size:0.9rem">Reference amount only. It is not charged to orders yet.</p>
+    </div>
+
+    <div class="form-group{% if form.minimum_order_amount.errors %} has-error{% endif %}">
+      <label class="form-label" for="{{ form.minimum_order_amount.id_for_label }}">Minimum Order Amount (Optional)</label>
+      {{ form.minimum_order_amount }}
+      {% if form.minimum_order_amount.errors %}<p style="color:var(--red-accent)">{{ form.minimum_order_amount.errors.0 }}</p>{% endif %}
+      <p style="color:#777;font-size:0.9rem">Leave blank when this zone has no minimum order amount.</p>
+    </div>
+
+    <div class="form-group{% if form.areas.errors %} has-error{% endif %}">
+      <label class="form-label" for="{{ form.areas.id_for_label }}">Covered Areas / Barangays</label>
+      {{ form.areas }}
+      {% if form.areas.errors %}<p style="color:var(--red-accent)">{{ form.areas.errors.0 }}</p>{% endif %}
+      <p style="color:#777;font-size:0.9rem">{{ form.areas.help_text }}</p>
+    </div>
+
+    <div class="form-group{% if form.reassign_areas.errors %} has-error{% endif %}">
+      <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
+        {{ form.reassign_areas }}
+        <span>
+          <strong>{{ form.reassign_areas.label }}</strong><br>
+          <span style="color:#777;font-size:0.9rem">{{ form.reassign_areas.help_text }}</span>
+        </span>
+      </label>
+      {% if form.reassign_areas.errors %}<p style="color:var(--red-accent)">{{ form.reassign_areas.errors.0 }}</p>{% endif %}
+    </div>
+
+    <div class="form-group{% if form.is_active.errors %} has-error{% endif %}">
+      <label style="display:flex;gap:8px;align-items:center;cursor:pointer">
+        {{ form.is_active }}
+        <span><strong>Active</strong> &mdash; inactive zones are hidden from future zone choices. Past orders are not changed.</span>
+      </label>
+      {% if form.is_active.errors %}<p style="color:var(--red-accent)">{{ form.is_active.errors.0 }}</p>{% endif %}
+    </div>
+
+    <div class="form-group{% if form.notes.errors %} has-error{% endif %}">
+      <label class="form-label" for="{{ form.notes.id_for_label }}">Notes (Optional)</label>
+      {{ form.notes }}
+      {% if form.notes.errors %}<p style="color:var(--red-accent)">{{ form.notes.errors.0 }}</p>{% endif %}
+    </div>
+
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:20px">
+      <a href="{% url 'orders:delivery_zone_list' %}" class="btn btn-outline">Cancel</a>
+      <button type="submit" class="btn btn-primary">Save Delivery Zone</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

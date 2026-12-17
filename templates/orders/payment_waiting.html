@@ -158,13 +158,40 @@
     <div class="order-number-pill">{{ order.order_number }}</div>
     <div class="waiting-title" id="waiting-title">
       {% if order.is_paid %}Payment Confirmed
+      {% elif order.order_type == 'delivery' and approved_quotation and order.delivery_confirmed_at %}Delivery Confirmed
+      {% elif order.order_type == 'delivery' and approved_quotation %}Quotation Approved
+      {% elif order.order_type == 'delivery' and current_quotation and current_quotation.status == 'rejected' %}Quotation Rejected
+      {% elif order.order_type == 'delivery' and current_quotation and current_quotation.status == 'quoted' %}Quotation Awaiting Acceptance
+      {% elif order.order_type == 'delivery' %}Quotation Pending
       {% elif order.payment_method == 'gcash' and order.gcash_status == 'pending' %}Payment Submitted
       {% elif order.payment_method == 'gcash' and order.gcash_status == 'rejected' %}Payment Not Verified
       {% else %}Payment Required{% endif %}
     </div>
     <div class="waiting-subtitle" id="waiting-subtitle">
       {% if order.is_paid %}
-        Your payment has been verified. Please wait while your order is being prepared.
+        {% if order.order_type == 'delivery' and order.delivery_confirmed_at %}
+          Your payment is confirmed and your delivery order is being prepared.
+        {% elif order.order_type == 'delivery' %}
+          Your GCash payment is verified. Your delivery order still awaits staff confirmation.
+        {% else %}
+          Your payment has been verified. Please wait while your order is being prepared.
+        {% endif %}
+      {% elif order.order_type == 'delivery' and order.gcash_status == 'verified' %}
+        GCash payment verified. Waiting for staff delivery confirmation.
+      {% elif order.order_type == 'delivery' and order.delivery_confirmed_at %}
+        Delivery confirmed. Your order is being prepared.
+      {% elif order.order_type == 'delivery' and approved_quotation %}
+        {% if order.payment_method == 'gcash' %}
+          Please pay via GCash using the details below, then upload your payment screenshot.
+        {% else %}
+          Cash on Delivery: payment is collected by the rider upon delivery.
+        {% endif %}
+      {% elif order.order_type == 'delivery' and current_quotation and current_quotation.status == 'rejected' %}
+        Your quotation was rejected. Staff will review and may send a new quotation.
+      {% elif order.order_type == 'delivery' and current_quotation and current_quotation.status == 'quoted' %}
+        Please review and accept your delivery quotation to continue.
+      {% elif order.order_type == 'delivery' %}
+        Staff is reviewing your delivery details and will prepare a quotation.
       {% elif order.payment_method == 'gcash' and order.gcash_status == 'pending' %}
         Your GCash payment screenshot has been submitted. Staff will verify your payment shortly.
       {% elif order.payment_method == 'gcash' and order.gcash_status == 'rejected' %}
@@ -177,8 +204,24 @@
     </div>
   </div>
 
+  {# ── Delivery quotation status ── #}
+  {% if order.order_type == 'delivery' %}
+  <div class="waiting-card" id="delivery-quotation-card">
+    <div class="waiting-card-label">Delivery Quotation</div>
+    {% if current_quotation %}
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+        <span><strong>Version {{ current_quotation.version }}</strong> — {{ current_quotation.get_status_display }}</span>
+        <span style="font-weight:700;color:var(--caramel)">₱{{ current_quotation.quoted_fee|floatformat:2 }}</span>
+      </div>
+      <a href="{% url 'orders:customer_delivery_quotation' order.tracking_token %}" class="btn btn-outline btn-block" style="margin-top:10px">View Quotation</a>
+    {% else %}
+      <p style="margin:0;color:#777;font-size:0.88rem">No quotation has been created yet. Staff will review your delivery details and send a quotation.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {# ── GCash payment info ── #}
-  {% if order.payment_method == 'gcash' and not order.is_paid %}
+  {% if order.payment_method == 'gcash' and not order.is_paid and gcash_allowed %}
   {% if gcash_settings and gcash_settings.is_configured %}
   <div class="gcash-info-card" id="gcash-info-card">
     <h3><i data-lucide="smartphone" class="btn-icon" aria-hidden="true"></i> GCash Payment Details</h3>
@@ -231,7 +274,7 @@
   {% endif %}
 
   {# ── GCash reference submission form ── #}
-  {% if order.payment_method == 'gcash' and not order.is_paid and order.gcash_status in 'none,rejected' %}
+  {% if order.payment_method == 'gcash' and not order.is_paid and order.gcash_status in 'none,rejected' and gcash_allowed %}
   <div class="waiting-card" id="gcash-form-card">
     <div class="waiting-card-label">
       {% if order.gcash_status == 'rejected' %}Re-Submit Payment{% else %}Submit Payment Screenshot{% endif %}
@@ -288,13 +331,23 @@
   {% if order.payment_method == 'cash' and not order.is_paid %}
   <div class="waiting-card">
     <div class="waiting-card-label">Payment Status</div>
-    <div id="pay-status-pill" class="pay-status pay-status-unpaid">
-      <span class="pay-dot pay-dot-unpaid" id="pay-dot"></span>
-      <span id="pay-status-text">Waiting for Payment</span>
-    </div>
-    <p style="margin-top:10px;font-size:0.8rem;color:#aaa" id="pay-status-hint">
-      Your order will be confirmed after our staff verifies your payment.
-    </p>
+    {% if order.order_type == 'delivery' %}
+      <div id="pay-status-pill" class="pay-status pay-status-submitted">
+        <span class="pay-dot pay-dot-submitted" id="pay-dot"></span>
+        <span id="pay-status-text">Cash on Delivery</span>
+      </div>
+      <p style="margin-top:10px;font-size:0.8rem;color:#aaa" id="pay-status-hint">
+        Please prepare ₱{{ order.total|floatformat:2 }}. Payment is collected by the rider upon delivery.
+      </p>
+    {% else %}
+      <div id="pay-status-pill" class="pay-status pay-status-unpaid">
+        <span class="pay-dot pay-dot-unpaid" id="pay-dot"></span>
+        <span id="pay-status-text">Waiting for Payment</span>
+      </div>
+      <p style="margin-top:10px;font-size:0.8rem;color:#aaa" id="pay-status-hint">
+        Your order will be confirmed after our staff verifies your payment.
+      </p>
+    {% endif %}
   </div>
   {% endif %}
 
@@ -345,6 +398,12 @@
     <div class="order-item-row" style="color:#888;font-size:0.82rem">
       <span>📦 Packaging Fee</span>
       <span>₱{{ order.packaging_fee|floatformat:2 }}</span>
+    </div>
+    {% endif %}
+    {% if order.delivery_fee and order.delivery_fee > 0 %}
+    <div class="order-item-row" style="color:#888;font-size:0.82rem">
+      <span>🛵 Delivery Fee</span>
+      <span>₱{{ order.delivery_fee|floatformat:2 }}</span>
     </div>
     {% endif %}
     <div class="order-total-row">

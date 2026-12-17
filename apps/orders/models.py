@@ -69,6 +69,186 @@ def acquire_order_id_allocation_lock():
         )
 
 
+def normalize_area_name(value):
+    """Normalize a barangay/area name for duplicate detection."""
+    return ' '.join(str(value or '').split()).casefold()
+
+
+class DeliveryZone(models.Model):
+    """Staff-managed delivery area reference and its default fee."""
+
+    name = models.CharField(max_length=120, unique=True)
+    default_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    minimum_order_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        help_text='Optional minimum order subtotal for this zone.',
+    )
+    is_active = models.BooleanField(default=True)
+    notes = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='delivery_zones_created',
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='delivery_zones_updated',
+    )
+
+    class Meta:
+        ordering = ['name']
+        constraints = [
+            models.CheckConstraint(
+                **_orders_check(condition=models.Q(default_fee__gte=0)),
+                name='deliveryzone_default_fee_non_negative',
+            ),
+            models.CheckConstraint(
+                **_orders_check(condition=(
+                    models.Q(minimum_order_amount__isnull=True)
+                    | models.Q(minimum_order_amount__gte=0)
+                )),
+                name='deliveryzone_minimum_order_non_negative',
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class DeliveryZoneArea(models.Model):
+    """One normalized area name assigned to exactly one delivery zone."""
+
+    zone = models.ForeignKey(
+        DeliveryZone,
+        on_delete=models.PROTECT,
+        related_name='areas',
+    )
+    area_name = models.CharField(max_length=120)
+    normalized_name = models.CharField(max_length=120, unique=True, editable=False)
+
+    class Meta:
+        ordering = ['area_name']
+        constraints = [
+            models.CheckConstraint(
+                **_orders_check(condition=~models.Q(normalized_name='')),
+                name='deliveryzonearea_normalized_non_empty',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.area_name = ' '.join(str(self.area_name or '').split())
+        self.normalized_name = normalize_area_name(self.area_name)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f'{self.area_name} ({self.zone.name})'
+
+
+class DeliveryQuotation(models.Model):
+    """Append-only official delivery quotation version for a delivery order.
+
+    A revision is always a new row; previous rows keep their original values
+    and are marked ``superseded`` with a link to the newer row.  Quotation
+    status is independent from ``Order.status`` and ``Order.is_paid``.
+    """
+
+    STATUS_QUOTED = 'quoted'
+    STATUS_APPROVED = 'approved'
+    STATUS_REJECTED = 'rejected'
+    STATUS_SUPERSEDED = 'superseded'
+    STATUS_CHOICES = [
+        (STATUS_QUOTED, 'Quoted'),
+        (STATUS_APPROVED, 'Approved'),
+        (STATUS_REJECTED, 'Rejected'),
+        (STATUS_SUPERSEDED, 'Superseded'),
+    ]
+
+    order = models.ForeignKey(
+        'Order',
+        on_delete=models.PROTECT,
+        related_name='quotations',
+    )
+    version = models.PositiveIntegerField()
+    status = models.CharField(
+        max_length=20, choices=STATUS_CHOICES, default=STATUS_QUOTED,
+    )
+    quoted_fee = models.DecimalField(max_digits=10, decimal_places=2)
+    zone = models.ForeignKey(
+        DeliveryZone,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='quotations',
+    )
+    zone_name_snapshot = models.CharField(
+        max_length=120, blank=True, default='',
+        help_text='Delivery zone name at quotation time.',
+    )
+    zone_area_snapshot = models.CharField(
+        max_length=120, blank=True, default='',
+        help_text='Delivery area at quotation time.',
+    )
+    zone_default_fee_snapshot = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        help_text='Assigned zone default fee at quotation time, if a zone was assigned.',
+    )
+    adjustment_reason = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='delivery_quotations_created',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    superseded_at = models.DateTimeField(null=True, blank=True)
+    superseded_by = models.ForeignKey(
+        'self',
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='supersedes',
+    )
+
+    class Meta:
+        ordering = ['order_id', 'version']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['order', 'version'],
+                name='deliveryquotation_order_version_unique',
+            ),
+            models.CheckConstraint(
+                **_orders_check(condition=models.Q(quoted_fee__gte=0)),
+                name='deliveryquotation_quoted_fee_non_negative',
+            ),
+            models.UniqueConstraint(
+                fields=['order'],
+                condition=models.Q(status__in=['quoted', 'approved']),
+                name='deliveryquotation_one_current_per_order',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['order', '-version'],
+                name='dq_order_version_idx',
+            ),
+            models.Index(
+                fields=['order', 'created_at'],
+                name='dq_order_created_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f'Quotation v{self.version} for Order #{self.order_id} '
+            f'({self.quoted_fee})'
+        )
+
+
 class Order(models.Model):
     STATUS_CHOICES = [
         ('awaiting_payment', 'Awaiting Payment'),
@@ -103,6 +283,53 @@ class Order(models.Model):
     landmark = models.CharField(
         max_length=200, blank=True, default='',
         help_text='Optional landmark snapshot for Delivery orders.',
+    )
+    # Delivery zone reference and snapshots.  These fields are for the future
+    # quotation workflow; Phase 2 does not write them from checkout.
+    delivery_zone = models.ForeignKey(
+        'DeliveryZone',
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='orders',
+        help_text='Delivery zone selected for this order, if any.',
+    )
+    delivery_zone_name = models.CharField(
+        max_length=120, blank=True, default='',
+        help_text='Snapshot of the delivery zone name at order time.',
+    )
+    delivery_zone_area = models.CharField(
+        max_length=120, blank=True, default='',
+        help_text='Snapshot of the covered area name at order time.',
+    )
+    quoted_delivery_fee = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0,
+        help_text='Delivery fee quoted by staff. Zero until Phase 3 quoting is used.',
+    )
+    delivery_fee = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0,
+        help_text='Approved delivery fee included in the order total. Zero in Phase 2.',
+    )
+    delivery_fee_adjusted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='delivery_fee_adjustments',
+        help_text='Staff member who adjusted the delivery fee.',
+    )
+    delivery_fee_adjustment_reason = models.TextField(
+        blank=True, default='',
+        help_text='Reason for a manual delivery fee adjustment.',
+    )
+    delivery_confirmed_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text='When staff confirmed this delivery order for kitchen preparation.',
+    )
+    delivery_confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='delivery_confirmations',
+        help_text='Staff member who confirmed this delivery order.',
     )
     table_number = models.CharField(max_length=10, blank=True)
     order_type = models.CharField(max_length=20, choices=ORDER_TYPE_CHOICES, default='dine_in')
@@ -300,8 +527,12 @@ class Order(models.Model):
         from apps.orders.services import calculate_packaging_fee
         self.subtotal = sum(item.subtotal for item in self.items.all())
         self.packaging_fee = calculate_packaging_fee(self)
-        self.total = self.subtotal + self.packaging_fee - self.discount
-        self.save(update_fields=['subtotal', 'packaging_fee', 'total'])
+        self.total = (
+            self.subtotal + self.packaging_fee - self.discount + self.delivery_fee
+        )
+        self.save(update_fields=[
+            'subtotal', 'packaging_fee', 'delivery_fee', 'total',
+        ])
 
     def get_queue_position(self):
         active = ['awaiting_payment', 'preparing']

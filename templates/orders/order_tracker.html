@@ -179,7 +179,29 @@
     <div class="tracker-status-label" id="tracker-status-label">{{ order.get_status_display }}</div>
     <div class="tracker-customer" id="tracker-customer-name">{{ order.customer_name }}</div>
     <div class="tracker-order-type" id="tracker-order-type">{{ order.get_order_type_display }}</div>
-    {% if order.status == 'awaiting_payment' %}
+    {% if order.order_type == 'delivery' %}
+      {% if approved_quotation %}
+      <div style="margin-top:10px;font-size:0.82rem;color:#0f5132;background:#e8f5e9;border-radius:8px;padding:8px 14px;display:inline-block">
+        ✓ Quotation approved (₱{{ approved_quotation.quoted_fee|floatformat:2 }})
+        {% if order.payment_method == 'cash' %}<br>Cash on Delivery — pay the rider upon delivery.{% endif %}
+        {% if order.delivery_confirmed_at %}<br>Delivery confirmed — preparing your order.{% endif %}
+      </div>
+      {% elif current_quotation and current_quotation.status == 'rejected' %}
+      <div style="margin-top:10px;font-size:0.82rem;color:#842029;background:#f8d7da;border-radius:8px;padding:8px 14px;display:inline-block">
+        Quotation rejected. Staff will review and may send a new quotation.
+        <br><a href="{% url 'orders:customer_delivery_quotation' order.tracking_token %}" style="color:#842029;font-weight:700;text-decoration:underline">View quotation →</a>
+      </div>
+      {% elif current_quotation and current_quotation.status == 'quoted' %}
+      <div style="margin-top:10px;font-size:0.82rem;color:#856404;background:#fff3cd;border-radius:8px;padding:8px 14px;display:inline-block">
+        🧾 A delivery quotation is awaiting your acceptance.
+        <br><a href="{% url 'orders:customer_delivery_quotation' order.tracking_token %}" style="color:#856404;font-weight:700;text-decoration:underline">Review quotation →</a>
+      </div>
+      {% else %}
+      <div style="margin-top:10px;font-size:0.82rem;color:#856404;background:#fff3cd;border-radius:8px;padding:8px 14px;display:inline-block">
+        Staff is reviewing your delivery details and will prepare a quotation.
+      </div>
+      {% endif %}
+    {% elif order.status == 'awaiting_payment' %}
     <div style="margin-top:10px;font-size:0.82rem;color:#856404;background:#fff3cd;border-radius:8px;padding:8px 14px;display:inline-block">
       💳 Please go to the cashier to pay.
       <br><a href="{% url 'orders:payment_waiting' order.tracking_token %}" style="color:#856404;font-weight:700;text-decoration:underline">View payment page →</a>
@@ -259,6 +281,12 @@
       <div class="order-item-row" style="color:#888;font-size:0.82rem">
         <span>📦 Packaging Fee</span>
         <span>₱{{ order.packaging_fee|floatformat:2 }}</span>
+      </div>
+      {% endif %}
+      {% if order.delivery_fee and order.delivery_fee > 0 %}
+      <div class="order-item-row" style="color:#888;font-size:0.82rem">
+        <span>🛵 Delivery Fee</span>
+        <span>₱{{ order.delivery_fee|floatformat:2 }}</span>
       </div>
       {% endif %}
       <div class="order-total-row">

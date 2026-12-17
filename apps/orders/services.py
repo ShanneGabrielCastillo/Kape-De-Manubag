@@ -124,26 +124,142 @@ def validate_status_transition(current_status: str, new_status: str, order=None)
             f"to \"{new_label}\"."
         )
 
-    # ── Business-rule: pending → preparing requires payment for customer orders.
-    # ── Business-rule: awaiting_payment → preparing requires is_paid=True.
-    # process_payment sets is_paid=True and transitions to preparing in one
-    # atomic step, so this gate only fires if something tries to manually
-    # advance an unpaid awaiting_payment order to preparing.
+    # ── Business-rule: awaiting_payment → preparing.
     if new_status == 'preparing' and current_status == 'awaiting_payment':
-        if order is not None and not order.is_paid:
-            raise ValueError(
-                "Cannot start preparation: payment has not been confirmed yet. "
-                "Please process the payment first."
-            )
+        if order is not None:
+            if order.order_type == 'delivery':
+                if not order.quotations.filter(status='approved').exists():
+                    raise ValueError(
+                        "Cannot start preparation: the delivery quotation has "
+                        "not been approved by the customer."
+                    )
+                if (
+                    order.delivery_confirmed_at is None
+                    or order.delivery_confirmed_by_id is None
+                ):
+                    raise ValueError(
+                        "Cannot start preparation: staff delivery confirmation "
+                        "has not been recorded yet."
+                    )
+                if order.payment_method == 'gcash':
+                    if not order.is_paid or order.gcash_status != 'verified':
+                        raise ValueError(
+                            "Cannot start preparation: GCash payment has not "
+                            "been verified yet."
+                        )
+                elif order.payment_method == 'cash':
+                    # Delivery cash is COD.  Advance payment is not required.
+                    pass
+                else:
+                    raise ValueError(
+                        "Cannot start preparation: unsupported delivery "
+                        "payment method."
+                    )
+            elif not order.is_paid:
+                raise ValueError(
+                    "Cannot start preparation: payment has not been confirmed yet. "
+                    "Please process the payment first."
+                )
 
     # ── Business-rule: an order can only be completed once payment is
-    # confirmed.  This prevents unpaid orders from appearing in finance
-    # totals and keeps sales reports accurate.
-    if new_status == 'completed' and order is not None and not order.is_paid:
-        raise ValueError(
-            "Cannot mark as Completed: this order is not paid yet. "
-            "Please collect payment first."
+    # confirmed.  Delivery GCash requires verified payment; delivery COD
+    # requires recorded COD collection (which sets is_paid and paid_at).
+    if new_status == 'completed' and order is not None:
+        if order.order_type == 'delivery':
+            if order.payment_method == 'gcash':
+                if not order.is_paid or order.gcash_status != 'verified':
+                    raise ValueError(
+                        "Cannot mark as Completed: GCash payment has not been "
+                        "verified yet."
+                    )
+            elif order.payment_method == 'cash':
+                if not order.is_paid or order.paid_at is None:
+                    raise ValueError(
+                        "Cannot mark as Completed: COD collection has not been "
+                        "recorded yet."
+                    )
+            else:
+                raise ValueError(
+                    "Cannot mark as Completed: unsupported delivery payment "
+                    "method."
+                )
+        elif not order.is_paid:
+            raise ValueError(
+                "Cannot mark as Completed: this order is not paid yet. "
+                "Please collect payment first."
+            )
+
+
+def get_approved_quotation(order):
+    """Return the current approved quotation for *order*, if any."""
+    return (
+        order.quotations.filter(status='approved')
+        .order_by('-version')
+        .first()
+    )
+
+
+def get_active_quotation(order):
+    """Return the current active quotation (quoted or approved), if any."""
+    return (
+        order.quotations.filter(status__in=['quoted', 'approved'])
+        .order_by('-version')
+        .first()
+    )
+
+
+def delivery_confirmation_error(order):
+    """Return a user-facing error when delivery confirmation is not allowed."""
+    if order.order_type != 'delivery':
+        return 'Only delivery orders can be confirmed for delivery.'
+    if order.status in ('completed', 'cancelled'):
+        return f'Cannot confirm: this order is {order.get_status_display().lower()}.'
+    if order.status != 'awaiting_payment':
+        return (
+            f'Cannot confirm: order status is "{order.get_status_display()}", '
+            'not Awaiting Payment.'
         )
+    approved = get_approved_quotation(order)
+    if approved is None:
+        return (
+            'Cannot confirm: the customer has not approved a delivery '
+            'quotation yet.'
+        )
+    if approved.quoted_fee < 0:
+        return 'Cannot confirm: the approved delivery fee is invalid.'
+    if order.delivery_fee != approved.quoted_fee:
+        return (
+            'Cannot confirm: the order delivery fee does not match the '
+            'approved quotation.'
+        )
+    if order.payment_method == 'gcash':
+        if not order.is_paid or order.gcash_status != 'verified':
+            return (
+                'Cannot confirm: GCash payment must be verified before '
+                'delivery confirmation.'
+            )
+    elif order.payment_method != 'cash':
+        return 'Cannot confirm: unsupported delivery payment method.'
+    return None
+
+
+def cod_collection_error(order):
+    """Return a user-facing error when COD collection is not allowed."""
+    if order.order_type != 'delivery':
+        return 'COD collection applies only to delivery orders.'
+    if order.payment_method != 'cash':
+        return 'COD collection applies only to cash delivery orders.'
+    if order.is_paid:
+        return 'COD collection has already been recorded for this order.'
+    if order.status in ('completed', 'cancelled'):
+        return f'Cannot collect COD: this order is {order.get_status_display().lower()}.'
+    if order.delivery_confirmed_at is None:
+        return 'Cannot collect COD before staff delivery confirmation.'
+    if order.status not in ('preparing', 'ready'):
+        return (
+            f'Cannot collect COD: order status is "{order.get_status_display()}".'
+        )
+    return None
 
 
 def calculate_packaging_fee_for_items(items):

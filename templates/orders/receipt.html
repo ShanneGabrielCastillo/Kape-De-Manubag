@@ -63,6 +63,9 @@
   {% if order.packaging_fee and order.packaging_fee > 0 %}
   <div class="row"><span>Packaging Fee:</span><span>₱{{ order.packaging_fee|floatformat:2 }}</span></div>
   {% endif %}
+  {% if order.delivery_fee and order.delivery_fee > 0 %}
+  <div class="row"><span>Delivery Fee:</span><span>₱{{ order.delivery_fee|floatformat:2 }}</span></div>
+  {% endif %}
   {% if order.discount %}<div class="row"><span>Discount:</span><span>-₱{{ order.discount|floatformat:2 }}</span></div>{% endif %}
   <div class="row total-row"><span>TOTAL:</span><span>₱{{ order.total|floatformat:2 }}</span></div>
 

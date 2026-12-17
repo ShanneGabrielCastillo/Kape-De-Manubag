@@ -274,6 +274,12 @@
         <span>₱{{ order.packaging_fee|floatformat:2 }}</span>
       </div>
       {% endif %}
+      {% if order.delivery_fee and order.delivery_fee > 0 %}
+      <div class="receipt-total-row">
+        <span>🛵 Delivery Fee</span>
+        <span>₱{{ order.delivery_fee|floatformat:2 }}</span>
+      </div>
+      {% endif %}
       {% if order.discount and order.discount > 0 %}
       <div class="receipt-total-row">
         <span>Discount</span>
