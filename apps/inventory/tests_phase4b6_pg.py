@@ -896,8 +896,19 @@ class ConcurrentApprovalAndRetirementTests(TransactionTestCase):
         Two concurrent retire_recipe() calls on the same approved recipe:
         exactly one succeeds; the second is rejected by the post-lock
         status recheck (which finds 'retired' after the winner committed).
+
+        The product must be in legacy inventory mode so that retire_recipe()
+        is permitted to retire the only approved recipe without a replacement.
+        (ingredient-mode products are protected by a service guard that
+        requires a replacement; that guard is tested separately and is not
+        the subject of this concurrency test.)
         """
+        from apps.menu.models import Product
         prod = _make_product()
+        Product.objects.filter(pk=prod.pk).update(
+            inventory_tracking_mode=Product.INVENTORY_TRACKING_LEGACY,
+        )
+        prod.inventory_tracking_mode = Product.INVENTORY_TRACKING_LEGACY
         ing  = _make_ingredient()
         rec  = _make_approved_recipe(prod, size='none', revision=1)
         _make_recipe_item(rec, ing)
@@ -964,8 +975,18 @@ class ConcurrentApprovalAndRetirementTests(TransactionTestCase):
           - rec_draft: approved.
           - Holder returned ok.
           - Approver returned ok.
+
+        The product must be in legacy inventory mode.  An ingredient-mode
+        product's service guard refuses to retire the only approved recipe
+        without a simultaneous replacement approval.  Legacy mode allows
+        standalone retirement, which is what this concurrency scenario tests.
         """
+        from apps.menu.models import Product
         prod  = _make_product()
+        Product.objects.filter(pk=prod.pk).update(
+            inventory_tracking_mode=Product.INVENTORY_TRACKING_LEGACY,
+        )
+        prod.inventory_tracking_mode = Product.INVENTORY_TRACKING_LEGACY
         ing   = _make_ingredient()
         user  = _make_user()
 
@@ -1085,17 +1106,32 @@ class ConcurrentProfileApprovalTests(TransactionTestCase):
     """
 
     @_require_postgresql
-    def test_concurrent_same_name_profile_approval_only_one_wins(self):
+    def test_concurrent_same_name_profile_approval_both_succeed(self):
         """
-        Two draft profiles with the same name (different revisions) approved
-        concurrently: at most one becomes approved.
+        Two pending profiles with the same name (different revisions) approved
+        concurrently: both service calls succeed because the same-name lock
+        serialises them.
 
-        The approve_packaging_profile() service locks each profile row
-        individually.  Two drafts with the same name but different PKs have
-        different row locks, so both transactions can proceed past their own
-        profile lock.  The partial unique index pp_one_approved_per_name
-        (case-insensitive) is the constraint backstop that prevents both from
-        committing as approved.
+        The approve_packaging_profile() service locks ALL profiles sharing
+        the same name in ascending PK order (step 2 of the protocol).  Both
+        concurrent transactions contend on the lowest-PK row in the set, so
+        one blocks until the other commits.  The winner approves its own
+        revision; the loser, once unblocked, finds the winner's revision as
+        an already-approved sibling, retires it, and approves its own.  Both
+        service calls return 'ok'.
+
+        This is analogous to ConcurrentRecipeApprovalTests: in both cases
+        the second transaction retires the first-approved row and approves
+        its own, leaving exactly one approved row and one retired row.
+
+        The partial unique index pp_one_approved_per_name remains the
+        database-level backstop (via a savepoint + IntegrityError catch)
+        for any residual race window that the same-name lock does not cover.
+
+        Final database state:
+          - Exactly one profile with the tested name is approved.
+          - The other profile is retired.
+          - No duplicate approved profiles exist.
         """
         profile_name = f'ConcProfile_{_uid()}'
         pkg  = _make_packaging_inv()
@@ -1131,13 +1167,23 @@ class ConcurrentProfileApprovalTests(TransactionTestCase):
         approved = PackagingProfile.objects.filter(
             name=profile_name, status=PackagingProfile.STATUS_APPROVED,
         )
-        self.assertLessEqual(approved.count(), 1,
-            f'At most one approved profile for the same name must exist. '
+        self.assertEqual(approved.count(), 1,
+            f'Exactly one approved profile for the same name must exist. '
             f'Found {approved.count()}. Results: {results}')
 
+        retired = PackagingProfile.objects.filter(
+            name=profile_name, status=PackagingProfile.STATUS_RETIRED,
+        )
+        self.assertEqual(retired.count(), 1,
+            f'Exactly one retired profile must exist (the one superseded by '
+            f'the second transaction). Found {retired.count()}. '
+            f'Results: {results}')
+
         ok_count = sum(1 for r in results if r[0] == 'ok')
-        self.assertLessEqual(ok_count, 1,
-            f'At most one approval should succeed. Results: {results}')
+        self.assertEqual(ok_count, 2,
+            f'Both concurrent approvals must succeed: the second transaction '
+            f'serialises via the same-name lock, retires the first-approved '
+            f'profile, and approves its own. Results: {results}')
 
 
 # =============================================================================
