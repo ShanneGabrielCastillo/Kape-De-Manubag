@@ -47,6 +47,12 @@
               <td style="color:var(--caramel);font-weight:600">₱{{ order.delivery_fee|floatformat:2 }}</td>
             </tr>
             {% endif %}
+            {% if order.discount and order.discount > 0 %}
+            <tr>
+              <td colspan="4" style="text-align:right;color:#888;font-size:0.85rem">Discount</td>
+              <td style="color:var(--green-success);font-weight:600">-₱{{ order.discount|floatformat:2 }}</td>
+            </tr>
+            {% endif %}
             <tr style="background:var(--cream)">
               <td colspan="4" style="text-align:right;font-weight:700">Total</td>
               <td style="font-weight:700;font-size:1.1rem;color:var(--brown-dark)">₱{{ order.total|floatformat:2 }}</td>
@@ -287,7 +293,8 @@
           </div>
           <div><strong>COD collection:</strong>
             {% if order.payment_method == 'cash' %}
-              {% if order.is_paid %}Collected{% if order.paid_at %} {{ order.paid_at|date:"M d, Y g:i A" }}{% endif %} (₱{{ order.amount_paid|floatformat:2 }})
+              {% if cod_collection_recorded_for_display %}Collected{% if order.paid_at %} {{ order.paid_at|date:"M d, Y g:i A" }}{% endif %} (₱{{ order.amount_paid|floatformat:2 }})
+              {% elif order.is_paid %}Historical payment — collection record unavailable
               {% else %}Not collected{% endif %}
             {% else %}Not applicable{% endif %}
           </div>

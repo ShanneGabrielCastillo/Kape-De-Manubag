@@ -20,8 +20,8 @@ _TERMINAL_STATUSES = frozenset({'completed', 'cancelled'})
 # toggle it could skip restoration or duplicate it.  Only the inventory
 # services (place_order_inventory / restore_inventory_for_order) may write it.
 _ORDER_READONLY_BASE = [
-    'order_number', 'created_at', 'cancelled_at', 'stock_deducted',
-    'request_token', 'tracking_token',
+    'order_number', 'order_type', 'created_at', 'cancelled_at',
+    'stock_deducted', 'request_token', 'tracking_token',
     # Delivery zone snapshots and fee fields are written only by the delivery
     # workflow (Phase 2 stores them for future use).
     'delivery_zone', 'delivery_zone_name', 'delivery_zone_area',
@@ -34,6 +34,23 @@ _ORDER_READONLY_BASE = [
     # may write it.
     'gcash_proof',
 ]
+# Payment fields that must not be changed through the admin form for an
+# active delivery order.  The protected COD collection and GCash verification
+# views are the only writers for these fields.
+_DELIVERY_PAYMENT_PROTECTED = [
+    'is_paid', 'paid_at', 'payment_method', 'amount_paid', 'change_amount',
+    'cashier', 'gcash_status', 'gcash_reference', 'gcash_notes',
+    'gcash_submitted_at', 'gcash_verified_at', 'gcash_verified_by',
+]
+# Financial snapshot fields that must not be changed through the admin form
+# for an active delivery order.  Quotation approval, item creation, and the
+# declared pricing rules are the only writers for these values.
+_DELIVERY_FINANCIAL_PROTECTED = [
+    'subtotal', 'discount', 'packaging_fee', 'total',
+]
+_DELIVERY_ADMIN_PROTECTED = (
+    _DELIVERY_PAYMENT_PROTECTED + _DELIVERY_FINANCIAL_PROTECTED
+)
 _ORDER_READONLY_TERMINAL = [
     'order_number', 'customer_name', 'customer_phone',
     'delivery_address', 'barangay', 'landmark', 'table_number',
@@ -175,25 +192,25 @@ class OrderAdmin(admin.ModelAdmin):
         """
         if obj is not None and obj.status in _TERMINAL_STATUSES:
             return _ORDER_READONLY_TERMINAL
+        if obj is not None and obj.order_type == 'delivery':
+            return list(_ORDER_READONLY_BASE) + [
+                field for field in _DELIVERY_ADMIN_PROTECTED
+                if field not in _ORDER_READONLY_BASE
+            ]
         return _ORDER_READONLY_BASE
 
     def save_model(self, request, obj, form, change):
-        """Block direct status changes to 'cancelled' through the ordinary
-        Django Admin change form.  Cancellation must go through the dedicated
-        intermediate cancellation page, which collects the required disposition
-        data and calls the shared ``on_status_changed()`` service.
+        """Enforce admin write protections in server-side save logic.
 
-        Without this override, an admin could bypass the disposition workflow
-        entirely by changing the status dropdown on the change form.
+        Admin forms hide protected fields, but crafted POST data must also be
+        rejected or neutralised here:
 
-        For all other valid status transitions (e.g. preparing → ready), the
-        override validates the transition, calls the inventory coordinator
-        (Phase 5B-3: no-op for non-cancel; Phase 6B will add consumption), and
-        saves normally.
-
-        Phase 5B-3: wrapped in transaction.atomic() with a locked read of the
-        Order row so the coordinator runs under the same lock hierarchy as the
-        view-based paths (Rev 7 §10.3).
+        * ``order_type`` is immutable for every order after creation.
+        * An active delivery order cannot change payment, GCash, or financial
+          fields.
+        * Terminal orders cannot be modified at all.
+        * A rejected status transition must not save other submitted edits.
+        * Direct cancellation still requires the cancellation workflow.
         """
         if not change:
             super().save_model(request, obj, form, change)
@@ -211,24 +228,82 @@ class OrderAdmin(admin.ModelAdmin):
                     super().save_model(request, obj, form, change)
                     return
 
+                # ── Order type is immutable after creation ────────────────
+                # Check both the model object (direct save_model calls) and
+                # raw POST data (a crafted form submission even though the
+                # field is excluded from the admin form).
+                posted_order_type = None
+                if request.method == 'POST':
+                    posted_order_type = request.POST.get('order_type')
+                order_type_changed = (
+                    obj.order_type != locked.order_type
+                    or (
+                        posted_order_type is not None
+                        and posted_order_type != locked.order_type
+                    )
+                )
+                if order_type_changed:
+                    obj.order_type = locked.order_type
+                    self.message_user(
+                        request,
+                        'Order type cannot be changed after an order is created. '
+                        'No changes were saved.',
+                        level='error',
+                    )
+                    return
+
+                # ── Terminal orders are permanent records ─────────────────
+                if locked.status in _TERMINAL_STATUSES:
+                    self.message_user(
+                        request,
+                        'Completed and cancelled orders cannot be modified. '
+                        'No changes were saved.',
+                        level='error',
+                    )
+                    return
+
+                # ── Protect active delivery payment and financial fields ──
+                if locked.order_type == 'delivery':
+                    protected_changed = False
+                    for field in _DELIVERY_ADMIN_PROTECTED:
+                        if field in ('cashier', 'gcash_verified_by'):
+                            current = getattr(obj, f'{field}_id')
+                            original = getattr(locked, f'{field}_id')
+                            if current != original:
+                                setattr(obj, f'{field}_id', original)
+                                protected_changed = True
+                        else:
+                            current = getattr(obj, field)
+                            original = getattr(locked, field)
+                            if current != original:
+                                setattr(obj, field, original)
+                                protected_changed = True
+                    if protected_changed:
+                        self.message_user(
+                            request,
+                            'Delivery payment and financial fields cannot be '
+                            'modified through the Admin form. The protected '
+                            'fields were restored; other permitted edits were '
+                            'saved.',
+                            level='error',
+                        )
+
                 original_status = locked.status
 
-                # No status change — just save the non-status edits normally.
+                # No status change — save permitted edits (protected fields
+                # have already been restored to their locked values).
                 if original_status == new_status:
                     super().save_model(request, obj, form, change)
                     return
 
-                # ── Block direct cancellation ─────────────────────────────
+                # ── Block direct cancellation (do not save any other edits) ──
                 if new_status == 'cancelled' and original_status != 'cancelled':
-                    # Revert the in-memory change so super().save_model() below
-                    # writes back the original status, not 'cancelled'.
-                    obj.status = original_status
-                    super().save_model(request, obj, form, change)
                     self.message_user(
                         request,
                         'Direct cancellation is not permitted from the Admin change '
                         'form.  Use the "Cancel Order" button to open the cancellation '
-                        'workflow, which collects the required disposition data.',
+                        'workflow, which collects the required disposition data. '
+                        'No changes were saved.',
                         level='error',
                     )
                     return
@@ -237,11 +312,10 @@ class OrderAdmin(admin.ModelAdmin):
                 try:
                     validate_status_transition(original_status, new_status, order=locked)
                 except ValueError as e:
-                    obj.status = original_status
-                    super().save_model(request, obj, form, change)
                     self.message_user(
                         request,
-                        f'Status change blocked: {e} The status was not changed.',
+                        f'Status change blocked: {e} The status was not changed '
+                        'and no other changes were saved.',
                         level='error',
                     )
                     return

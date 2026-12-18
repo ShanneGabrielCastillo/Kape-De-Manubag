@@ -5,8 +5,10 @@ Call these functions from views only, never from models.
 import logging
 
 from django.db import transaction
-from decimal import Decimal
+from django.utils import timezone
+from decimal import Decimal, DecimalException, InvalidOperation
 
+from apps.audit.services import log_action
 from apps.inventory.models import InventoryLog
 
 _logger = logging.getLogger(__name__)
@@ -92,6 +94,96 @@ VALID_TRANSITIONS: dict[str, set[str]] = {
 }
 
 
+def kitchen_eligible_order_q():
+    """Return the Q filter for orders allowed on the kitchen board.
+
+    Non-delivery orders keep the existing status-based rule.  Delivery orders
+    need an approved quotation, staff delivery confirmation, and a verified
+    GCash payment when the payment method is GCash.
+    """
+    from django.db.models import Q
+    non_delivery = Q(order_type__in=['dine_in', 'takeout'])
+    delivery = (
+        Q(order_type='delivery')
+        & Q(delivery_confirmed_at__isnull=False)
+        & Q(delivery_confirmed_by__isnull=False)
+        & Q(quotations__status='approved')
+        & (
+            Q(payment_method='cash')
+            | Q(
+                payment_method='gcash',
+                is_paid=True,
+                gcash_status='verified',
+            )
+        )
+    )
+    return non_delivery | delivery
+
+
+def delivery_kitchen_eligibility_error(order):
+    """Return an error when a delivery order is not allowed in the kitchen."""
+    if order.order_type != 'delivery':
+        return None
+    if order.delivery_confirmed_at is None or order.delivery_confirmed_by_id is None:
+        return 'Delivery order has not been confirmed by staff.'
+    if not order.quotations.filter(status='approved').exists():
+        return 'Delivery order has no approved quotation.'
+    if order.payment_method == 'gcash':
+        if not order.is_paid or order.gcash_status != 'verified':
+            return 'Delivery GCash payment has not been verified.'
+    elif order.payment_method != 'cash':
+        return 'Delivery order has an unsupported payment method.'
+    return None
+
+
+def cod_collection_matches_order(order, collection):
+    """True only when *collection* is an exact, consistent record for *order*.
+
+    This is a pure in-memory check.  It lets display code use an already
+    selected reverse relation without issuing an extra query, while keeping
+    the same strict consistency rules as cod_collection_recorded().
+    """
+    if order.order_type != 'delivery' or order.payment_method != 'cash':
+        return False
+    if collection is None or collection.order_id != order.pk:
+        return False
+    if not order.is_paid or order.paid_at is None or order.cashier_id is None:
+        return False
+    if collection.collected_by_id != order.cashier_id:
+        return False
+    if collection.collected_at != order.paid_at:
+        return False
+    if collection.amount_received != order.amount_paid:
+        return False
+    if collection.change_given != order.change_amount:
+        return False
+    if collection.amount_received < 0 or collection.change_given < 0:
+        return False
+    if collection.amount_received - collection.change_given != order.total:
+        return False
+    if collection.amount_received < order.total:
+        return False
+    return True
+
+
+def cod_collection_recorded(order):
+    """True only when an exact, consistent CODCollection exists for *order*.
+
+    A generic AuditLog entry is never sufficient.  The collection must belong
+    to this exact order and agree with all payment fields written by the COD
+    collection transaction.
+    """
+    from apps.orders.models import CODCollection
+
+    if order.order_type != 'delivery' or order.payment_method != 'cash':
+        return False
+    try:
+        collection = CODCollection.objects.get(order_id=order.pk)
+    except CODCollection.DoesNotExist:
+        return False
+    return cod_collection_matches_order(order, collection)
+
+
 def validate_status_transition(current_status: str, new_status: str, order=None) -> None:
     """Raise ValueError if current_status → new_status is not a valid transition.
 
@@ -161,9 +253,16 @@ def validate_status_transition(current_status: str, new_status: str, order=None)
                     "Please process the payment first."
                 )
 
+    # ── Business-rule: delivery orders must satisfy kitchen eligibility before
+    # preparation can be marked ready.
+    if new_status == 'ready' and order is not None and order.order_type == 'delivery':
+        error = delivery_kitchen_eligibility_error(order)
+        if error:
+            raise ValueError(f'Cannot mark as Ready: {error}')
+
     # ── Business-rule: an order can only be completed once payment is
     # confirmed.  Delivery GCash requires verified payment; delivery COD
-    # requires recorded COD collection (which sets is_paid and paid_at).
+    # requires the protected COD collection workflow (strict audit marker).
     if new_status == 'completed' and order is not None:
         if order.order_type == 'delivery':
             if order.payment_method == 'gcash':
@@ -173,7 +272,12 @@ def validate_status_transition(current_status: str, new_status: str, order=None)
                         "verified yet."
                     )
             elif order.payment_method == 'cash':
-                if not order.is_paid or order.paid_at is None:
+                if (
+                    not order.is_paid
+                    or order.paid_at is None
+                    or order.cashier_id is None
+                    or not cod_collection_recorded(order)
+                ):
                     raise ValueError(
                         "Cannot mark as Completed: COD collection has not been "
                         "recorded yet."
@@ -183,6 +287,11 @@ def validate_status_transition(current_status: str, new_status: str, order=None)
                     "Cannot mark as Completed: unsupported delivery payment "
                     "method."
                 )
+            financial_error, _approved_total = (
+                delivery_financial_breakdown_error(order)
+            )
+            if financial_error:
+                raise ValueError(f'Cannot mark as Completed: {financial_error}')
         elif not order.is_paid:
             raise ValueError(
                 "Cannot mark as Completed: this order is not paid yet. "
@@ -208,6 +317,180 @@ def get_active_quotation(order):
     )
 
 
+_MONEY_MAX = Decimal('99999999.99')
+_ITEM_PACKAGING_FEE_MAX = Decimal('999999.99')
+
+
+def _money_value_error(value, label, *, max_value=_MONEY_MAX):
+    """Return an error when *value* is not a valid two-decimal money value."""
+    if not isinstance(value, Decimal):
+        try:
+            value = Decimal(str(value))
+        except (InvalidOperation, ValueError, TypeError):
+            return f'The {label} is invalid.'
+    if not value.is_finite():
+        return f'The {label} is invalid.'
+    if value < 0:
+        return f'The {label} cannot be negative.'
+    if value > max_value:
+        return f'The {label} exceeds the maximum allowed amount.'
+    if (value * 100) != (value * 100).to_integral_value():
+        return f'The {label} cannot have more than two decimal places.'
+    return None
+
+
+def delivery_financial_breakdown_error(order):
+    """Return ``(error, approved_total)`` after validating every money value.
+
+    Recomputes the subtotal, packaging fee, and final total with
+    ``Order.calculated_total_values()``.  It compares all three against the
+    stored fields and validates the approved quotation fee against the order
+    delivery fee.  Nothing is saved or silently repaired.
+    """
+    approved = get_approved_quotation(order)
+    if approved is None:
+        return 'The customer has not approved a delivery quotation yet.', None
+    if approved.order_id != order.pk or approved.status != 'approved':
+        return 'The approved quotation does not belong to this order.', None
+    current = get_active_quotation(order)
+    if current is None or current.pk != approved.pk:
+        return 'The approved quotation is not the current quotation.', None
+
+    money_fields = (
+        (approved.quoted_fee, 'approved delivery fee', _MONEY_MAX),
+        (order.delivery_fee, 'order delivery fee', _MONEY_MAX),
+        (order.subtotal, 'order subtotal', _MONEY_MAX),
+        (order.packaging_fee, 'order packaging fee', _MONEY_MAX),
+        (order.discount, 'order discount', _MONEY_MAX),
+        (order.total, 'order total', _MONEY_MAX),
+    )
+    for value, label, max_value in money_fields:
+        error = _money_value_error(value, label, max_value=max_value)
+        if error:
+            return error, None
+
+    if order.delivery_fee != approved.quoted_fee:
+        return 'The order delivery fee does not match the approved quotation.', None
+
+    for item in order.items.all():
+        error = _money_value_error(item.subtotal, 'item subtotal')
+        if error:
+            return error, None
+        if item.packaging_fee_unit is not None:
+            error = _money_value_error(
+                item.packaging_fee_unit,
+                'item packaging fee',
+                max_value=_ITEM_PACKAGING_FEE_MAX,
+            )
+            if error:
+                return error, None
+
+    recomputed_subtotal, recomputed_packaging_fee, approved_total = (
+        order.calculated_total_values(delivery_fee=approved.quoted_fee)
+    )
+    computed_fields = (
+        (recomputed_subtotal, 'recomputed subtotal', _MONEY_MAX),
+        (recomputed_packaging_fee, 'recomputed packaging fee', _MONEY_MAX),
+        (approved_total, 'approved order total', _MONEY_MAX),
+    )
+    for value, label, max_value in computed_fields:
+        error = _money_value_error(value, label, max_value=max_value)
+        if error:
+            return error, None
+
+    if recomputed_subtotal != order.subtotal:
+        return 'The order subtotal does not match the order items.', None
+    if recomputed_packaging_fee != order.packaging_fee:
+        return 'The order packaging fee does not match the order type rules.', None
+    if approved_total <= 0:
+        return 'The approved order total must be greater than zero.', None
+    if order.total != approved_total:
+        return 'The order total does not match the approved quotation total.', None
+    return None, approved_total
+
+
+def approved_delivery_total_error(order):
+    """Return ``(error, approved_total)`` for COD collection validation."""
+    error, approved_total = delivery_financial_breakdown_error(order)
+    if error:
+        return f'Cannot collect COD: {error}', None
+    return None, approved_total
+
+
+def delivery_quotation_total_error(order, quoted_fee):
+    """Return ``(error, final_total)`` for a proposed delivery quotation fee.
+
+    The proposed fee and current order money fields are validated before a
+    quotation is created or accepted.  When line items exist, subtotal and
+    packaging fee are recomputed with ``Order.calculated_total_values()`` so
+    stale or inconsistent order data is rejected instead of repaired.  Nothing
+    is saved by this function.
+    """
+    error = _money_value_error(quoted_fee, 'quoted delivery fee')
+    if error:
+        return error, None
+
+    money_fields = (
+        (order.subtotal, 'order subtotal'),
+        (order.packaging_fee, 'order packaging fee'),
+        (order.discount, 'order discount'),
+    )
+    for value, label in money_fields:
+        error = _money_value_error(value, label)
+        if error:
+            return error, None
+
+    items = list(order.items.all())
+    if items:
+        for item in items:
+            error = _money_value_error(item.subtotal, 'item subtotal')
+            if error:
+                return error, None
+            if item.packaging_fee_unit is not None:
+                error = _money_value_error(
+                    item.packaging_fee_unit,
+                    'item packaging fee',
+                    max_value=_ITEM_PACKAGING_FEE_MAX,
+                )
+                if error:
+                    return error, None
+
+        recomputed_subtotal, recomputed_packaging_fee, final_total = (
+            order.calculated_total_values(delivery_fee=quoted_fee)
+        )
+        for value, label in (
+            (recomputed_subtotal, 'recomputed subtotal'),
+            (recomputed_packaging_fee, 'recomputed packaging fee'),
+        ):
+            error = _money_value_error(value, label)
+            if error:
+                return error, None
+        if recomputed_subtotal != order.subtotal:
+            return 'The order subtotal does not match the order items.', None
+        if recomputed_packaging_fee != order.packaging_fee:
+            return (
+                'The order packaging fee does not match the order type rules.',
+                None,
+            )
+    else:
+        # Legacy/test order records without line rows still validate their
+        # stored money fields and the fee-after-discount formula.
+        final_total = (
+            order.subtotal + order.packaging_fee - order.discount + quoted_fee
+        )
+
+    error = _money_value_error(final_total, 'quotation order total')
+    if error:
+        return error, None
+    if final_total <= 0:
+        return (
+            'The delivery quotation would make the order total zero or '
+            'negative. Please set a higher delivery fee or correct the order.',
+            None,
+        )
+    return None, final_total
+
+
 def delivery_confirmation_error(order):
     """Return a user-facing error when delivery confirmation is not allowed."""
     if order.order_type != 'delivery':
@@ -219,19 +502,9 @@ def delivery_confirmation_error(order):
             f'Cannot confirm: order status is "{order.get_status_display()}", '
             'not Awaiting Payment.'
         )
-    approved = get_approved_quotation(order)
-    if approved is None:
-        return (
-            'Cannot confirm: the customer has not approved a delivery '
-            'quotation yet.'
-        )
-    if approved.quoted_fee < 0:
-        return 'Cannot confirm: the approved delivery fee is invalid.'
-    if order.delivery_fee != approved.quoted_fee:
-        return (
-            'Cannot confirm: the order delivery fee does not match the '
-            'approved quotation.'
-        )
+    total_error, _approved_total = delivery_financial_breakdown_error(order)
+    if total_error:
+        return f'Cannot confirm: {total_error}'
     if order.payment_method == 'gcash':
         if not order.is_paid or order.gcash_status != 'verified':
             return (
@@ -245,21 +518,148 @@ def delivery_confirmation_error(order):
 
 def cod_collection_error(order):
     """Return a user-facing error when COD collection is not allowed."""
+    from apps.orders.models import CODCollection
+
     if order.order_type != 'delivery':
         return 'COD collection applies only to delivery orders.'
     if order.payment_method != 'cash':
         return 'COD collection applies only to cash delivery orders.'
-    if order.is_paid:
+    if order.is_paid or CODCollection.objects.filter(order_id=order.pk).exists():
         return 'COD collection has already been recorded for this order.'
     if order.status in ('completed', 'cancelled'):
         return f'Cannot collect COD: this order is {order.get_status_display().lower()}.'
-    if order.delivery_confirmed_at is None:
+    if (
+        order.delivery_confirmed_at is None
+        or order.delivery_confirmed_by_id is None
+    ):
         return 'Cannot collect COD before staff delivery confirmation.'
+    total_error, _approved_total = approved_delivery_total_error(order)
+    if total_error:
+        return total_error
     if order.status not in ('preparing', 'ready'):
         return (
             f'Cannot collect COD: order status is "{order.get_status_display()}".'
         )
     return None
+
+
+def _cod_collection_actor_error(actor):
+    if actor is None or not getattr(actor, 'is_authenticated', False):
+        return 'COD collection requires an authenticated staff account.'
+    if not (
+        getattr(actor, 'is_admin_user', False)
+        or getattr(actor, 'is_cashier', False)
+    ):
+        return 'COD collection can only be recorded by a cashier or admin.'
+    return None
+
+
+def _decimal_field_max(field):
+    """Return the largest value supported by a DecimalField definition."""
+    return (Decimal(10) ** field.max_digits - 1).scaleb(-field.decimal_places)
+
+
+def _cod_amount_and_change(raw_amount, approved_total):
+    """Validate the received cash amount and calculate exact change."""
+    from apps.orders.models import CODCollection
+
+    amount_field = CODCollection._meta.get_field('amount_received')
+    max_amount = _decimal_field_max(amount_field)
+
+    if raw_amount is None or (
+        isinstance(raw_amount, str) and raw_amount.strip() == ''
+    ):
+        amount = approved_total
+    else:
+        try:
+            amount = (
+                raw_amount if isinstance(raw_amount, Decimal)
+                else Decimal(str(raw_amount).strip())
+            )
+        except (InvalidOperation, ValueError, TypeError):
+            raise ValueError('Invalid COD collection amount.')
+
+    try:
+        if not amount.is_finite():
+            raise ValueError('Invalid COD collection amount.')
+        if not approved_total.is_finite() or approved_total < 0:
+            raise ValueError('Invalid order total for COD collection.')
+        if amount <= 0:
+            raise ValueError('COD collection amount must be greater than zero.')
+        if amount < approved_total:
+            raise ValueError(
+                f'COD collection amount must be at least ₱{approved_total:.2f}.'
+            )
+        # Check the actual database field range before any multiplication or
+        # change arithmetic.  This prevents huge finite values such as
+        # Decimal('1e999999') from overflowing the decimal context.
+        if amount > max_amount:
+            raise ValueError('Invalid COD collection amount.')
+        # Money is stored with two decimal places.  Reject sub-cent precision
+        # rather than silently rounding proof of payment.
+        if (amount * 100) != (amount * 100).to_integral_value():
+            raise ValueError('Invalid COD collection amount.')
+        amount = amount.quantize(Decimal('0.01'))
+        change = amount - approved_total
+    except DecimalException:
+        raise ValueError('Invalid COD collection amount.')
+    return amount, change
+
+
+def record_cod_collection(order_id, raw_amount=None, actor=None):
+    """Record one genuine COD collection in a single atomic transaction.
+
+    Creation, payment-field updates, and strict audit logging commit or roll
+    back together.  Audit logging is mandatory and uses the shared log_action
+    service directly.
+    """
+    from apps.orders.models import (
+        CODCollection,
+        Order,
+        _allow_cod_collection_creation,
+    )
+
+    with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=order_id)
+        error = cod_collection_error(order)
+        if error:
+            raise ValueError(error)
+        actor_error = _cod_collection_actor_error(actor)
+        if actor_error:
+            raise ValueError(actor_error)
+        total_error, approved_total = approved_delivery_total_error(order)
+        if total_error:
+            raise ValueError(total_error)
+        amount, change = _cod_amount_and_change(raw_amount, approved_total)
+        collected_at = timezone.now()
+        with _allow_cod_collection_creation():
+            collection = CODCollection.objects.create(
+                order=order,
+                amount_received=amount,
+                change_given=change,
+                collected_by=actor,
+                collected_at=collected_at,
+            )
+        order.is_paid = True
+        order.paid_at = collected_at
+        order.amount_paid = amount
+        order.change_amount = change
+        order.payment_method = 'cash'
+        order.cashier = actor
+        order.save(update_fields=[
+            'is_paid', 'paid_at', 'amount_paid', 'change_amount',
+            'payment_method', 'cashier', 'updated_at',
+        ])
+        log_action(
+            actor, 'delivery_order.cod_collected', order,
+            detail=(
+                f'order_number={order.order_number}; '
+                f'amount_collected={amount}; '
+                f'order_total={approved_total}'
+            ),
+            strict=True,
+        )
+        return collection
 
 
 def calculate_packaging_fee_for_items(items):

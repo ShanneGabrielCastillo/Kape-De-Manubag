@@ -25,9 +25,11 @@ db.sqlite3-wal
 # Local database backups (may contain password hashes and operational data)
 backups/
 db.sqlite3.backup-*
+db.sqlite3.*
 db.sqlite3.*.bak
 db.sqlite3.*.bak-shm
 db.sqlite3.*.bak-wal
+db.before_*.sqlite3
 staticfiles/
 /postgres_data/
 /runtime/staticfiles/
@@ -87,6 +89,7 @@ test_6a5_output.txt
 # Local database backups and generated test artifacts
 .backups/
 .test-media/
+sample_data/
 home/
 
 # Local secrets and environment backups

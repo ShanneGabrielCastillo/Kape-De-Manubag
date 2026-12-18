@@ -21,6 +21,7 @@ from apps.menu.models import Category, Product
 from apps.orders.models import (
     Cart,
     CartItem,
+    DeliveryQuotation,
     Order,
     OrderIngredientReservation,
     OrderIngredientReservationItem,
@@ -389,6 +390,21 @@ class DeliveryDisplayTests(TestCase):
             unit_price=Decimal('60.00'),
             subtotal=Decimal('60.00'),
         )
+        # Phase 4 audit correction: a delivery order is eligible for the public
+        # queue board only after quotation approval and staff confirmation.
+        DeliveryQuotation.objects.create(
+            order=self.order,
+            version=1,
+            status=DeliveryQuotation.STATUS_APPROVED,
+            quoted_fee=Decimal('0.00'),
+            approved_at=timezone.now(),
+            created_by=self.cashier,
+        )
+        self.order.delivery_confirmed_at = timezone.now()
+        self.order.delivery_confirmed_by = self.cashier
+        self.order.save(update_fields=[
+            'delivery_confirmed_at', 'delivery_confirmed_by',
+        ])
 
     def test_tracker_displays_delivery_details(self):
         response = self.client.get(

@@ -4,7 +4,6 @@ from django.views.decorators.http import require_GET, require_POST
 from django.http import JsonResponse
 from django.contrib import messages
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 from django.utils.formats import date_format
 from apps.accounts.decorators import (
@@ -12,33 +11,17 @@ from apps.accounts.decorators import (
     poll_kitchen_staff_required,
 )
 from apps.orders.models import Order
-from apps.orders.services import validate_status_transition
+from apps.orders.services import (
+    delivery_kitchen_eligibility_error,
+    kitchen_eligible_order_q,
+    validate_status_transition,
+)
 from apps.audit.services import log_action
 
 
 def _kitchen_eligible_orders():
-    """Orders allowed on the kitchen board.
-
-    Non-delivery orders use the existing status-based rule.  Delivery orders
-    need defense-in-depth: approved quotation, staff delivery confirmation,
-    and verified payment when the payment method is GCash.
-    """
-    non_delivery = Q(order_type__in=['dine_in', 'takeout'])
-    delivery = (
-        Q(order_type='delivery')
-        & Q(delivery_confirmed_at__isnull=False)
-        & Q(delivery_confirmed_by__isnull=False)
-        & Q(quotations__status='approved')
-        & (
-            Q(payment_method='cash')
-            | Q(
-                payment_method='gcash',
-                is_paid=True,
-                gcash_status='verified',
-            )
-        )
-    )
-    return Order.objects.filter(non_delivery | delivery).distinct()
+    """Orders allowed on the kitchen board."""
+    return Order.objects.filter(kitchen_eligible_order_q()).distinct()
 
 
 @login_required
@@ -125,6 +108,12 @@ def mark_order_ready(request, pk):
                 validate_status_transition(order.status, 'ready', order=order)
             except ValueError as e:
                 return JsonResponse({'success': False, 'error': str(e)}, status=400)
+
+            eligibility_error = delivery_kitchen_eligibility_error(order)
+            if eligibility_error:
+                return JsonResponse(
+                    {'success': False, 'error': eligibility_error}, status=400,
+                )
 
             # Phase 6B: coordinator now consumes ingredients on preparing → ready.
             from apps.orders.services import on_status_changed as _osc

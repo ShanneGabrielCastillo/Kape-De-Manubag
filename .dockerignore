@@ -10,7 +10,10 @@ db.sqlite3
 db.sqlite3-shm
 db.sqlite3-wal
 db.sqlite3.backup-*
+db.sqlite3.*
+db.before_*.sqlite3
 backups/
+.backups/
 /postgres_data/
 /runtime/
 media/
@@ -63,3 +66,12 @@ mig_dry.txt
 mig_dry_err.txt
 test_err.txt
 test_6a5_output.txt
+
+# Development-only directories
+.test-media/
+sample_data/
+
+# Local UI debugging screenshots
+final_*.png
+fresh_*.png
+img_section_*.png

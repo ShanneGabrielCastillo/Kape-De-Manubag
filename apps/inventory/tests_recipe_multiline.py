@@ -216,8 +216,8 @@ class RecipeRevisionFormTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, self.ing_a.name)
         self.assertContains(response, self.ing_b.name)
-        self.assertContains(response, 'value="10.000"')
-        self.assertContains(response, 'value="4.000"')
+        self.assertContains(response, 'value="10"')
+        self.assertContains(response, 'value="4"')
         self.assertContains(response, 'Add Another Ingredient')
         self.assertContains(response, 'Save and Approve Revision')
         # Opening the form stores nothing and approves nothing.

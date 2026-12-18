@@ -3,6 +3,8 @@ Order Models for Kape De Manubag System
 Handles cart, orders, order items, and payments
 """
 import secrets
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -522,16 +524,28 @@ class Order(models.Model):
     def __str__(self):
         return f"Order #{self.order_number} - {self.customer_name}"
 
-    def calculate_total(self):
+    def calculated_total_values(self, delivery_fee=None):
+        """Return authoritative (subtotal, packaging_fee, total) without saving.
+
+        Uses the same pricing rules as :meth:`calculate_total`.  The optional
+        ``delivery_fee`` lets quotation validation compute the approved final
+        total without mutating or repairing stored order data.
+        """
         # Local import to avoid circular dependency: services imports from models.
         from apps.orders.services import calculate_packaging_fee
-        self.subtotal = sum(item.subtotal for item in self.items.all())
-        self.packaging_fee = calculate_packaging_fee(self)
-        self.total = (
-            self.subtotal + self.packaging_fee - self.discount + self.delivery_fee
+        subtotal = sum(item.subtotal for item in self.items.all())
+        packaging_fee = calculate_packaging_fee(self)
+        fee = self.delivery_fee if delivery_fee is None else delivery_fee
+        total = subtotal + packaging_fee - self.discount + fee
+        return subtotal, packaging_fee, total
+
+    def calculate_total(self):
+        self.subtotal, self.packaging_fee, self.total = (
+            self.calculated_total_values()
         )
         self.save(update_fields=[
             'subtotal', 'packaging_fee', 'delivery_fee', 'total',
+            'updated_at',
         ])
 
     def get_queue_position(self):
@@ -603,6 +617,147 @@ class Order(models.Model):
                 name='idx_order_updated_id',
             ),
         ]
+
+
+COD_COLLECTION_IMMUTABLE_ERROR = (
+    'COD collection records are permanent proof of payment and cannot be '
+    'changed or deleted.'
+)
+COD_COLLECTION_UNAUTHORIZED_ERROR = (
+    'COD collection records can only be created through the COD collection '
+    'service.'
+)
+
+# Creation is authorized only for the narrow internal code path inside
+# apps.orders.services.record_cod_collection().  This is an application-layer
+# guard against accidental API use, not a security boundary against arbitrary
+# trusted code, raw SQL INSERT, or a database owner.  The default and base
+# managers plus save_base() use the same guard so ordinary ORM aliases do not
+# bypass it; raw SQL and privileged database operations remain outside it.
+_COD_COLLECTION_CREATION_AUTHORIZED = ContextVar(
+    'cod_collection_creation_authorized', default=False,
+)
+
+
+def cod_collection_creation_is_authorized():
+    return bool(_COD_COLLECTION_CREATION_AUTHORIZED.get())
+
+
+@contextmanager
+def _allow_cod_collection_creation():
+    """Internal guard used only by record_cod_collection()."""
+    token = _COD_COLLECTION_CREATION_AUTHORIZED.set(True)
+    try:
+        yield
+    finally:
+        _COD_COLLECTION_CREATION_AUTHORIZED.reset(token)
+
+
+class CODCollectionQuerySet(models.QuerySet):
+    """Block bulk changes, deletion, and casual bulk creation."""
+
+    def update(self, **kwargs):
+        raise ValidationError(COD_COLLECTION_IMMUTABLE_ERROR)
+
+    def delete(self):
+        raise ValidationError(COD_COLLECTION_IMMUTABLE_ERROR)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        raise ValidationError(COD_COLLECTION_IMMUTABLE_ERROR)
+
+    def bulk_create(self, objs, *args, **kwargs):
+        if not cod_collection_creation_is_authorized():
+            raise PermissionError(COD_COLLECTION_UNAUTHORIZED_ERROR)
+        return super().bulk_create(objs, *args, **kwargs)
+
+
+class CODCollectionManager(models.Manager.from_queryset(CODCollectionQuerySet)):
+    def create(self, **kwargs):
+        if not cod_collection_creation_is_authorized():
+            raise PermissionError(COD_COLLECTION_UNAUTHORIZED_ERROR)
+        return super().create(**kwargs)
+
+
+class CODCollection(models.Model):
+    """Permanent proof of one genuine COD collection for one delivery order.
+
+    The record is append-only at the application layer.  Model and QuerySet
+    methods reject edits and deletes, and the database migration adds
+    row-level UPDATE/DELETE triggers on the supported SQLite and PostgreSQL
+    backends.  Those triggers do not prevent PostgreSQL TRUNCATE or privileged
+    DDL such as dropping/disabling triggers or altering tables, and they are
+    not a complete immutability guarantee against database owners.
+    """
+
+    order = models.OneToOneField(
+        'Order',
+        on_delete=models.PROTECT,
+        related_name='cod_collection',
+    )
+    amount_received = models.DecimalField(max_digits=10, decimal_places=2)
+    change_given = models.DecimalField(max_digits=10, decimal_places=2)
+    collected_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='cod_collections',
+    )
+    collected_at = models.DateTimeField(default=timezone.now)
+
+    objects = CODCollectionManager()
+
+    class Meta:
+        ordering = ['-collected_at']
+        verbose_name = 'COD Collection'
+        verbose_name_plural = 'COD Collections'
+        # Keep _base_manager on the guarded manager so _base_manager.bulk_create
+        # and similar ORM routes do not bypass CODCollection's creation guard.
+        base_manager_name = 'objects'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['order'],
+                name='codcollection_one_per_order',
+            ),
+            models.CheckConstraint(
+                **_orders_check(condition=models.Q(amount_received__gte=0)),
+                name='codcollection_amount_received_non_negative',
+            ),
+            models.CheckConstraint(
+                **_orders_check(condition=models.Q(change_given__gte=0)),
+                name='codcollection_change_given_non_negative',
+            ),
+            models.CheckConstraint(
+                **_orders_check(condition=models.Q(
+                    change_given__lte=models.F('amount_received'),
+                )),
+                name='codcollection_change_not_above_amount',
+            ),
+        ]
+
+    def _check_creation_guard(self):
+        if not self._state.adding:
+            raise ValidationError(COD_COLLECTION_IMMUTABLE_ERROR)
+        if not cod_collection_creation_is_authorized():
+            raise PermissionError(COD_COLLECTION_UNAUTHORIZED_ERROR)
+        if self.pk is not None and type(self).objects.filter(pk=self.pk).exists():
+            raise ValidationError(COD_COLLECTION_IMMUTABLE_ERROR)
+
+    def save(self, *args, **kwargs):
+        self._check_creation_guard()
+        return super().save(*args, **kwargs)
+
+    def save_base(self, *args, **kwargs):
+        """Guard direct save_base() calls, including force_insert on new rows."""
+        self._check_creation_guard()
+        return super().save_base(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(COD_COLLECTION_IMMUTABLE_ERROR)
+
+    def __str__(self):
+        return (
+            f'COD #{self.order_id}: received {self.amount_received}, '
+            f'change {self.change_given}'
+        )
 
 
 class OrderItem(models.Model):

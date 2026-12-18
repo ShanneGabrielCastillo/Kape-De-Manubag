@@ -101,6 +101,13 @@ safely if the username already exists; it never resets an existing password.
 - Receipt printing
 - Order status updates
 
+### Developer note: cancellation after COD collection
+
+Cancelling a delivery order after its COD collection has been recorded does not
+reverse or refund the payment. The `CODCollection` record is permanent proof of
+collection and must not be erased. Staff must reconcile the cash and any refund
+separately. Cancellation must never be treated as a silent refund.
+
 ## 🏗️ Project Structure
 
 ```

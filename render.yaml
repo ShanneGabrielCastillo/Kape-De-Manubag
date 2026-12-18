@@ -49,3 +49,21 @@ services:
         value: "https://*.onrender.com"
       - key: PYTHON_VERSION
         value: "3.11.0"
+      # Route all logs to stdout/stderr instead of rotating files.
+      # Render's filesystem is ephemeral; file-based logging would be lost on
+      # every redeploy. LOG_TO_STDOUT=1 activates the stdout handler branch in
+      # settings.py (see _env_bool — also accepts true/yes/on/y).
+      - key: LOG_TO_STDOUT
+        value: "1"
+      # Superuser credentials for the initial admin account created by
+      # `manage.py create_superuser_env` during the build phase. Set these
+      # once in the Render Dashboard (Service → Environment). Values are never
+      # stored in this file or in Git. The command is idempotent: it skips
+      # silently if the username already exists and never resets an existing
+      # password. DJANGO_SUPERUSER_EMAIL is optional.
+      - key: DJANGO_SUPERUSER_USERNAME
+        sync: false
+      - key: DJANGO_SUPERUSER_PASSWORD
+        sync: false
+      - key: DJANGO_SUPERUSER_EMAIL
+        sync: false

@@ -19,7 +19,7 @@ from django.utils import timezone
 from django.db import connection, transaction, IntegrityError, OperationalError
 from django.db.models import Count, Q, Max
 from django.core.paginator import Paginator
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from .models import Order, OrderItem, Cart, CartItem, DeliveryZone, DeliveryQuotation
 from .forms import CheckoutForm, DeliveryZoneForm, DeliveryQuotationForm
 from apps.menu.models import Category, Product
@@ -56,7 +56,11 @@ from apps.orders.services import (
     get_approved_quotation,
     get_active_quotation,
     delivery_confirmation_error,
+    delivery_financial_breakdown_error,
+    delivery_quotation_total_error,
     cod_collection_error,
+    cod_collection_matches_order,
+    record_cod_collection,
 )
 from apps.audit.services import log_action
 
@@ -1415,6 +1419,9 @@ def _delivery_quotation_context(order, quotation_form=None):
         confirmation_error = delivery_confirmation_error(order)
         can_confirm = confirmation_error is None
     cod_error = cod_collection_error(order) if order.order_type == 'delivery' else None
+    cod_collection_for_display = None
+    if order.order_type == 'delivery' and order.payment_method == 'cash':
+        cod_collection_for_display = getattr(order, 'cod_collection', None)
     if quotation_form is None and order.order_type == 'delivery':
         quotation_form = DeliveryQuotationForm(
             order=order, is_revision=latest is not None,
@@ -1433,6 +1440,9 @@ def _delivery_quotation_context(order, quotation_form=None):
         'delivery_confirmation_error': confirmation_error,
         'can_collect_cod': order.order_type == 'delivery' and cod_error is None,
         'cod_collection_error': cod_error,
+        'cod_collection_recorded_for_display': cod_collection_matches_order(
+            order, cod_collection_for_display,
+        ),
     }
 
 
@@ -1442,7 +1452,7 @@ def order_detail(request, pk):
     # select_related preloads FK staff members shown on the page — one query.
     order = get_object_or_404(
         Order.objects.select_related(
-            'cashier', 'gcash_verified_by', 'delivery_zone',
+            'cashier', 'gcash_verified_by', 'delivery_zone', 'cod_collection',
         ),
         pk=pk,
     )
@@ -1616,7 +1626,14 @@ def update_order_status(request, pk):
                         order.ready_at = now
                     elif new_status == 'completed':
                         order.completed_at = now
-                        order.cashier = request.user
+                        # Delivery COD orders must keep the collector recorded
+                        # by CODCollection.  Other order flows keep the
+                        # existing completing-user behaviour.
+                        if not (
+                            order.order_type == 'delivery'
+                            and order.payment_method == 'cash'
+                        ):
+                            order.cashier = request.user
                     elif new_status == 'cancelled' and not order.cancelled_at:
                         order.cancelled_at = now
 
@@ -1980,7 +1997,17 @@ def verify_gcash_payment(request, pk):
                 'error': 'This order has already been marked as paid.',
             }, status=400)
 
-        if order.gcash_status not in ('pending', 'none', 'rejected'):
+        is_delivery = order.order_type == 'delivery'
+        if is_delivery:
+            if order.gcash_status != 'pending':
+                return JsonResponse({
+                    'success': False,
+                    'error': (
+                        'Cannot verify: a delivery GCash payment can only be '
+                        'verified after the customer submits it for review.'
+                    ),
+                }, status=400)
+        elif order.gcash_status not in ('pending', 'none', 'rejected'):
             return JsonResponse({
                 'success': False,
                 'error': (
@@ -2001,24 +2028,15 @@ def verify_gcash_payment(request, pk):
                 'error': f'Cannot verify: order status is "{order.get_status_display()}".',
             }, status=400)
 
-        is_delivery = order.order_type == 'delivery'
+        expected_approved_total = None
         if is_delivery:
-            approved = get_approved_quotation(order)
-            if approved is None:
+            financial_error, expected_approved_total = (
+                delivery_financial_breakdown_error(order)
+            )
+            if financial_error:
                 return JsonResponse({
                     'success': False,
-                    'error': (
-                        'Cannot verify: the customer has not approved a '
-                        'delivery quotation yet.'
-                    ),
-                }, status=400)
-            if order.delivery_fee != approved.quoted_fee:
-                return JsonResponse({
-                    'success': False,
-                    'error': (
-                        'Cannot verify: the order delivery fee does not match '
-                        'the approved quotation.'
-                    ),
+                    'error': f'Cannot verify: {financial_error}',
                 }, status=400)
 
         now = timezone.now()
@@ -2032,7 +2050,10 @@ def verify_gcash_payment(request, pk):
         # only — duplicate requests must not reset the original timestamp.
         if not order.paid_at:
             order.paid_at = now
-        order.amount_paid = order.total
+        order.amount_paid = (
+            expected_approved_total if expected_approved_total is not None
+            else order.total
+        )
         order.change_amount = Decimal('0.00')
         order.cashier = request.user
 
@@ -2770,18 +2791,20 @@ def _queue_display_name(name):
 
 def queue_board(request):
     """Public queue display board for in-store screens. No login required."""
+    from .services import kitchen_eligible_order_q
     today = timezone.localdate()
     # only() limits each row to the three fields the template renders.
     _board_fields = ('queue_number', 'customer_name', 'order_type')
+    eligible = kitchen_eligible_order_q()
     preparing_orders = list(
         Order.objects
-        .filter(status='preparing', created_at__date=today)
+        .filter(eligible, status='preparing', created_at__date=today)
         .only(*_board_fields)
         .order_by('created_at')[:20]
     )
     ready_orders = list(
         Order.objects
-        .filter(status='ready', created_at__date=today)
+        .filter(eligible, status='ready', created_at__date=today)
         .only(*_board_fields)
         .order_by('created_at')[:20]
     )
@@ -2851,21 +2874,24 @@ def api_queue_board(request):
     response is marked no-store: a cached board snapshot could keep showing
     orders that have already left the queue.
     """
+    from .services import kitchen_eligible_order_q
     today = timezone.localdate()
+    eligible = kitchen_eligible_order_q()
 
     preparing = list(
-        Order.objects.filter(status='preparing', created_at__date=today)
+        Order.objects.filter(eligible, status='preparing', created_at__date=today)
         .order_by('created_at')
         .values('order_number', 'queue_number', 'customer_name', 'order_type', 'created_at')[:20]
     )
     ready = list(
-        Order.objects.filter(status='ready', created_at__date=today)
+        Order.objects.filter(eligible, status='ready', created_at__date=today)
         .order_by('created_at')
         .values('order_number', 'queue_number', 'customer_name', 'order_type', 'ready_at')[:20]
     )
     queued_count = Order.objects.filter(
-        status__in=['awaiting_payment', 'preparing'], created_at__date=today
-    ).count()
+        eligible, status__in=['awaiting_payment', 'preparing'],
+        created_at__date=today,
+    ).distinct().count()
 
     # Serialize datetime fields and replace the name with its display label.
     for item in preparing:
@@ -2928,7 +2954,12 @@ def quick_status_advance(request, pk):
                 order.ready_at = now
             if next_status == 'completed':
                 order.completed_at = now
-                order.cashier = request.user
+                # Preserve the COD collector for delivery cash orders.
+                if not (
+                    order.order_type == 'delivery'
+                    and order.payment_method == 'cash'
+                ):
+                    order.cashier = request.user
 
             # Phase 6B: coordinator now consumes ingredients on preparing → ready
             # and asserts settlement on ready → completed.
@@ -3231,6 +3262,14 @@ def customer_delivery_quotation_accept(request, tracking_token):
                     'This quotation is out of date. Please reload the page.',
                 )
 
+            total_error, _final_total = delivery_quotation_total_error(
+                order, current.quoted_fee,
+            )
+            if total_error:
+                return _customer_quotation_redirect(
+                    request, tracking_token, 'error', total_error,
+                )
+
             now = timezone.now()
             updated = DeliveryQuotation.objects.filter(
                 pk=current.pk, order_id=order.pk, status='quoted',
@@ -3469,52 +3508,16 @@ def delivery_order_confirm(request, pk):
 def delivery_cod_collect(request, pk):
     """Record COD cash collection separately from order completion."""
     try:
-        with transaction.atomic():
-            order = get_object_or_404(
-                Order.objects.select_for_update(), pk=pk,
-            )
-            error = cod_collection_error(order)
-            if error:
-                messages.error(request, error)
-                return redirect('orders:order_detail', pk=pk)
-
-            raw_amount = (request.POST.get('amount_paid') or '').strip()
-            if raw_amount:
-                try:
-                    amount = Decimal(str(raw_amount))
-                except Exception:
-                    messages.error(request, 'Invalid COD collection amount.')
-                    return redirect('orders:order_detail', pk=pk)
-            else:
-                amount = order.total
-            if amount < order.total:
-                messages.error(
-                    request,
-                    f'COD collection amount must be at least '
-                    f'₱{order.total:.2f}.',
-                )
-                return redirect('orders:order_detail', pk=pk)
-
-            now = timezone.now()
-            order.is_paid = True
-            order.paid_at = now
-            order.amount_paid = amount
-            order.change_amount = amount - order.total
-            order.payment_method = order.payment_method or 'cash'
-            order.cashier = request.user
-            order.save(update_fields=[
-                'is_paid', 'paid_at', 'amount_paid', 'change_amount',
-                'payment_method', 'cashier',
-            ])
-            log_action(
-                request.user, 'delivery_order.cod_collected', order,
-                detail=(
-                    f'order_number={order.order_number}; '
-                    f'amount_collected={amount}; '
-                    f'order_total={order.total}'
-                ),
-                strict=True,
-            )
+        record_cod_collection(
+            pk,
+            request.POST.get('amount_paid'),
+            request.user,
+        )
+    except Order.DoesNotExist:
+        raise Http404('No Order matches the given query.')
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect('orders:order_detail', pk=pk)
     except IntegrityError:
         messages.error(
             request,
@@ -3585,7 +3588,9 @@ def delivery_quotation_submit(request, pk):
     try:
         with transaction.atomic():
             order = get_object_or_404(
-                Order.objects.select_for_update().select_related('delivery_zone'),
+                Order.objects.select_for_update(of=('self',)).select_related(
+                    'delivery_zone', 'cod_collection',
+                ),
                 pk=pk,
             )
             if order.order_type != 'delivery':
@@ -3628,6 +3633,15 @@ def delivery_quotation_submit(request, pk):
 
             quoted_fee = form.cleaned_data['quoted_fee']
             reason = form.cleaned_data['adjustment_reason']
+            total_error, _final_total = delivery_quotation_total_error(
+                order, quoted_fee,
+            )
+            if total_error:
+                form.add_error('quoted_fee', total_error)
+                return render(
+                    request, 'orders/order_detail.html',
+                    _delivery_quotation_context(order, quotation_form=form),
+                )
             zone = order.delivery_zone
             area_snapshot = order.delivery_zone_area or order.barangay or ''
 

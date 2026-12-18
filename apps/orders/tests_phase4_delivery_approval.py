@@ -1,6 +1,7 @@
 """Phase 4 focused tests for delivery quotation approval, delivery
 confirmation, and the delivery payment/COD workflow.
 """
+from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO
 from unittest import mock
@@ -228,11 +229,89 @@ class CustomerQuotationViewTests(Phase4Base):
         self.assertTrue(AuditLog.objects.filter(action='delivery_quotation.approve').exists())
         self.assertFalse(AuditLog.objects.filter(action='order.gcash_verified').exists())
 
+    def test_customer_acceptance_advances_order_updated_at(self):
+        order = self._delivery_order(
+            subtotal=Decimal('100.00'),
+            discount=Decimal('5.00'),
+            total=Decimal('95.00'),
+        )
+        q = self._submit_quote(order, fee='25.00')
+        stale = timezone.now() - timedelta(days=1)
+        Order.objects.filter(pk=order.pk).update(updated_at=stale)
+        order.refresh_from_db()
+        self.assertEqual(order.updated_at, stale)
+
+        response = self._accept_quote(order, q.version)
+        self.assertEqual(response.status_code, 302)
+
+        order.refresh_from_db()
+        self.assertEqual(order.total, Decimal('120.00'))
+        self.assertGreater(order.updated_at, stale)
+
     def test_acceptance_redirect_is_no_store(self):
         order = self._delivery_order()
         q = self._submit_quote(order)
         response = self._accept_quote(order, q.version)
         self.assertIn('no-store', response['Cache-Control'])
+
+    def test_zero_or_negative_total_quotation_is_rejected_at_submission(self):
+        cases = (
+            (Decimal('0.00'), Decimal('0.00'), Decimal('0.00')),
+            (Decimal('10.00'), Decimal('15.00'), Decimal('-5.00')),
+        )
+        for subtotal, discount, total in cases:
+            with self.subTest(subtotal=subtotal, discount=discount):
+                order = self._delivery_order(
+                    subtotal=subtotal, discount=discount, total=total,
+                )
+                self.client.force_login(self.cashier)
+                response = self.client.post(
+                    reverse('orders:delivery_quotation_submit', args=[order.pk]),
+                    {'quoted_fee': '0.00', 'adjustment_reason': 'No fee'},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, 'negative')
+                self.assertFalse(
+                    DeliveryQuotation.objects.filter(order=order).exists()
+                )
+                order.refresh_from_db()
+                self.assertEqual(order.quoted_delivery_fee, Decimal('0.00'))
+                self.assertEqual(order.delivery_fee, Decimal('0.00'))
+                self.assertEqual(order.total, total)
+                self.assertEqual(order.status, 'awaiting_payment')
+                self.assertFalse(order.is_paid)
+                self.assertFalse(AuditLog.objects.filter(
+                    action='delivery_quotation.create',
+                ).exists())
+
+    def test_zero_or_negative_total_quotation_is_rejected_at_acceptance(self):
+        cases = (
+            (Decimal('0.00'), Decimal('0.00'), Decimal('0.00')),
+            (Decimal('10.00'), Decimal('15.00'), Decimal('-5.00')),
+        )
+        for subtotal, discount, total in cases:
+            with self.subTest(subtotal=subtotal, discount=discount):
+                order = self._delivery_order(
+                    subtotal=subtotal, discount=discount, total=total,
+                )
+                q = DeliveryQuotation.objects.create(
+                    order=order, version=1, status='quoted',
+                    quoted_fee=Decimal('0.00'), created_by=self.cashier,
+                )
+                response = self._accept_quote(order, q.version)
+                self.assertEqual(response.status_code, 302)
+                q.refresh_from_db()
+                order.refresh_from_db()
+                self.assertEqual(q.status, 'quoted')
+                self.assertIsNone(q.approved_at)
+                self.assertEqual(order.delivery_fee, Decimal('0.00'))
+                self.assertEqual(order.total, total)
+                self.assertEqual(order.status, 'awaiting_payment')
+                self.assertFalse(order.is_paid)
+                self.assertFalse(order.delivery_confirmed_at)
+                self.assertFalse(AuditLog.objects.filter(
+                    action='delivery_quotation.approve', object_id=str(q.pk),
+                ).exists())
 
     def test_customer_cannot_tamper_fee_or_zone(self):
         order = self._delivery_order()

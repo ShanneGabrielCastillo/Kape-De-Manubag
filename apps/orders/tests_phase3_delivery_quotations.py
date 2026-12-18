@@ -1,10 +1,11 @@
 """Phase 3 focused tests for staff delivery quotation management."""
 from decimal import Decimal
+import functools
 import re
 from unittest import mock
 
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError, OperationalError, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.test import TestCase
 from django.urls import reverse
 
@@ -51,6 +52,18 @@ def _order(**overrides):
 
 def _submit_url(order):
     return reverse('orders:delivery_quotation_submit', args=[order.pk])
+
+
+def _require_sqlite(test_func):
+    @functools.wraps(test_func)
+    def wrapper(self, *args, **kwargs):
+        if connection.vendor != 'sqlite':
+            self.skipTest(
+                'SQLite lock handling is SQLite-only. '
+                f'Current backend: {connection.vendor}.'
+            )
+        return test_func(self, *args, **kwargs)
+    return wrapper
 
 
 class DeliveryQuotationPermissionTests(TestCase):
@@ -568,6 +581,7 @@ class DeliveryQuotationAuditTests(TestCase):
         self.order.refresh_from_db()
         self.assertEqual(self.order.quoted_delivery_fee, Decimal('25.00'))
 
+    @_require_sqlite
     def test_simulated_sqlite_lock_error_returns_friendly_response_and_rolls_back(self):
         # Simulated exception test, not a real concurrent transaction test.
         # Raise on revision after supersede/new/create writes so rollback of
