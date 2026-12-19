@@ -48,7 +48,7 @@ services:
       - key: CSRF_TRUSTED_ORIGINS
         value: "https://*.onrender.com"
       - key: PYTHON_VERSION
-        value: "3.11.0"
+        value: "3.11.9"
       # Route all logs to stdout/stderr instead of rotating files.
       # Render's filesystem is ephemeral; file-based logging would be lost on
       # every redeploy. LOG_TO_STDOUT=1 activates the stdout handler branch in
