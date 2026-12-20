@@ -367,7 +367,8 @@ class OverlappingInventoryCutoverTests(TransactionTestCase):
                 name=f'P11 Cat {name} {_uid()}', slug=f'p11-{name}-{_uid()}')
             product = Product.objects.create(
                 category=category, name=name, price='50.00',
-                stock_quantity=10, inventory_tracking_mode='legacy',
+                stock_quantity=10,
+                inventory_tracking_mode=Product.INVENTORY_TRACKING_LEGACY,
             )
             recipe = Recipe.objects.create(
                 product=product, size='none',
@@ -472,7 +473,8 @@ class MultiProductAtomicFailureTests(TransactionTestCase):
         ready = _make_ready_product('Foxtrot')[0]
         blocked = Product.objects.create(  # second product has no config
             category=ready.category, name='P11 NoConfig', price='50.00',
-            stock_quantity=10, inventory_tracking_mode='legacy',
+            stock_quantity=10,
+            inventory_tracking_mode=Product.INVENTORY_TRACKING_LEGACY,
         )
 
         with self.assertRaises(TrackingModeChangeError):
