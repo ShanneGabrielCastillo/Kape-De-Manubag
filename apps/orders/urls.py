@@ -53,8 +53,7 @@ urlpatterns = [
     path('api/queue-board/', views.api_queue_board, name='api_queue_board'),
     path('manage/<int:pk>/advance/', views.quick_status_advance, name='quick_status_advance'),
 
-    # Phase 3: Staff delivery quotation list and submit (admin + cashier)
-    path('manage/delivery-quotations/', views.delivery_quotation_list, name='delivery_quotation_list'),
+    # Phase 3: Staff delivery quotation submit (admin + cashier)
     path('manage/<int:pk>/delivery-quotation/', views.delivery_quotation_submit, name='delivery_quotation_submit'),
     # Phase 4: Staff delivery confirmation and COD collection (admin + cashier)
     path('manage/<int:pk>/delivery-confirm/', views.delivery_order_confirm, name='delivery_order_confirm'),

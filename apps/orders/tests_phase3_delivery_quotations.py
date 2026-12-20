@@ -1,7 +1,6 @@
 """Phase 3 focused tests for staff delivery quotation management."""
 from decimal import Decimal
 import functools
-import re
 from unittest import mock
 
 from django.contrib.auth import get_user_model
@@ -74,12 +73,13 @@ class DeliveryQuotationPermissionTests(TestCase):
         self.kitchen = _user('quote_kitchen', 'kitchen_staff')
         self.customer = _user('quote_customer', 'customer')
         self.order = _order()
-        self.list_url = reverse('orders:delivery_quotation_list')
 
-    def test_admin_and_cashier_can_view_quotation_list(self):
+    def test_admin_and_cashier_can_view_delivery_order_details(self):
         for user in (self.admin, self.cashier):
             self.client.force_login(user)
-            response = self.client.get(self.list_url)
+            response = self.client.get(
+                reverse('orders:order_detail', args=[self.order.pk]),
+            )
             self.assertEqual(response.status_code, 200, user.role)
             self.assertContains(response, self.order.order_number)
 
@@ -106,9 +106,6 @@ class DeliveryQuotationPermissionTests(TestCase):
         for user in (self.kitchen, self.customer):
             self.client.force_login(user)
             self.assertEqual(
-                self.client.get(self.list_url).status_code, 302, user.role,
-            )
-            self.assertEqual(
                 self.client.post(
                     _submit_url(self.order),
                     {'quoted_fee': '20.00', 'adjustment_reason': 'Test'},
@@ -125,32 +122,25 @@ class DeliveryQuotationPermissionTests(TestCase):
             )
         self.assertEqual(DeliveryQuotation.objects.count(), 0)
 
-    def test_sidebar_hides_link_from_kitchen_and_shows_it_for_cashier(self):
+    def test_sidebar_has_no_delivery_quotations_link_and_keeps_delivery_zones(self):
         self.client.force_login(self.kitchen)
         response = self.client.get(reverse('kitchen:orders'))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'Delivery Quotations')
 
         self.client.force_login(self.cashier)
-        response = self.client.get(self.list_url)
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'aria-label="Delivery Quotations"')
-        html = response.content.decode()
-        anchor = re.search(
-            r'<a [^>]*aria-label="Delivery Quotations"[^>]*>', html,
-        ).group(0)
-        self.assertIn('sidebar-link active', anchor)
-
-    def test_quotation_sidebar_link_is_not_active_on_other_order_pages(self):
-        self.client.force_login(self.admin)
         response = self.client.get(
             reverse('orders:order_detail', args=[self.order.pk]),
         )
-        html = response.content.decode()
-        anchor = re.search(
-            r'<a [^>]*aria-label="Delivery Quotations"[^>]*>', html,
-        ).group(0)
-        self.assertNotIn('sidebar-link active', anchor)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'aria-label="Delivery Quotations"')
+        self.assertNotContains(response, '/orders/manage/delivery-quotations/')
+        self.assertContains(response, 'aria-label="Delivery Zones"')
+
+    def test_removed_standalone_quotation_list_url_returns_404(self):
+        self.client.force_login(self.cashier)
+        response = self.client.get('/orders/manage/delivery-quotations/')
+        self.assertEqual(response.status_code, 404)
 
 
 class DeliveryQuotationInitialTests(TestCase):
@@ -745,58 +735,3 @@ class DeliveryQuotationIntegrityTests(TestCase):
         self.assertEqual(DeliveryQuotation.objects.filter(
             order=self.order, status='quoted',
         ).count(), 1)
-
-
-class DeliveryQuotationListPageTests(TestCase):
-
-    def setUp(self):
-        self.cashier = _user('quote_list_cashier', 'cashier')
-        self.client.force_login(self.cashier)
-        self.zone = _zone(name='Zone A', fee='25.00')
-        self.order = _order(
-            delivery_zone=self.zone,
-            delivery_zone_name='Zone A',
-            delivery_zone_area='Barangay Malinis',
-        )
-
-    def test_list_shows_order_details_zone_and_link(self):
-        response = self.client.get(reverse('orders:delivery_quotation_list'))
-        self.assertEqual(response.status_code, 200)
-        content = response.content.decode()
-        self.assertIn(self.order.order_number, content)
-        self.assertIn('Delivery Customer', content)
-        self.assertIn('09171234567', content)
-        self.assertIn('123 Mabini Street', content)
-        self.assertIn('Barangay Malinis', content)
-        self.assertIn('Blue gate', content)
-        self.assertIn('Zone A', content)
-        self.assertIn(
-            reverse('orders:order_detail', args=[self.order.pk]), content,
-        )
-
-    def test_list_shows_no_zone_message_when_no_zone_assigned(self):
-        _order(customer_name='No Zone Customer')
-        response = self.client.get(reverse('orders:delivery_quotation_list'))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'No delivery zone assigned')
-
-    def test_list_shows_current_quotation_status_fee_version_and_date(self):
-        self.client.post(
-            _submit_url(self.order),
-            {'quoted_fee': '25.00', 'adjustment_reason': ''},
-        )
-        response = self.client.get(reverse('orders:delivery_quotation_list'))
-        content = response.content.decode()
-        self.assertIn('Quoted', content)
-        self.assertIn('25.00', content)
-        self.assertIn('v1', content)
-
-    def test_delivery_quotation_list_excludes_non_delivery_orders(self):
-        delivery_order = _order(customer_name='Delivery Listed')
-        non_delivery = _order(
-            customer_name='Dine In Hidden', order_type='dine_in',
-        )
-        response = self.client.get(reverse('orders:delivery_quotation_list'))
-        content = response.content.decode()
-        self.assertIn(delivery_order.order_number, content)
-        self.assertNotIn(non_delivery.order_number, content)

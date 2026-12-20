@@ -3543,45 +3543,6 @@ def delivery_cod_collect(request, pk):
 
 @login_required
 @cashier_or_admin_required
-def delivery_quotation_list(request):
-    """Staff list of delivery orders and their current quotation state."""
-    search = request.GET.get('q', '').strip()
-    status_filter = request.GET.get('status', '').strip()
-
-    orders = (
-        Order.objects
-        .filter(order_type='delivery')
-        .select_related('delivery_zone')
-        .prefetch_related('quotations')
-        .order_by('-created_at')
-    )
-    if status_filter in dict(Order.STATUS_CHOICES):
-        orders = orders.filter(status=status_filter)
-    if search:
-        orders = orders.filter(
-            Q(order_number__icontains=search)
-            | Q(customer_name__icontains=search)
-            | Q(customer_phone__icontains=search)
-            | Q(barangay__icontains=search)
-        )
-
-    paginator = Paginator(orders, 10)
-    orders_page = paginator.get_page(request.GET.get('page', 1))
-    for order in orders_page:
-        history = sorted(order.quotations.all(), key=lambda q: q.version)
-        order.quotation_history = history
-        order.latest_quotation = history[-1] if history else None
-
-    return render(request, 'orders/delivery_quotation_list.html', {
-        'orders': orders_page,
-        'search': search,
-        'status_filter': status_filter,
-        'status_choices': Order.STATUS_CHOICES,
-    })
-
-
-@login_required
-@cashier_or_admin_required
 @require_POST
 def delivery_quotation_submit(request, pk):
     """Create version 1 or revise by appending a new quotation version."""
