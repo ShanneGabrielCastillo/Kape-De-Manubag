@@ -88,6 +88,13 @@ class IngredientItemForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # The Add Ingredient screen shows labels and placeholders without these
+        # helper texts. Clear them on this form only; model help_text and other
+        # forms stay unchanged.
+        for field_name in (
+            'name', 'base_unit', 'on_hand_quantity', 'low_stock_threshold',
+        ):
+            self.fields[field_name].help_text = ''
         # item_type is not a form field; pin it on the instance so both model
         # validation and save() persist an ingredient.
         self.instance.item_type = InventoryItem.ITEM_TYPE_INGREDIENT
@@ -1979,6 +1986,34 @@ class ProductPackagingRuleForm(forms.Form):
 # ══════════════════════════════════════════════════════════════════════════════
 
 
+def _readable_base_unit(item):
+    """Return only the readable base-unit name, without its abbreviation."""
+    return item.get_base_unit_display().split(' (', 1)[0].strip()
+
+
+class PurchaseItemSelect(forms.Select):
+    """Inventory item select that marks already-configured items.
+
+    Configured items stay visible and searchable by their normal item name,
+    but their option is disabled and labelled "(Already configured)".
+    Server-side validation still rejects a duplicate create attempt.
+    """
+
+    configured_item_pks = frozenset()
+
+    def create_option(self, name, value, label, selected, index,
+                      subindex=None, attrs=None):
+        option = super().create_option(
+            name, value, label, selected, index, subindex=subindex, attrs=attrs,
+        )
+        item = getattr(value, 'instance', None)
+        if item is not None and str(item.pk) in self.configured_item_pks:
+            option['attrs']['disabled'] = True
+            option['attrs']['data-already-configured'] = 'true'
+            option['label'] = f'{option["label"]} (Already configured)'
+        return option
+
+
 class PurchaseUnitForm(forms.ModelForm):
     """Create or edit a purchase-unit conversion for an inventory item.
 
@@ -2002,7 +2037,7 @@ class PurchaseUnitForm(forms.ModelForm):
         fields = ['inventory_item', 'purchase_unit', 'conversion_factor',
                   'is_active', 'notes']
         widgets = {
-            'inventory_item': forms.Select(attrs={'class': 'form-control'}),
+            'inventory_item': PurchaseItemSelect(attrs={'class': 'form-control'}),
             'purchase_unit': forms.TextInput(attrs={
                 'class': 'form-control',
                 'placeholder': 'e.g. kg, L, box, pack',
@@ -2027,26 +2062,32 @@ class PurchaseUnitForm(forms.ModelForm):
             'notes': 'Notes',
         }
         help_texts = {
-            'inventory_item': (
-                'Only active ingredient and packaging items are listed.'
-            ),
-            'purchase_unit': (
-                'Name of the unit the item is bought in (e.g. "kg", "L", '
-                '"box"). Case-insensitively unique per item.'
-            ),
-            'conversion_factor': (
-                'How many of the item\'s BASE UNIT are contained in ONE '
-                'purchase unit. Example: base unit g, purchase unit kg → '
-                'factor 1000, because 1 kg = 1000 g.'
-            ),
             'is_active': (
                 'Inactive conversions are hidden from the Record Purchase '
                 'screen and from purchase submission.'
             ),
         }
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, include_active=True, **kwargs):
+        self.include_active = include_active
         super().__init__(*args, **kwargs)
+        for field_name in ('purchase_unit', 'conversion_factor'):
+            self.fields[field_name].help_text = ''
+        if not self.include_active:
+            self.fields.pop('is_active', None)
+        if not self.instance.pk:
+            self.fields['inventory_item'].widget.attrs.update({
+                'data-searchable-select': 'inventory-item',
+                'data-placeholder': 'Search ingredients or packaging items…',
+                'data-noun': 'items',
+                'data-empty-label': 'No item selected',
+            })
+            configured_ids = _UnitConversion.objects.values_list(
+                'inventory_item_id', flat=True,
+            )
+            self.fields['inventory_item'].widget.configured_item_pks = (
+                frozenset(str(pk) for pk in configured_ids)
+            )
         item_qs = (_InventoryItem.objects
                    .filter(is_active=True)
                    .order_by('item_type', 'name'))
@@ -2061,6 +2102,18 @@ class PurchaseUnitForm(forms.ModelForm):
             ).order_by('item_type', 'name')
             self.fields['inventory_item'].disabled = True
         self.fields['inventory_item'].queryset = item_qs
+        self.fields['inventory_item'].label_from_instance = (
+            lambda item: f'{item.name} ({_readable_base_unit(item)})'
+        )
+
+    def save(self, commit=True):
+        instance = super().save(commit=False)
+        if instance._state.adding or not self.include_active:
+            instance.is_active = True
+        if commit:
+            instance.save()
+            self.save_m2m()
+        return instance
 
     def clean_purchase_unit(self):
         unit = (self.cleaned_data.get('purchase_unit') or '').strip()
@@ -2099,5 +2152,14 @@ class PurchaseUnitForm(forms.ModelForm):
             raise forms.ValidationError(
                 f'A purchase unit "{unit}" is already configured for '
                 f'"{item.name}". Choose a different unit name.'
+            )
+        if (
+            not self.instance.pk
+            and _UnitConversion.objects.filter(inventory_item=item).exists()
+        ):
+            self.add_error(
+                'inventory_item',
+                f'A purchase unit is already configured for "{item.name}". '
+                'Edit the existing purchase unit instead.',
             )
         return cleaned

@@ -2587,7 +2587,7 @@ def purchase_unit_create(request):
             pass
 
     if request.method == 'POST':
-        form = PurchaseUnitForm(request.POST)
+        form = PurchaseUnitForm(request.POST, include_active=False)
         if form.is_valid():
             try:
                 with transaction.atomic():
@@ -2621,7 +2621,7 @@ def purchase_unit_create(request):
             )
             return redirect('inventory:purchase_unit_list')
     else:
-        form = PurchaseUnitForm(initial=initial)
+        form = PurchaseUnitForm(initial=initial, include_active=False)
 
     return render(request, 'inventory/purchase_unit_form.html', {
         'form': form,

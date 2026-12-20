@@ -1,5 +1,10 @@
 {% extends "base_admin.html" %}
+{% load static %}
 {% block page_title %}{{ title }}{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/searchable-select.css' %}">
+{% endblock %}
 
 {% block content %}
 
@@ -32,7 +37,7 @@
 <form method="post" novalidate aria-label="Purchase unit form">
   {% csrf_token %}
 
-  <div class="card" style="max-width:700px">
+  <div class="card" style="max-width:700px;overflow:visible">
     <div class="card-body">
 
       {# Inventory item ─────────────────────────────────────────────────── #}
@@ -44,15 +49,8 @@
         {{ form.inventory_item }}
         {% if form.inventory_item.errors %}
           <p class="pf-field-error" role="alert">{{ form.inventory_item.errors.0 }}</p>
-        {% else %}
+        {% elif form.inventory_item.help_text %}
           <p class="pf-help-text">{{ form.inventory_item.help_text }}</p>
-        {% endif %}
-        {% if conversion %}
-          <p class="pf-help-text">
-            The inventory item cannot be changed on an existing purchase unit —
-            a conversion factor is only meaningful for the item it was defined
-            against.
-          </p>
         {% endif %}
       </div>
 
@@ -67,7 +65,7 @@
           {{ form.purchase_unit }}
           {% if form.purchase_unit.errors %}
             <p class="pf-field-error" role="alert">{{ form.purchase_unit.errors.0 }}</p>
-          {% else %}
+          {% elif form.purchase_unit.help_text %}
             <p class="pf-help-text">{{ form.purchase_unit.help_text }}</p>
           {% endif %}
         </div>
@@ -80,7 +78,7 @@
           {{ form.conversion_factor }}
           {% if form.conversion_factor.errors %}
             <p class="pf-field-error" role="alert">{{ form.conversion_factor.errors.0 }}</p>
-          {% else %}
+          {% elif form.conversion_factor.help_text %}
             <p class="pf-help-text">{{ form.conversion_factor.help_text }}</p>
           {% endif %}
         </div>
@@ -104,8 +102,10 @@
         {% endif %}
       </div>
 
-      {# Active toggle ──────────────────────────────────────────────────────── #}
-      {% include "partials/toggle_switch.html" with field=form.is_active %}
+      {# Active toggle (edit only) ──────────────────────────────────────────── #}
+      {% if form.is_active %}
+        {% include "partials/toggle_switch.html" with field=form.is_active title="Active Purchase Unit" %}
+      {% endif %}
 
       {# Submit row ────────────────────────────────────────────────────────── #}
       <div style="display:flex;gap:.75rem;margin-top:24px;flex-wrap:wrap">
@@ -123,6 +123,7 @@
 {% endblock %}
 
 {% block extra_js %}
+<script src="{% static 'js/searchable-select.js' %}"></script>
 <script>
 /* Responsive: collapse the side-by-side grid to a single column below 480px. */
 (function () {

@@ -13,10 +13,16 @@
       (e.g. 1&nbsp;kg&nbsp;=&nbsp;1000&nbsp;g).
     </p>
   </div>
-  <a href="{% url 'inventory:purchase_unit_create' %}" class="btn btn-primary">
-    <i data-lucide="plus" class="btn-icon" aria-hidden="true"></i>
-    Add Purchase Unit
-  </a>
+  <div style="display:flex;gap:.75rem;flex-wrap:wrap;align-items:center">
+    <a href="{% url 'inventory:purchase_create' %}" class="btn btn-outline">
+      <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
+      Back to Record Purchase
+    </a>
+    <a href="{% url 'inventory:purchase_unit_create' %}" class="btn btn-primary">
+      <i data-lucide="plus" class="btn-icon" aria-hidden="true"></i>
+      Add Purchase Unit
+    </a>
+  </div>
 </div>
 
 {# ── Summary cards ────────────────────────────────────────────────────────── #}

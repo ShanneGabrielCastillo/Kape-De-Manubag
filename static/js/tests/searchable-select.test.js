@@ -439,6 +439,34 @@ test('searching keeps a selectable product\'s history label', () => {
     'a partially configured product stays selectable');
 });
 
+test('a disabled configured item with a suffix stays searchable by original name', () => {
+  const { api, select } = loadComponent([
+    { value: '', name: 'No item selected' },
+    {
+      value: '1',
+      name: 'Coffee Bean (g) (Already configured)',
+      disabled: true,
+    },
+    { value: '2', name: 'Milk Powder (g)' },
+  ], (nativeSelect) => {
+    nativeSelect.options.forEach((option) => {
+      option.removeAttribute('data-name');
+    });
+  });
+
+  type(api, 'coffee bean');
+  assert.deepStrictEqual(Array.from(api.visibleValues()), ['1']);
+  const item = api.list.children[0];
+  assert.strictEqual(
+    item.children[0].textContent,
+    'Coffee Bean (g) (Already configured)',
+  );
+  assert.ok(item.classList.contains('searchable-select__option--disabled'));
+  item.dispatchEvent({ type: 'click' });
+  assert.strictEqual(select.value, '', 'the configured item is not selected');
+  assert.strictEqual(select.changeCount(), 0);
+});
+
 test('keyboard navigation skips disabled results', () => {
   const { api, select } = loadComponent(WITH_DISABLED);
   type(api, '');

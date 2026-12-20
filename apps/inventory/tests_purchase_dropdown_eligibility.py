@@ -43,6 +43,8 @@ PostgreSQL; a NOTE comment marks each test that falls into that category.
 """
 
 import datetime
+import html
+import re
 import uuid
 from decimal import Decimal
 
@@ -50,6 +52,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from apps.accounts.models import CustomUser
+from apps.audit.models import AuditLog
 from apps.inventory.models import (
     IngredientMovementLog,
     InventoryItem,
@@ -244,13 +247,26 @@ class PurchaseUnitManagementAuthTests(TestCase):
 
     def test_cashier_cannot_create_or_edit_units(self):
         item = _item('Auth Cashier Item')
+        existing = _uc(item, 'kg')
         self.client.force_login(_user('pu_cashier_post', 'cashier'))
         self.assertEqual(
             self.client.post(UNIT_CREATE_URL, _unit_payload(item)).status_code,
             302)
         self.assertEqual(
             self.client.get(UNIT_CREATE_URL).status_code, 302)
-        self.assertEqual(UnitConversion.objects.count(), 0)
+        self.assertEqual(UnitConversion.objects.count(), 1)
+        self.assertEqual(
+            self.client.get(_unit_edit_url(existing.pk)).status_code, 302)
+        self.assertEqual(
+            self.client.post(
+                _unit_edit_url(existing.pk),
+                _unit_payload(item, 'kg', is_active=''),
+            ).status_code,
+            302)
+        existing.refresh_from_db()
+        self.assertTrue(existing.is_active)
+        self.assertFalse(
+            AuditLog.objects.filter(action='inventory.purchase_unit_update').exists())
 
 
 class PurchaseUnitManagementTests(TestCase):
@@ -269,6 +285,23 @@ class PurchaseUnitManagementTests(TestCase):
         self.assertContains(response, '1000')
         # The factor renders with its stored decimal places (1000.0000).
         self.assertContains(response, '1 kg = 1000')
+
+    def test_list_has_back_to_record_purchase_button(self):
+        response = self.client.get(UNIT_LIST_URL)
+        self.assertEqual(response.status_code, 200)
+        record_purchase_url = reverse('inventory:purchase_create')
+        purchases_list_url = reverse('inventory:purchase_list')
+        self.assertNotEqual(record_purchase_url, purchases_list_url)
+        match = re.search(
+            r'<a [^>]*href="([^"]+)"[^>]*>\s*'
+            r'<i [^>]*aria-hidden="true"></i>\s*'
+            r'Back to Record Purchase\s*</a>',
+            response.content.decode(),
+        )
+        self.assertIsNotNone(match)
+        self.assertIn('btn btn-outline', match.group(0))
+        self.assertEqual(match.group(1), record_purchase_url)
+        self.assertNotEqual(match.group(1), purchases_list_url)
 
     def test_items_missing_units_are_listed_with_configure_link(self):
         configured = _item('Configured Sugar', 'g')
@@ -290,6 +323,346 @@ class PurchaseUnitManagementTests(TestCase):
         self.assertEqual(uc.purchase_unit, 'L')
         self.assertEqual(uc.conversion_factor, Decimal('1000.0000'))
         self.assertTrue(uc.is_active)
+
+    def test_new_purchase_unit_is_active_when_is_active_is_omitted(self):
+        item = _item('Omitted Status Item', 'g')
+        payload = _unit_payload(item, 'kg')
+        payload.pop('is_active')
+        response = self.client.post(UNIT_CREATE_URL, payload)
+        self.assertEqual(response.status_code, 302)
+        uc = UnitConversion.objects.get(inventory_item=item)
+        self.assertTrue(uc.is_active)
+        self.assertTrue(AuditLog.objects.filter(
+            action='inventory.purchase_unit_create',
+        ).exists())
+
+    def test_forged_inactive_post_cannot_create_inactive_purchase_unit(self):
+        for forged_value in ('', 'false', '0'):
+            with self.subTest(is_active=forged_value):
+                item = _item(f'Forged Status {forged_value}', 'g')
+                response = self.client.post(
+                    UNIT_CREATE_URL,
+                    _unit_payload(item, 'kg', is_active=forged_value),
+                )
+                self.assertEqual(response.status_code, 302)
+                self.assertTrue(
+                    UnitConversion.objects.get(inventory_item=item).is_active,
+                )
+
+    def test_add_form_has_no_toggle_and_removes_specified_helper_texts(self):
+        response = self.client.get(UNIT_CREATE_URL)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('is_active', response.context['form'].fields)
+        self.assertNotContains(response, 'id_is_active')
+        self.assertNotContains(response, 'name="is_active"')
+        self.assertEqual(response.content.decode().count('pf-toggle-switch'), 0)
+        text = re.sub(
+            r'\s+', ' ', html.unescape(response.content.decode()),
+        )
+        for phrase in (
+            'Only active ingredient and packaging items are listed.',
+            'Name of the purchase unit (e.g. "kg", "L", "box-of-12"). '
+            'Case-insensitive unique per item.',
+            'Name of the purchase unit (e.g. \'kg\', \'L\', \'box-of-12\'). '
+            'Case-insensitive unique per item.',
+            "Multiplier to convert one purchase_unit to the item's base unit. "
+            'Must be > 0. Example: 1 kg → 1000 g, so factor = 1000.0000.',
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(phrase, text)
+
+    def test_add_inventory_item_dropdown_is_searchable(self):
+        item = _item('Searchable Coffee Bean')
+        response = self.client.get(UNIT_CREATE_URL)
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        select = re.search(
+            r'<select[^>]*name="inventory_item"[^>]*>', body,
+        )
+        self.assertIsNotNone(select)
+        self.assertIn('data-searchable-select="inventory-item"', select.group(0))
+        self.assertIn(
+            'data-placeholder="Search ingredients or packaging items…"',
+            select.group(0),
+        )
+        self.assertIn('data-noun="items"', select.group(0))
+        self.assertIn('class="form-control', select.group(0))
+        self.assertContains(response, 'css/searchable-select.css')
+        self.assertContains(response, 'js/searchable-select.js')
+        self.assertContains(response, f'<option value="{item.pk}"', html=False)
+        self.assertEqual(
+            response.context['form'].fields['inventory_item'].widget.attrs[
+                'data-searchable-select'
+            ],
+            'inventory-item',
+        )
+
+    def test_purchase_unit_dropdown_uses_readable_unit_names_only(self):
+        cases = (
+            ('g', 'Grams', 'Grams (g)', 'ingredient'),
+            ('ml', 'Millilitres', 'Millilitres (ml)', 'ingredient'),
+            ('pcs', 'Pieces', 'Pieces (pcs)', 'packaging'),
+        )
+        for base_unit, readable, combined, item_type in cases:
+            with self.subTest(base_unit=base_unit):
+                item = _item(
+                    f'Readable Unit {base_unit}', base_unit, item_type,
+                )
+                response = self.client.get(UNIT_CREATE_URL)
+                self.assertEqual(response.status_code, 200)
+                body = response.content.decode()
+                option = re.search(
+                    rf'<option(?=[^>]*value="{item.pk}")[^>]*>([^<]*)</option>',
+                    body,
+                )
+                self.assertIsNotNone(option)
+                self.assertEqual(
+                    option.group(1), f'{item.name} ({readable})',
+                )
+                self.assertNotIn(combined, option.group(1))
+                self.assertNotIn(f'({base_unit})', option.group(1))
+
+    def test_purchase_unit_dropdown_unit_label_stays_clean_on_edit(self):
+        item = _item('Edit Unit Label Item', 'pcs', 'packaging')
+        uc = _uc(item, 'box', factor=Decimal('12.0000'))
+        response = self.client.get(_unit_edit_url(uc.pk))
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        option = re.search(
+            rf'<option(?=[^>]*value="{item.pk}")[^>]*>([^<]*)</option>',
+            body,
+        )
+        self.assertIsNotNone(option)
+        self.assertEqual(option.group(1), f'{item.name} (Pieces)')
+        self.assertNotIn('Pieces (pcs)', option.group(1))
+
+    def test_add_dropdown_lists_active_ingredients_and_packaging_only(self):
+        ingredient = _item('Active Search Ingredient', 'g', 'ingredient')
+        packaging = _item(
+            'Active Search Packaging', 'pcs', item_type='packaging',
+        )
+        inactive = _item(
+            'Inactive Search Ingredient', 'g', 'ingredient', is_active=False,
+        )
+        response = self.client.get(UNIT_CREATE_URL)
+        self.assertEqual(response.status_code, 200)
+        selectable = list(
+            response.context['form'].fields['inventory_item'].queryset,
+        )
+        self.assertIn(ingredient, selectable)
+        self.assertIn(packaging, selectable)
+        self.assertNotIn(inactive, selectable)
+        self.assertContains(response, ingredient.name)
+        self.assertContains(response, packaging.name)
+        self.assertNotContains(response, inactive.name)
+
+    def test_add_dropdown_marks_configured_items_disabled_and_searchable(self):
+        plain = _item('Plain Unconfigured Item', 'g', 'ingredient')
+        configured = _item('Configured Coffee Item', 'g', 'ingredient')
+        _uc(configured, 'kg')
+        inactive_configured = _item(
+            'Inactive Configured Item', 'g', 'ingredient', is_active=False,
+        )
+        _uc(inactive_configured, 'kg')
+        response = self.client.get(UNIT_CREATE_URL)
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+
+        plain_option = re.search(
+            rf'<option(?=[^>]*value="{plain.pk}")[^>]*>([^<]*)</option>',
+            body,
+        )
+        self.assertIsNotNone(plain_option)
+        self.assertNotIn('disabled', plain_option.group(0))
+        self.assertIn(plain.name, plain_option.group(1))
+        self.assertNotIn('Already configured', plain_option.group(1))
+
+        configured_option = re.search(
+            rf'<option(?=[^>]*value="{configured.pk}")[^>]*>([^<]*)</option>',
+            body,
+        )
+        self.assertIsNotNone(configured_option)
+        self.assertIn('disabled', configured_option.group(0))
+        self.assertIn(configured.name, configured_option.group(1))
+        self.assertIn('(Already configured)', configured_option.group(1))
+        self.assertNotIn('data-name=', configured_option.group(0))
+        self.assertNotIn(inactive_configured.name, body)
+
+    def test_add_dropdown_disables_item_with_inactive_conversion(self):
+        item = _item('Inactive Conversion Item', 'g', 'ingredient')
+        _uc(item, 'kg', is_active=False)
+        response = self.client.get(UNIT_CREATE_URL)
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+
+        # The active item stays visible and searchable.
+        select = re.search(
+            r'<select[^>]*name="inventory_item"[^>]*>', body,
+        )
+        self.assertIsNotNone(select)
+        self.assertIn('data-searchable-select="inventory-item"', select.group(0))
+        self.assertContains(response, f'<option value="{item.pk}"', html=False)
+
+        # Its option is disabled and labelled as already configured.
+        option = re.search(
+            rf'<option(?=[^>]*value="{item.pk}")[^>]*>([^<]*)</option>',
+            body,
+        )
+        self.assertIsNotNone(option)
+        self.assertIn('disabled', option.group(0))
+        self.assertIn('data-already-configured="true"', option.group(0))
+        self.assertEqual(
+            option.group(1), f'{item.name} (Grams) (Already configured)',
+        )
+
+        # The searchable dropdown cannot select a disabled option: it is also
+        # disabled in the rendered select and is not the initial selection.
+        self.assertEqual(response.context['form'].fields['inventory_item'].widget.attrs[
+            'data-searchable-select'], 'inventory-item')
+        self.assertNotIn('selected', option.group(0))
+
+    def test_duplicate_purchase_unit_for_configured_item_rejected_server_side(self):
+        item = _item('Already Configured Item', 'g')
+        existing = _uc(item, 'kg')
+        response = self.client.post(
+            UNIT_CREATE_URL,
+            _unit_payload(item, 'box', factor='12.0000'),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            UnitConversion.objects.filter(inventory_item=item).count(), 1,
+        )
+        self.assertTrue(
+            UnitConversion.objects.filter(pk=existing.pk).exists(),
+        )
+        self.assertContains(response, 'already configured')
+        self.assertContains(response, 'Edit the existing purchase unit')
+
+    def test_editing_configured_item_unit_is_not_blocked(self):
+        item = _item('Editable Configured Item', 'g')
+        uc = _uc(item, 'kg')
+        response = self.client.post(
+            _unit_edit_url(uc.pk),
+            _unit_payload(item, 'box', factor='12.0000'),
+        )
+        self.assertRedirects(response, UNIT_LIST_URL)
+        uc.refresh_from_db()
+        self.assertEqual(uc.purchase_unit, 'box')
+        self.assertEqual(uc.conversion_factor, Decimal('12.0000'))
+        self.assertEqual(uc.inventory_item, item)
+
+    def test_edit_inventory_item_stays_disabled_and_not_searchable(self):
+        item = _item('Fixed Edit Item', 'g')
+        uc = _uc(item, 'kg')
+        response = self.client.get(_unit_edit_url(uc.pk))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            response.context['form'].fields['inventory_item'].disabled,
+        )
+        body = response.content.decode()
+        select = re.search(
+            r'<select[^>]*name="inventory_item"[^>]*>', body,
+        )
+        self.assertIsNotNone(select)
+        self.assertIn('disabled', select.group(0))
+        self.assertNotIn('data-searchable-select', body)
+
+    def test_edit_form_shows_toggle_with_existing_state(self):
+        item = _item('Edit Status Item', 'g')
+        for is_active in (True, False):
+            with self.subTest(is_active=is_active):
+                uc = _uc(item, f'unit-{is_active}', is_active=is_active)
+                response = self.client.get(_unit_edit_url(uc.pk))
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('is_active', response.context['form'].fields)
+                body = response.content.decode()
+                self.assertEqual(body.count('pf-toggle-switch'), 1)
+                title = re.search(
+                    r'<label class="pf-toggle-title"[^>]*>(.*?)</label>',
+                    body,
+                )
+                self.assertIsNotNone(title)
+                self.assertEqual(
+                    title.group(1).strip(), 'Active Purchase Unit',
+                )
+                self.assertNotEqual(
+                    title.group(1).strip(), 'Edit Purchase Unit',
+                )
+                match = re.search(
+                    r'<input[^>]*id="id_is_active"[^>]*>', body,
+                )
+                self.assertIsNotNone(match)
+                self.assertIn('role="switch"', match.group(0))
+                self.assertEqual('checked' in match.group(0), is_active)
+
+    def test_edit_form_removes_specified_helper_texts(self):
+        item = _item('Edit Helper Text Item', 'g')
+        uc = _uc(item, 'kg')
+        response = self.client.get(_unit_edit_url(uc.pk))
+        self.assertEqual(response.status_code, 200)
+        text = re.sub(
+            r'\s+', ' ', html.unescape(response.content.decode()),
+        )
+        for phrase in (
+            'Only active ingredient and packaging items are listed.',
+            'Name of the purchase unit (e.g. "kg", "L", "box-of-12"). '
+            'Case-insensitive unique per item.',
+            'Name of the purchase unit (e.g. \'kg\', \'L\', \'box-of-12\'). '
+            'Case-insensitive unique per item.',
+            "Multiplier to convert one purchase_unit to the item's base unit. "
+            'Must be > 0. Example: 1 kg → 1000 g, so factor = 1000.0000.',
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(phrase, text)
+        self.assertIn(
+            'Inactive conversions are hidden from the Record Purchase '
+            'screen and from purchase submission.',
+            text,
+        )
+
+    def test_editing_can_deactivate_and_reactivate_purchase_unit(self):
+        item = _item('Edit Activation Item', 'g')
+        uc = _uc(item, 'kg')
+        url = _unit_edit_url(uc.pk)
+
+        response = self.client.post(
+            url, _unit_payload(item, 'kg', is_active=''),
+        )
+        self.assertRedirects(response, UNIT_LIST_URL)
+        uc.refresh_from_db()
+        self.assertFalse(uc.is_active)
+
+        response = self.client.post(
+            url, _unit_payload(item, 'kg', is_active='on'),
+        )
+        self.assertRedirects(response, UNIT_LIST_URL)
+        uc.refresh_from_db()
+        self.assertTrue(uc.is_active)
+        self.assertEqual(AuditLog.objects.filter(
+            action='inventory.purchase_unit_update',
+        ).count(), 2)
+
+    def test_edit_deactivation_excludes_unit_from_purchase_selection(self):
+        item = _item('Edited Deactivated Item', 'g')
+        uc = _uc(item, 'kg')
+        response = self.client.post(
+            _unit_edit_url(uc.pk), _unit_payload(item, 'kg', is_active=''),
+        )
+        self.assertEqual(response.status_code, 302)
+        page = self.client.get(CREATE_URL)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn(item.pk, [d['id'] for d in page.context['items_data']])
+        submit = self.client.post(CREATE_URL, {
+            'purchase_date': '2026-12-11',
+            'notes': '',
+            'idempotency_key': str(uuid.uuid4()),
+            'lines[0][inventory_item_id]': str(item.pk),
+            'lines[0][purchase_unit_id]': str(uc.pk),
+            'lines[0][purchase_quantity]': '1.000',
+            'lines[0][note]': '',
+        })
+        self.assertEqual(submit.status_code, 200)
+        self.assertEqual(StockPurchase.objects.count(), 0)
 
     def test_create_preselects_item_from_query_string(self):
         item = _item('Preselect Syrup', 'ml')

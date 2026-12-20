@@ -218,14 +218,34 @@ class ToggleMarkupTests(TestCase):
         self._assert_toggle(body, 'id_is_active', 'is_active')
         self.assertRegex(body, r'role="switch"[^>]*id="id_is_active"')
 
-    def test_purchase_unit_active_renders_as_toggle_switch(self):
+    def test_purchase_unit_edit_renders_active_as_toggle_switch(self):
         self.client.force_login(self.admin)
-        body = self.client.get(
-            reverse('inventory:purchase_unit_create')
-        ).content.decode()
+        item = _item()
+        conversion = UnitConversion.objects.create(
+            inventory_item=item,
+            purchase_unit='kg',
+            conversion_factor=Decimal('1000.0000'),
+            is_active=False,
+        )
+        response = self.client.get(
+            reverse('inventory:purchase_unit_edit', args=[conversion.pk]),
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
         self.assertEqual(body.count('class="pf-toggle-switch"'), 1)
         self._assert_toggle(body, 'id_is_active', 'is_active')
         self.assertRegex(body, r'role="switch"[^>]*id="id_is_active"')
+        self.assertNotIn('checked', body)
+
+    def test_purchase_unit_create_has_no_active_toggle(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse('inventory:purchase_unit_create'))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('is_active', response.context['form'].fields)
+        body = response.content.decode()
+        self.assertNotIn('id_is_active', body)
+        self.assertNotIn('name="is_active"', body)
+        self.assertNotIn('pf-toggle-switch', body)
 
     def test_inventory_create_forms_do_not_render_status_toggle(self):
         self.client.force_login(self.admin)
@@ -721,7 +741,7 @@ class ToggleSubmitAndValidationTests(TestCase):
             source_packaging_profile=profile,
         ).exists())
 
-    def test_purchase_unit_toggle_on_and_off_submit_correct_values(self):
+    def test_purchase_unit_creation_forces_active_even_with_posted_false(self):
         on_item = _item()
         response = self.client.post(
             reverse('inventory:purchase_unit_create'),
@@ -744,10 +764,11 @@ class ToggleSubmitAndValidationTests(TestCase):
                 'purchase_unit': 'kg',
                 'conversion_factor': '1000.0000',
                 'notes': '',
+                'is_active': '',
             },
         )
         self.assertEqual(response.status_code, 302)
-        self.assertFalse(UnitConversion.objects.get(inventory_item=off_item).is_active)
+        self.assertTrue(UnitConversion.objects.get(inventory_item=off_item).is_active)
 
     def test_unchecked_checkbox_keeps_existing_false_semantics(self):
         category = _category()

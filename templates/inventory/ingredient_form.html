@@ -42,7 +42,7 @@
         {{ form.name }}
         {% if form.name.errors %}
           <p class="pf-field-error" role="alert">{{ form.name.errors.0 }}</p>
-        {% else %}
+        {% elif form.name.help_text %}
           <p class="pf-help-text">{{ form.name.help_text }}</p>
         {% endif %}
       </div>
@@ -56,7 +56,7 @@
         {{ form.base_unit }}
         {% if form.base_unit.errors %}
           <p class="pf-field-error" role="alert">{{ form.base_unit.errors.0 }}</p>
-        {% else %}
+        {% elif form.base_unit.help_text %}
           <p class="pf-help-text">{{ form.base_unit.help_text }}</p>
         {% endif %}
       </div>
@@ -71,7 +71,7 @@
           {{ form.on_hand_quantity }}
           {% if form.on_hand_quantity.errors %}
             <p class="pf-field-error" role="alert">{{ form.on_hand_quantity.errors.0 }}</p>
-          {% else %}
+          {% elif form.on_hand_quantity.help_text %}
             <p class="pf-help-text">{{ form.on_hand_quantity.help_text }}</p>
           {% endif %}
         </div>
@@ -83,7 +83,7 @@
           {{ form.low_stock_threshold }}
           {% if form.low_stock_threshold.errors %}
             <p class="pf-field-error" role="alert">{{ form.low_stock_threshold.errors.0 }}</p>
-          {% else %}
+          {% elif form.low_stock_threshold.help_text %}
             <p class="pf-help-text">{{ form.low_stock_threshold.help_text }}</p>
           {% endif %}
         </div>

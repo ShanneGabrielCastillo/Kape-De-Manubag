@@ -600,6 +600,8 @@ class InventoryLogAjaxTests(TestCase):
 # Phase 2B-A tests — ingredient listing and creation
 # ═════════════════════════════════════════════════════════════════════════════
 
+import html
+import re
 from decimal import Decimal
 
 from apps.inventory.models import InventoryItem
@@ -928,6 +930,68 @@ class IngredientCreatePostTests(TestCase):
         self.assertNotIn('is_active', response.context['form'].fields)
         self.assertNotContains(response, 'name="is_active"')
         self.assertNotContains(response, 'id_is_active')
+
+    def test_add_form_removes_specified_helper_texts(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(INGREDIENT_CREATE_URL)
+        self.assertEqual(response.status_code, 200)
+        text = re.sub(
+            r'\s+', ' ', html.unescape(response.content.decode()),
+        )
+        for phrase in (
+            'Unique name. Case-insensitive — "Rice" and "rice" are the same item.',
+            'The base unit for all stock quantities. Once stock, movement '
+            'history, or dependent recipe, packaging, conversion, purchase, or '
+            'reservation records exist, this cannot be changed. Use g (grams) '
+            'for solid ingredients, ml for liquids, pcs for discrete items.',
+            'Starting stock. Enter 0 to begin tracking without initial stock.',
+            'You will see a low-stock alert when available quantity falls at '
+            'or below this value.',
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(phrase, text)
+        # Labels, placeholders, and required fields stay on the form.
+        self.assertContains(response, 'Item Name')
+        self.assertContains(response, 'Base Unit')
+        self.assertContains(response, 'Initial On-Hand Quantity')
+        self.assertContains(response, 'Low-Stock Alert Threshold')
+        self.assertContains(
+            response,
+            'placeholder="e.g. Coffee Powder, Oat Milk, Sugar Syrup"',
+        )
+        self.assertContains(response, 'placeholder="0.000"', count=2)
+
+    def test_edit_ingredient_helper_text_and_other_forms_unaffected(self):
+        item = _make_item('Helper Text Edit Item')
+        self.client.force_login(self.admin)
+        edit_response = self.client.get(
+            reverse('inventory:ingredient_edit', args=[item.pk]),
+        )
+        self.assertEqual(edit_response.status_code, 200)
+        self.assertContains(
+            edit_response,
+            'Inactive items are hidden from ingredient selection screens.',
+        )
+        self.assertContains(edit_response, item.get_base_unit_display())
+
+        packaging_response = self.client.get(
+            reverse('inventory:packaging_create'),
+        )
+        self.assertEqual(packaging_response.status_code, 200)
+        self.assertContains(
+            packaging_response,
+            'Starting stock. Enter 0 to begin tracking without initial stock.',
+        )
+        self.assertContains(
+            packaging_response,
+            'You will see a low-stock alert when available quantity falls at '
+            'or below this value.',
+        )
+        self.assertEqual(
+            InventoryItem._meta.get_field('base_unit').help_text,
+            'Base unit for all stock quantities. Immutable after the first '
+            'movement is recorded.',
+        )
 
     def test_creation_always_starts_active(self):
         self.client.force_login(self.admin)
