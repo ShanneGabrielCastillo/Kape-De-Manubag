@@ -19,6 +19,9 @@ from django.views.decorators.http import require_GET
 from apps.accounts.decorators import (
     admin_required, cashier_or_admin_required, poll_staff_required,
 )
+from apps.accounts.validators import (
+    PH_MOBILE_INVALID_MESSAGE, normalize_ph_mobile,
+)
 from apps.audit.services import log_action
 from apps.inventory.models import IngredientMovementLog, InventoryItem
 from apps.orders.models import Order, OrderItem
@@ -679,6 +682,16 @@ def gcash_settings(request):
     """
     settings_obj = GCashSettings.get_settings()
 
+    # Values echoed back into the form. On GET (and after a successful save
+    # + redirect) these come from the stored singleton; on a rejected POST
+    # they come from the submission so the admin does not lose their input.
+    form_values = {
+        'account_name': settings_obj.account_name,
+        'account_number': settings_obj.account_number,
+        'instructions': settings_obj.instructions,
+    }
+    field_errors = {}
+
     if request.method == 'POST':
         account_name   = request.POST.get('account_name', '').strip()
         account_number = request.POST.get('account_number', '').strip()
@@ -687,6 +700,7 @@ def gcash_settings(request):
         qr_file        = request.FILES.get('qr_image')
 
         errors = []
+        field_errors = {}
 
         # Validate QR image if uploaded
         if qr_file:
@@ -697,15 +711,31 @@ def gcash_settings(request):
             except DjangoValidationError as e:
                 errors.append(e.message)
 
-        if account_number and not account_number.replace('-', '').replace(' ', '').isdigit():
-            errors.append('GCash account number should contain only digits.')
+        # Validate / normalize the GCash mobile number with the SAME canonical
+        # Philippine-mobile rule used by customer checkout. A blank value keeps
+        # its historical meaning (settings may be configured incrementally);
+        # any non-blank value must reduce to 09XXXXXXXXX.
+        normalized_number = account_number
+        if account_number:
+            normalized = normalize_ph_mobile(account_number)
+            if normalized is None:
+                field_errors['account_number'] = PH_MOBILE_INVALID_MESSAGE
+            else:
+                normalized_number = normalized
 
-        if errors:
+        if errors or field_errors:
+            # Rejected submissions save nothing and write no audit entries;
+            # the typed values stay in the form for correction.
+            form_values = {
+                'account_name': account_name,
+                'account_number': account_number,
+                'instructions': instructions,
+            }
             for err in errors:
                 messages.error(request, err)
         else:
             settings_obj.account_name   = account_name
-            settings_obj.account_number = account_number
+            settings_obj.account_number = normalized_number
             settings_obj.instructions   = instructions
             if clear_qr:
                 settings_obj.qr_image = None
@@ -724,4 +754,6 @@ def gcash_settings(request):
 
     return render(request, 'dashboard/gcash_settings.html', {
         'gcash': settings_obj,
+        'form_values': form_values,
+        'field_errors': field_errors,
     })

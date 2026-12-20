@@ -5,21 +5,16 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from .models import Order, DeliveryZone, DeliveryZoneArea, normalize_area_name
-from apps.accounts.validators import validate_payment_proof_upload
+from apps.accounts.validators import (
+    validate_payment_proof_upload,
+    normalize_ph_mobile as _normalize_ph_mobile,
+)
 
 
-def _normalize_ph_mobile(raw):
-    """Return a PH mobile number as 09XXXXXXXXX, or None when invalid."""
-    compact = re.sub(r'[\s\-()]', '', (raw or '').strip())
-    if compact.startswith('+63'):
-        digits = '0' + compact[3:]
-    elif compact.startswith('63') and len(compact) == 12:
-        digits = '0' + compact[2:]
-    else:
-        digits = compact
-    if not re.fullmatch(r'09\d{9}', digits):
-        return None
-    return digits
+# ``_normalize_ph_mobile`` used to live in this module; it now lives in
+# apps.accounts.validators as ``normalize_ph_mobile`` so GCash Settings and
+# checkout share one canonical PH-mobile rule. The alias above keeps every
+# existing internal reference working unchanged.
 
 
 class CheckoutForm(forms.Form):

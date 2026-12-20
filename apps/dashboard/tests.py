@@ -32,9 +32,12 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.accounts.models import CustomUser
+from apps.audit.models import AuditLog
 from apps.inventory.models import IngredientMovementLog, InventoryItem
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderItem
+
+from .models import GCashSettings
 
 # ── Python 3.14 test-client workaround (see apps/accounts/tests.py) ─────────
 # Django 4.2.16 + Python 3.14 crash when the test client copies the render
@@ -1909,3 +1912,147 @@ class DashboardStatusBadgeCSSTests(TestCase):
         content = self._recent_orders_html()
         self.assertIn('dot-awaiting-payment', content)
         self.assertNotIn('dot-awaiting_payment', content)
+
+
+# ── GCash Settings phone-number validation ──────────────────────────────────
+
+GCASH_URL_NAME = 'dashboard:gcash_settings'
+GCASH_PHONE_ERROR = (
+    'Enter a valid Philippine mobile number (e.g. 09171234567).'
+)
+
+
+class GCashSettingsPhoneValidationTests(TestCase):
+    """The admin GCash number field enforces the shared PH-mobile rule.
+
+    Regressions pinned here (matching the investigation of the ``0902`` bug):
+
+    * incomplete / wrong-prefix / malformed / too-long numbers are rejected,
+    * rejected submissions save nothing and write no audit entries,
+    * the rejected submission's typed values stay in the form,
+    * the error message renders directly below the number field,
+    * valid domestic and international formats save as 09XXXXXXXXX,
+    * blank numbers keep their historical incremental-configuration meaning,
+    * updating only the number leaves QR image and instructions intact.
+    """
+
+    def setUp(self):
+        self.admin = _create_user('gcash_phone_admin', 'admin')
+        self.client.force_login(self.admin)
+        self.url = reverse(GCASH_URL_NAME)
+
+    def _post(self, **overrides):
+        data = {
+            'account_name': 'Juan dela Cruz',
+            'account_number': '09171234567',
+            'instructions': 'Send the exact amount.',
+        }
+        data.update(overrides)
+        return self.client.post(self.url, data)
+
+    def _settings(self):
+        # The singleton row always exists after any GET/POST of the page.
+        return GCashSettings.objects.get(pk=1)
+
+    # ── Rejections ──────────────────────────────────────────────────────
+
+    def _assert_rejected(self, bad_number):
+        before_count = AuditLog.objects.count()
+        response = self._post(account_number=bad_number)
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+
+        # Error message rendered directly below the number input (after the
+        # input tag, before the "11 digits" hint that follows the field).
+        input_at = body.index('name="account_number"')
+        error_at = body.index(GCASH_PHONE_ERROR)
+        hint_at = body.index('Your GCash mobile number (11 digits).')
+        self.assertGreater(error_at, input_at)
+        self.assertLess(error_at, hint_at)
+
+        # Submitted value retained in the re-rendered form.
+        self.assertIn(f'value="{bad_number}"', body)
+
+        # Nothing saved, nothing audited.
+        settings_obj = self._settings()
+        self.assertEqual(settings_obj.account_number, '')
+        self.assertEqual(settings_obj.account_name, '')
+        self.assertEqual(settings_obj.instructions, '')
+        self.assertEqual(AuditLog.objects.count(), before_count)
+
+    def test_rejects_incomplete_number_0902(self):
+        self._assert_rejected('0902')
+
+    def test_rejects_too_short_number_12345(self):
+        self._assert_rejected('12345')
+
+    def test_rejects_invalid_prefix_08171234567(self):
+        self._assert_rejected('08171234567')
+
+    def test_rejects_non_numeric_value(self):
+        self._assert_rejected('not-a-number')
+
+    def test_rejects_overly_long_number(self):
+        self._assert_rejected('0917123456789012')
+
+    def test_rejected_submission_keeps_previously_saved_number(self):
+        self._post(account_number='09171234567')
+        self.assertEqual(self._settings().account_number, '09171234567')
+
+        before_count = AuditLog.objects.count()
+        response = self._post(account_number='0902')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(GCASH_PHONE_ERROR, response.content.decode())
+
+        settings_obj = self._settings()
+        self.assertEqual(settings_obj.account_number, '09171234567')
+        self.assertEqual(settings_obj.account_name, 'Juan dela Cruz')
+        self.assertEqual(AuditLog.objects.count(), before_count)
+
+    # ── Acceptances ─────────────────────────────────────────────────────
+
+    def _assert_saved_canonical(self, submitted):
+        before_count = AuditLog.objects.count()
+        response = self._post(account_number=submitted)
+        self.assertEqual(
+            response.status_code, 302,
+            f'{submitted!r} must be accepted and redirected',
+        )
+        self.assertEqual(self._settings().account_number, '09171234567')
+        # A successful save is audited exactly once.
+        self.assertEqual(AuditLog.objects.count(), before_count + 1)
+        audit_entry = AuditLog.objects.order_by('-pk').first()
+        self.assertEqual(audit_entry.object_type, 'GCashSettings')
+
+    def test_accepts_canonical_domestic_number(self):
+        self._assert_saved_canonical('09171234567')
+
+    def test_accepts_hyphenated_domestic_number(self):
+        self._assert_saved_canonical('0917-123-4567')
+
+    def test_accepts_international_plus63_number(self):
+        self._assert_saved_canonical('+63 917 123 4567')
+
+    # ── Preserved behaviour ──────────────────────────────────────────────
+
+    def test_blank_number_still_allowed(self):
+        response = self._post(account_number='')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self._settings().account_number, '')
+
+    def test_updating_number_preserves_qr_image_and_instructions(self):
+        GCashSettings.objects.create(
+            pk=1,
+            account_name='Juan dela Cruz',
+            account_number='09171234567',
+            instructions='Send the exact amount.',
+            qr_image='gcash_qr/test.png',
+        )
+        response = self._post(account_number='+63 917 123 4567')
+        self.assertEqual(response.status_code, 302)
+
+        settings_obj = self._settings()
+        self.assertEqual(settings_obj.account_number, '09171234567')
+        self.assertEqual(settings_obj.account_name, 'Juan dela Cruz')
+        self.assertEqual(settings_obj.instructions, 'Send the exact amount.')
+        self.assertEqual(settings_obj.qr_image.name, 'gcash_qr/test.png')

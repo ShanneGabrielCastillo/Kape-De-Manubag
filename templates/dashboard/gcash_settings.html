@@ -31,7 +31,7 @@
 
         <div class="form-group">
           <label class="form-label">GCash Account Name *</label>
-          <input type="text" name="account_name" value="{{ gcash.account_name }}"
+          <input type="text" name="account_name" value="{{ form_values.account_name }}"
                  class="form-control" placeholder="e.g. Juan dela Cruz"
                  maxlength="200">
           <div style="font-size:0.78rem;color:#aaa;margin-top:4px">The name as it appears in your GCash account.</div>
@@ -39,9 +39,16 @@
 
         <div class="form-group">
           <label class="form-label">GCash Number *</label>
-          <input type="text" name="account_number" value="{{ gcash.account_number }}"
-                 class="form-control" placeholder="e.g. 09171234567"
-                 maxlength="20" inputmode="tel">
+          <input type="text"
+                 name="account_number"
+                 value="{{ form_values.account_number }}"
+                 class="form-control"
+                 placeholder="e.g. 09171234567"
+                 maxlength="20"
+                 inputmode="tel">
+          {% if field_errors.account_number %}
+          <small style="display:block;color:var(--red-accent);font-size:0.8rem;margin-top:4px">{{ field_errors.account_number }}</small>
+          {% endif %}
           <div style="font-size:0.78rem;color:#aaa;margin-top:4px">Your GCash mobile number (11 digits).</div>
         </div>
 
@@ -49,7 +56,7 @@
           <label class="form-label">Additional Instructions (optional)</label>
           <textarea name="instructions" class="form-control" rows="3"
                     placeholder="e.g. Send the exact amount. Do not include any remarks."
-                    maxlength="500">{{ gcash.instructions }}</textarea>
+                    maxlength="500">{{ form_values.instructions }}</textarea>
           <div style="font-size:0.78rem;color:#aaa;margin-top:4px">Shown to customers on the payment page. Leave blank to use default steps.</div>
         </div>
 

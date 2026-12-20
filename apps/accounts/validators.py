@@ -23,6 +23,7 @@ exactly as before.
 """
 
 import io
+import re
 
 from PIL import Image
 
@@ -210,18 +211,51 @@ def validate_payment_proof_upload(value):
         )
 
 
-# ── Password Strength Validator ───────────────────────────────────────────────
+# ── Philippine mobile-number normalization ────────────────────────────────────
 
-import re as _re
+# Canonical PH mobile form: '09' + 9 digits (11 total, e.g. 09171234567).
+# Accepted inputs include formatted domestic numbers (spaces, hyphens,
+# parentheses) and international forms ('+63…' / bare 12-digit '63…').
+PH_MOBILE_INVALID_MESSAGE = (
+    'Enter a valid Philippine mobile number (e.g. 09171234567).'
+)
+
+
+def normalize_ph_mobile(raw):
+    """Return a PH mobile number as 09XXXXXXXXX, or None when invalid.
+
+    Shared by customer checkout (Order delivery phone) and admin GCash
+    settings so both enforce ONE canonical rule instead of divergent ones:
+
+      * strips separator characters (spaces, hyphens, parentheses),
+      * rewrites '+63…' and bare 12-digit '63…' to the domestic '0' prefix,
+      * accepts only values that reduce to ``09`` followed by 9 digits.
+
+    Malformed inputs (too short such as '0902', too long, wrong trunk
+    prefix such as '08…', or leftover non-digit characters) return None.
+    """
+    compact = re.sub(r'[\s\-()]', '', (raw or '').strip())
+    if compact.startswith('+63'):
+        digits = '0' + compact[3:]
+    elif compact.startswith('63') and len(compact) == 12:
+        digits = '0' + compact[2:]
+    else:
+        digits = compact
+    if not re.fullmatch(r'09\d{9}', digits):
+        return None
+    return digits
+
+
+# ── Password Strength Validator ───────────────────────────────────────────────
 
 # Mirror of the JavaScript strength-scoring criteria used by the frontend
 # indicator. Score = number of criteria met; "Strong" requires score >= 4.
 _STRENGTH_CRITERIA = [
     (lambda p: len(p) >= 8,                   'at least 8 characters'),
-    (lambda p: bool(_re.search(r'[a-z]', p)), 'a lowercase letter (a\u2013z)'),
-    (lambda p: bool(_re.search(r'[A-Z]', p)), 'an uppercase letter (A\u2013Z)'),
-    (lambda p: bool(_re.search(r'[0-9]', p)), 'a number'),
-    (lambda p: bool(_re.search(r'[^a-zA-Z0-9]', p)), 'a special character'),
+    (lambda p: bool(re.search(r'[a-z]', p)), 'a lowercase letter (a\u2013z)'),
+    (lambda p: bool(re.search(r'[A-Z]', p)), 'an uppercase letter (A\u2013Z)'),
+    (lambda p: bool(re.search(r'[0-9]', p)), 'a number'),
+    (lambda p: bool(re.search(r'[^a-zA-Z0-9]', p)), 'a special character'),
 ]
 _STRONG_THRESHOLD = 4
 
