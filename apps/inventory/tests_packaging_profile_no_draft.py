@@ -208,7 +208,7 @@ class PackagingProfileWorkflowTests(TestCase):
                 'product_id': product.pk,
                 'size': 'none',
                 'order_type': 'takeout',
-                'no_packaging': '',
+                'use_packaging_profile': 'on',
                 'profile_id': approved.pk,
             },
         )
@@ -234,7 +234,7 @@ class PackagingProfileWorkflowTests(TestCase):
                         'product_id': product.pk,
                         'size': 'none',
                         'order_type': 'takeout',
-                        'no_packaging': '',
+                        'use_packaging_profile': 'on',
                         'profile_id': profile.pk,
                     },
                 )

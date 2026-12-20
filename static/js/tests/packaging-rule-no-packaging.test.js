@@ -1,8 +1,8 @@
 /**
  * Tests for static/js/packaging-rule-no-packaging.js.
  *
- * The script hides the Packaging Profile form group and clears its value
- * when "No packaging required" is checked, and shows it again when unchecked.
+ * The script shows the Packaging Profile form group when "Use packaging
+ * profile" is on, and hides it and clears its value when the toggle is off.
  * The initial state on page load follows the server-rendered checkbox state.
  *
  * Run with:  node --test static/js/tests/packaging-rule-no-packaging.test.js
@@ -49,7 +49,7 @@ function makeElement(tag) {
 
 function makeCheckbox(checked) {
   const el = makeElement('input');
-  el.id    = 'id_no_packaging';
+  el.id    = 'id_use_packaging_profile';
   el.type  = 'checkbox';
   el.checked = !!checked;
   return el;
@@ -89,12 +89,12 @@ function loadPage(opts) {
   }
 
   const byId = {
-    'id_no_packaging':             checkbox,
-    'id_profile_id':               profileSel,
+    'id_use_packaging_profile':      checkbox,
+    'id_profile_id':                 profileSel,
     'packaging-rule-profile-group': group,
   };
 
-  if (o.missingCheckbox)  delete byId['id_no_packaging'];
+  if (o.missingCheckbox)  delete byId['id_use_packaging_profile'];
   if (o.missingSelect)    delete byId['id_profile_id'];
   if (o.missingGroup)     delete byId['packaging-rule-profile-group'];
 
@@ -115,58 +115,60 @@ function change(el) {
 
 // ── Initial page-load state ───────────────────────────────────────────────
 
-test('checked on initial load hides the profile group', () => {
+test('checked on initial load shows the profile group', () => {
   const { group } = loadPage({ checked: true });
-  assert.strictEqual(group.hidden, true);
-  assert.strictEqual(group.style.display, 'none');
-});
-
-test('unchecked on initial load shows the profile group', () => {
-  const { group } = loadPage({ checked: false });
   assert.strictEqual(group.hidden, false);
   assert.strictEqual(group.style.display, '');
 });
 
-test('checked on initial load clears the profile value', () => {
-  const { profileSel } = loadPage({ checked: true, profileValue: '7' });
-  assert.strictEqual(profileSel.value, '');
+test('unchecked on initial load hides the profile group', () => {
+  const { group } = loadPage({ checked: false });
+  assert.strictEqual(group.hidden, true);
+  assert.strictEqual(group.style.display, 'none');
 });
 
-test('unchecked on initial load keeps the profile value', () => {
-  const { profileSel } = loadPage({ checked: false, profileValue: '7' });
+test('checked on initial load keeps the profile value', () => {
+  const { profileSel } = loadPage({ checked: true, profileValue: '7' });
   assert.strictEqual(profileSel.value, '7');
+});
+
+test('unchecked on initial load clears the profile value', () => {
+  const { profileSel } = loadPage({ checked: false, profileValue: '7' });
+  assert.strictEqual(profileSel.value, '');
 });
 
 // ── Checkbox change events ────────────────────────────────────────────────
 
-test('checking the box hides the profile group immediately', () => {
-  const { checkbox, group } = loadPage({ checked: false });
-  checkbox.checked = true;
+test('unchecking the box hides the profile group immediately', () => {
+  const { checkbox, group } = loadPage({ checked: true });
+  checkbox.checked = false;
   change(checkbox);
   assert.strictEqual(group.hidden, true);
   assert.strictEqual(group.style.display, 'none');
 });
 
-test('checking the box clears the selected profile', () => {
-  const { checkbox, profileSel } = loadPage({ checked: false, profileValue: '5' });
-  checkbox.checked = true;
+test('unchecking the box clears the selected profile', () => {
+  const { checkbox, profileSel } = loadPage({
+    checked: true, profileValue: '5',
+  });
+  checkbox.checked = false;
   change(checkbox);
   assert.strictEqual(profileSel.value, '');
 });
 
-test('unchecking the box shows the profile group again', () => {
-  const { checkbox, group } = loadPage({ checked: true });
-  checkbox.checked = false;
+test('checking the box shows the profile group again', () => {
+  const { checkbox, group } = loadPage({ checked: false });
+  checkbox.checked = true;
   change(checkbox);
   assert.strictEqual(group.hidden, false);
   assert.strictEqual(group.style.display, '');
 });
 
-test('unchecking the box does not clear the profile value', () => {
-  const { checkbox, profileSel } = loadPage({ checked: true, profileValue: '3' });
-  // On initial load with checked=true the value is cleared; simulate restoring.
+test('checking the box does not clear the profile value', () => {
+  const { checkbox, profileSel } = loadPage({ checked: false });
+  // The initial OFF sync clears the value. Set it again, then turn ON.
   profileSel.value = '3';
-  checkbox.checked = false;
+  checkbox.checked = true;
   change(checkbox);
   assert.strictEqual(profileSel.value, '3');
 });
@@ -174,23 +176,25 @@ test('unchecking the box does not clear the profile value', () => {
 // ── Repeated toggles ──────────────────────────────────────────────────────
 
 test('repeated toggles work correctly', () => {
-  const { checkbox, group, profileSel } = loadPage({ checked: false, profileValue: '2' });
+  const { checkbox, group, profileSel } = loadPage({
+    checked: true, profileValue: '2',
+  });
 
-  // Check → group hidden, value cleared.
-  checkbox.checked = true;
+  // Turn OFF → group hidden, value cleared.
+  checkbox.checked = false;
   change(checkbox);
   assert.strictEqual(group.hidden, true);
   assert.strictEqual(profileSel.value, '');
 
-  // Restore and uncheck → group visible.
+  // Restore and turn ON → group visible, value kept.
   profileSel.value = '2';
-  checkbox.checked = false;
+  checkbox.checked = true;
   change(checkbox);
   assert.strictEqual(group.hidden, false);
   assert.strictEqual(profileSel.value, '2');
 
-  // Check again.
-  checkbox.checked = true;
+  // Turn OFF again.
+  checkbox.checked = false;
   change(checkbox);
   assert.strictEqual(group.hidden, true);
   assert.strictEqual(profileSel.value, '');
@@ -198,39 +202,38 @@ test('repeated toggles work correctly', () => {
 
 // ── SearchableSelect integration ──────────────────────────────────────────
 
-test('checking the box refreshes an attached SearchableSelect API', () => {
+test('unchecking the box refreshes an attached SearchableSelect API', () => {
   const { checkbox, refreshCount } = loadPage({
-    checked: false,
+    checked: true,
     profileValue: '4',
     withSearchableApi: true,
   });
-  checkbox.checked = true;
+  checkbox.checked = false;
   change(checkbox);
   assert.strictEqual(refreshCount(), 1, 'refresh() is called once after clearing');
 });
 
-test('unchecking the box does not call refresh', () => {
+test('checking the box does not call refresh', () => {
   const { checkbox, refreshCount } = loadPage({
-    checked: false,
+    checked: true,
     withSearchableApi: true,
   });
-  // Tick, then untick.
-  checkbox.checked = true;
-  change(checkbox);
-  const countAfterCheck = refreshCount();
   checkbox.checked = false;
   change(checkbox);
-  assert.strictEqual(refreshCount(), countAfterCheck,
+  const countAfterUncheck = refreshCount();
+  checkbox.checked = true;
+  change(checkbox);
+  assert.strictEqual(refreshCount(), countAfterUncheck,
     'refresh() is only called when clearing, not when showing');
 });
 
-test('checking the box works without a SearchableSelect API attached', () => {
+test('unchecking the box works without a SearchableSelect API attached', () => {
   const { checkbox, group, profileSel } = loadPage({
-    checked: false,
+    checked: true,
     profileValue: '6',
     withSearchableApi: false,
   });
-  checkbox.checked = true;
+  checkbox.checked = false;
   // No _searchableApi on the element; must not throw.
   assert.doesNotThrow(() => change(checkbox));
   assert.strictEqual(group.hidden, true);

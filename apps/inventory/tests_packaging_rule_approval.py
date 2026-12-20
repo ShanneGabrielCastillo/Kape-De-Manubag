@@ -132,11 +132,11 @@ def _rule(product, profile=None, size='none', order_type='takeout',
 def _payload(product, profile=None, size='none', order_type='takeout',
              no_packaging=False):
     return {
-        'product_id':   product.pk,
-        'size':         size,
-        'order_type':   order_type,
-        'no_packaging': 'on' if no_packaging else '',
-        'profile_id':   '' if profile is None else profile.pk,
+        'product_id':           product.pk,
+        'size':                 size,
+        'order_type':           order_type,
+        'use_packaging_profile': '' if no_packaging else 'on',
+        'profile_id':           '' if profile is None else profile.pk,
     }
 
 
@@ -877,7 +877,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
         self.assertNotIn('review_note', body)
         self.assertNotIn('Review note', body)
         self.assertIn('name="profile_id"', body)
-        self.assertIn('name="no_packaging"', body)
+        self.assertIn('name="use_packaging_profile"', body)
         self.assertIn('Save and Approve', body)
 
     def test_review_save_and_approve_without_changes(self):

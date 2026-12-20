@@ -160,7 +160,7 @@ class ToggleMarkupTests(TestCase):
                 self._assert_toggle(body, 'id_is_active', 'is_active')
                 self.assertRegex(body, r'role="switch"[^>]*id="id_is_active"')
 
-    def test_no_packaging_renders_as_toggle_on_all_four_forms(self):
+    def test_use_packaging_profile_renders_as_toggle_on_all_four_forms(self):
         cashier = _user('cashier')
         rule = _rule(self.product, self.profile)
         submission = submit_packaging_rule(
@@ -188,9 +188,12 @@ class ToggleMarkupTests(TestCase):
                 response = self.client.get(url)
                 self.assertEqual(response.status_code, 200)
                 body = response.content.decode()
-                self._assert_toggle(body, 'id_no_packaging', 'no_packaging')
+                self._assert_toggle(
+                    body, 'id_use_packaging_profile', 'use_packaging_profile',
+                )
                 self.assertRegex(
-                    body, r'role="switch"[^>]*id="id_no_packaging"',
+                    body,
+                    r'role="switch"[^>]*id="id_use_packaging_profile"',
                 )
                 self.assertIn('id="packaging-rule-profile-group"', body)
                 self.assertIn('packaging-rule-no-packaging.js', body)
@@ -302,7 +305,7 @@ class ToggleSubmitAndValidationTests(TestCase):
         self.assertFalse(product.has_sizes)
         self.assertFalse(product.is_featured)
 
-    def test_no_packaging_still_requires_exactly_one_choice(self):
+    def test_use_packaging_profile_maps_to_no_packaging(self):
         category = _category()
         product = _product(category)
         profile = _profile()
@@ -310,37 +313,34 @@ class ToggleSubmitAndValidationTests(TestCase):
         self.client.force_login(cashier)
         url = reverse('inventory:packaging_rule_create')
 
-        neither = self.client.post(url, {
+        missing_profile = self.client.post(url, {
             'product_id': product.pk,
             'size': 'none',
             'order_type': 'dine_in',
-            'no_packaging': '',
+            'use_packaging_profile': 'on',
             'profile_id': '',
         })
-        self.assertEqual(neither.status_code, 200)
+        self.assertEqual(missing_profile.status_code, 200)
         self.assertIn(
-            'Either select an approved profile or check',
-            str(neither.context['form'].errors),
+            'Select an approved packaging profile',
+            str(missing_profile.context['form'].errors),
         )
         self.assertFalse(
             PackagingRuleSubmission.objects.filter(product=product).exists()
         )
 
-        both = self.client.post(url, {
+        # Toggle OFF wins over a stale posted profile and saves no packaging.
+        off = self.client.post(url, {
             'product_id': product.pk,
             'size': 'none',
             'order_type': 'dine_in',
-            'no_packaging': 'on',
+            'use_packaging_profile': '',
             'profile_id': profile.pk,
         })
-        self.assertEqual(both.status_code, 200)
-        self.assertIn(
-            'Cannot set both a profile and',
-            str(both.context['form'].errors),
-        )
-        self.assertFalse(
-            PackagingRuleSubmission.objects.filter(product=product).exists()
-        )
+        self.assertEqual(off.status_code, 302)
+        submission = PackagingRuleSubmission.objects.get(product=product)
+        self.assertTrue(submission.no_packaging)
+        self.assertIsNone(submission.profile_id)
 
 
 class SelectionCheckboxRetentionTests(TestCase):

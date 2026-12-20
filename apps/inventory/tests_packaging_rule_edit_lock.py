@@ -3,7 +3,7 @@
 A rule is identified by its product, size and order type.  Once the rule
 exists these three fields are read-only, on the normal Edit form and on the
 Owner/Admin Edit & Approve page.  Only the Packaging Profile and the
-"No packaging required" checkbox stay editable.
+"Use packaging profile" toggle stay editable.
 
 The lock is enforced on the server: the form cleans these fields from the
 saved row and ignores whatever the POST body contains, so a hand-made request
@@ -90,11 +90,11 @@ class EditLockBase(TestCase):
     def _crafted_payload(self, **overrides):
         """A hand-made POST that tries to move the rule elsewhere."""
         payload = {
-            'product_id':   self.other_product.pk,
-            'size':         'large',
-            'order_type':   'dine_in',
-            'no_packaging': '',
-            'profile_id':   self.other_profile.pk,
+            'product_id':           self.other_product.pk,
+            'size':                 'large',
+            'order_type':           'dine_in',
+            'use_packaging_profile': 'on',
+            'profile_id':           self.other_profile.pk,
         }
         payload.update(overrides)
         return payload
@@ -127,7 +127,7 @@ class EditFormRenderingTests(EditLockBase):
         body = self.client.get(self.url).content.decode()
 
         self.assertIn('name="profile_id"', body)
-        self.assertIn('name="no_packaging"', body)
+        self.assertIn('name="use_packaging_profile"', body)
 
     def test_cashier_sees_the_same_read_only_form(self):
         self.client.force_login(self.cashier)
@@ -170,7 +170,7 @@ class CraftedEditPostTests(EditLockBase):
         # A POST without the three fields at all still keeps the saved values.
         self.client.force_login(self.owner)
         response = self.client.post(self.url, {
-            'no_packaging': '',
+            'use_packaging_profile': 'on',
             'profile_id':   self.other_profile.pk,
         })
         self.assertRedirects(response, reverse('inventory:packaging_rule_list'))
@@ -195,7 +195,7 @@ class EditableFieldsTests(EditLockBase):
         self.client.post(self.url, {
             'size': 'none',
             'order_type': 'takeout',
-            'no_packaging': 'on',
+            'use_packaging_profile': '',
             'profile_id': '',
         })
         self.rule.refresh_from_db()
@@ -239,7 +239,7 @@ class EditAndApproveLockTests(EditLockBase):
         self.assertNotIn('name="order_type"', body)
         self.assertNotIn('id="id_product_select"', body)
         self.assertIn('name="profile_id"', body)
-        self.assertIn('name="no_packaging"', body)
+        self.assertIn('name="use_packaging_profile"', body)
         # No note explains the lock on this page either.
         self.assertNotIn('cannot be changed', body)
         # The Review Note field is gone.
@@ -254,11 +254,11 @@ class EditAndApproveLockTests(EditLockBase):
             args=[submission.pk],
         )
         response = self.client.post(url, {
-            'product_id':   self.other_product.pk,
-            'size':         'large',
-            'order_type':   'takeout',
-            'no_packaging': '',
-            'profile_id':   self.other_profile.pk,
+            'product_id':           self.other_product.pk,
+            'size':                 'large',
+            'order_type':           'takeout',
+            'use_packaging_profile': 'on',
+            'profile_id':           self.other_profile.pk,
         })
         self.assertRedirects(response, reverse('inventory:packaging_rule_list'))
 
@@ -288,11 +288,11 @@ class EditAndApproveLockTests(EditLockBase):
             args=[submission.pk],
         )
         response = self.client.post(url, {
-            'product_id':   self.other_product.pk,
-            'size':         'hot',
-            'order_type':   'dine_in',
-            'no_packaging': '',
-            'profile_id':   self.other_profile.pk,
+            'product_id':           self.other_product.pk,
+            'size':                 'hot',
+            'order_type':           'dine_in',
+            'use_packaging_profile': 'on',
+            'profile_id':           self.other_profile.pk,
         })
         self.assertRedirects(response, reverse('inventory:packaging_rule_list'))
 
@@ -310,7 +310,7 @@ class EditAndApproveLockTests(EditLockBase):
             args=[submission.pk],
         )
         self.client.post(url, {
-            'no_packaging': 'on',
+            'use_packaging_profile': '',
             'profile_id':   '',
         })
         submission.refresh_from_db()
@@ -331,11 +331,11 @@ class EditAndApproveLockTests(EditLockBase):
                 args=[submission.pk],
             ),
             {
-                'product_id':   self.product.pk,
-                'size':         'small',
-                'order_type':   'dine_in',
-                'no_packaging': '',
-                'profile_id':   self.profile.pk,
+                'product_id':           self.product.pk,
+                'size':                 'small',
+                'order_type':           'dine_in',
+                'use_packaging_profile': 'on',
+                'profile_id':           self.profile.pk,
             },
         )
         self.assertRedirects(response, reverse('inventory:packaging_rule_list'))

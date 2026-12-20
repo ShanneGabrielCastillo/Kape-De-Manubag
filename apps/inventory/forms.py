@@ -1653,7 +1653,13 @@ RecipeItemFormSet = _inlineformset_factory(
 
 
 class ProductPackagingRuleForm(forms.Form):
-    """Create or update a ProductPackagingRule."""
+    """Create or update a ProductPackagingRule.
+
+    The visible ``use_packaging_profile`` toggle is a form-only field.  The
+    backend models and services keep using ``no_packaging``.  The form maps
+    the toggle to that existing field: ON means profile-based
+    (``no_packaging=False``), OFF means no packaging (``no_packaging=True``).
+    """
 
     product_id = forms.IntegerField(widget=forms.HiddenInput())
 
@@ -1673,13 +1679,13 @@ class ProductPackagingRuleForm(forms.Form):
         ),
     )
 
-    no_packaging = forms.BooleanField(
-        label='No packaging required',
+    use_packaging_profile = forms.BooleanField(
+        label='Use packaging profile',
         required=False,
         widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
         help_text=(
-            'Check this if no packaging is used for this combination. '
-            'Must not be checked if a profile is selected.'
+            'Turn on to select an approved packaging profile. Leave off if '
+            'this product and order type do not require packaging.'
         ),
     )
 
@@ -1687,7 +1693,10 @@ class ProductPackagingRuleForm(forms.Form):
         label='Packaging Profile',
         required=False,
         widget=forms.Select(attrs={'class': 'form-control'}),
-        help_text='Select an approved packaging profile, or check "No packaging" above.',
+        help_text=(
+            'Select an approved packaging profile for this product, size, '
+            'and order type.'
+        ),
     )
 
     def __init__(self, *args, rule=None, submission=None, **kwargs):
@@ -1702,6 +1711,20 @@ class ProductPackagingRuleForm(forms.Form):
         so the Owner can approve the proposal with its own values.
         """
         super().__init__(*args, **kwargs)
+
+        # Map the existing no_packaging outcome to the visible toggle.
+        # Existing rules and proposals pass no_packaging in initial data.
+        if 'use_packaging_profile' not in self.initial:
+            if 'no_packaging' in self.initial:
+                self.initial['use_packaging_profile'] = not self.initial['no_packaging']
+            elif rule is not None:
+                self.initial['use_packaging_profile'] = not rule.no_packaging
+            elif submission is not None:
+                self.initial['use_packaging_profile'] = not submission.no_packaging
+            else:
+                # A new rule starts with packaging off until the user turns it on.
+                self.initial['use_packaging_profile'] = False
+
         # Only show approved profiles in the dropdown.
         approved = (
             _PackagingProfile.objects
@@ -1864,8 +1887,23 @@ class ProductPackagingRuleForm(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
-        no_packaging = cleaned.get('no_packaging', False)
-        profile_id   = cleaned.get('profile_id')
+        use_packaging_profile = cleaned.get('use_packaging_profile', False)
+        profile_id = cleaned.get('profile_id')
+
+        # Form-level mapping to the existing backend field.  OFF always means
+        # no packaging, even if a hand-crafted POST still sends a profile.  ON
+        # means a profile-based rule and requires an approved profile.
+        no_packaging = not use_packaging_profile
+        cleaned['no_packaging'] = no_packaging
+        if not use_packaging_profile:
+            cleaned['profile_id'] = None
+            profile_id = None
+        elif not profile_id:
+            self.add_error(
+                'profile_id',
+                'Select an approved packaging profile for this product, '
+                'size, and order type.',
+            )
 
         # A disabled option can be skipped by a hand-crafted request, so the
         # same rule is checked here: a product that already has an active rule
@@ -1878,15 +1916,6 @@ class ProductPackagingRuleForm(forms.Form):
                     fully_configured_message(product),
                 )
                 return cleaned
-
-        if no_packaging and profile_id:
-            raise forms.ValidationError(
-                'Cannot set both a profile and "No packaging". Choose one.'
-            )
-        if not no_packaging and not profile_id:
-            raise forms.ValidationError(
-                'Either select an approved profile or check "No packaging required".'
-            )
 
         # The dropdown disables a taken combination, but the rule is enforced
         # here too so a hand-crafted request cannot reach the service.  On the

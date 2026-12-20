@@ -94,11 +94,11 @@ def _rule(product, profile, size='none', order_type='takeout'):
 
 def _payload(product, profile, size='none', order_type='takeout'):
     return {
-        'product_id':   product.pk,
-        'size':         size,
-        'order_type':   order_type,
-        'no_packaging': '',
-        'profile_id':   profile.pk,
+        'product_id':           product.pk,
+        'size':                 size,
+        'order_type':           order_type,
+        'use_packaging_profile': 'on',
+        'profile_id':           profile.pk,
     }
 
 
@@ -153,7 +153,7 @@ class SearchableProductTests(PackagingRuleFormBase):
         self.assertEqual(form['product_id'].value(), '')
         self.assertEqual(form['size'].value(), '')
         self.assertEqual(form['order_type'].value(), '')
-        self.assertFalse(form['no_packaging'].value())
+        self.assertFalse(form['use_packaging_profile'].value())
         body = response.content.decode()
         self.assertIn('— Select a product —', body)
         self.assertIn('— Select a size —', body)
@@ -210,7 +210,7 @@ class SearchableProductTests(PackagingRuleFormBase):
                 'product_id': product.pk,
                 'size': 'none',
                 'order_type': 'takeout',
-                'no_packaging': '',
+                'use_packaging_profile': 'on',
                 'profile_id': '',
             },
         )

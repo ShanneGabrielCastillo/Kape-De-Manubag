@@ -928,11 +928,11 @@ class PackagingRuleViewTests(AuthorizationMixin, TestCase):
 
     def test_packaging_rule_create_with_profile(self):
         response = self.client.post(reverse('inventory:packaging_rule_create'), {
-            'product_id':   self.prod.pk,
-            'size':         'none',
-            'order_type':   'takeout',
-            'no_packaging': '',
-            'profile_id':   self.prof.pk,
+            'product_id':           self.prod.pk,
+            'size':                 'none',
+            'order_type':           'takeout',
+            'use_packaging_profile': 'on',
+            'profile_id':           self.prof.pk,
         })
         self.assertRedirects(response, reverse('inventory:packaging_rule_list'))
         self.assertEqual(
@@ -941,11 +941,11 @@ class PackagingRuleViewTests(AuthorizationMixin, TestCase):
 
     def test_packaging_rule_create_no_packaging(self):
         response = self.client.post(reverse('inventory:packaging_rule_create'), {
-            'product_id':   self.prod.pk,
-            'size':         'none',
-            'order_type':   'dine_in',
-            'no_packaging': 'on',
-            'profile_id':   '',
+            'product_id':           self.prod.pk,
+            'size':                 'none',
+            'order_type':           'dine_in',
+            'use_packaging_profile': '',
+            'profile_id':           '',
         })
         self.assertRedirects(response, reverse('inventory:packaging_rule_list'))
         rule = ProductPackagingRule.objects.get(product=self.prod, order_type='dine_in')
@@ -954,11 +954,11 @@ class PackagingRuleViewTests(AuthorizationMixin, TestCase):
     def test_packaging_rule_create_pending_profile_rejected(self):
         draft_prof = _pending_profile()
         response = self.client.post(reverse('inventory:packaging_rule_create'), {
-            'product_id':   self.prod.pk,
-            'size':         'small',
-            'order_type':   'takeout',
-            'no_packaging': '',
-            'profile_id':   draft_prof.pk,
+            'product_id':           self.prod.pk,
+            'size':                 'small',
+            'order_type':           'takeout',
+            'use_packaging_profile': 'on',
+            'profile_id':           draft_prof.pk,
         })
         self.assertEqual(response.status_code, 200)
         self.assertFalse(
@@ -973,11 +973,11 @@ class PackagingRuleViewTests(AuthorizationMixin, TestCase):
         prof2 = _approved_profile()
         response = self.client.post(
             reverse('inventory:packaging_rule_edit', args=[rule.pk]), {
-                'product_id':   self.prod.pk,
-                'size':         'none',
-                'order_type':   'takeout',
-                'no_packaging': '',
-                'profile_id':   prof2.pk,
+                'product_id':           self.prod.pk,
+                'size':                 'none',
+                'order_type':           'takeout',
+                'use_packaging_profile': 'on',
+                'profile_id':           prof2.pk,
             }
         )
         self.assertRedirects(response, reverse('inventory:packaging_rule_list'))

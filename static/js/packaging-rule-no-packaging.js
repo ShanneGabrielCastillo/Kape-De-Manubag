@@ -1,16 +1,15 @@
 /**
- * Packaging Rule forms: "No packaging required" controls the Profile field.
+ * Packaging Rule forms: "Use packaging profile" controls the Profile field.
  *
- * Ticking the box hides the entire Packaging Profile form group (label,
- * dropdown and help text) and clears the chosen value, so a profile can
- * never be submitted together with "No packaging required".  Unticking it
- * shows the group again.  The server keeps its own rule: exactly one of
- * the two fields must be provided.
+ * Turning the toggle ON shows the entire Packaging Profile form group (label,
+ * dropdown and help text).  Turning it OFF hides the group and clears the
+ * chosen value, so a profile can never be submitted with the toggle off.
+ * The form maps ON to no_packaging=False and OFF to no_packaging=True.
  *
- * Used by the Add/Edit Packaging Rule page and by the Owner/Admin
- * Edit & Approve page.  The initial state comes from the checkbox the server
- * rendered, so a page shown again after a validation error keeps the right
- * state.
+ * Used by the Add/Edit Packaging Rule page, the Cashier proposal edit page,
+ * and the Owner/Admin Edit & Approve page.  The initial state comes from the
+ * checkbox the server rendered, so existing records and pages shown again
+ * after a validation error keep the right state.
  *
  * If the Packaging Profile field has been enhanced by SearchableSelect, the
  * visible search input is also cleared (via api.refresh()) so it stays in
@@ -20,17 +19,17 @@
   'use strict';
 
   function boot() {
-    var checkbox = document.getElementById('id_no_packaging');
+    var checkbox = document.getElementById('id_use_packaging_profile');
     var profile  = document.getElementById('id_profile_id');
     var group    = document.getElementById('packaging-rule-profile-group');
     if (!checkbox || !profile || !group) return;
 
     function sync() {
-      var noPackaging = !!checkbox.checked;
-      group.hidden = noPackaging;
-      if (group.style) group.style.display = noPackaging ? 'none' : '';
+      var useProfile = !!checkbox.checked;
+      group.hidden = !useProfile;
+      if (group.style) group.style.display = useProfile ? '' : 'none';
 
-      if (noPackaging) {
+      if (!useProfile) {
         // Clear the underlying <select> value.
         profile.value = '';
 

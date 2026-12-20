@@ -470,7 +470,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             'product_id': product.pk,
             'size': 'none',
             'order_type': 'takeout',
-            'no_packaging': '',
+            'use_packaging_profile': 'on',
             'profile_id': pending.pk,
         })
         self.assertFalse(

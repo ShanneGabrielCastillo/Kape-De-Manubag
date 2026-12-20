@@ -1,6 +1,6 @@
 """Cashier editing of their own pending Packaging Rule proposals.
 
-A Cashier may change only the Packaging Profile and No Packaging Required
+A Cashier may change only the Packaging Profile and Use Packaging Profile
 values of a proposal they personally submitted while it is still pending.
 The proposal stays pending, no active rule changes, and the Owner/Admin
 Review workflow keeps using the latest proposed values.
@@ -121,11 +121,11 @@ class CashierProposalEditBase(TestCase):
 
     def _payload(self, profile=None, *, no_packaging=False, **overrides):
         payload = {
-            'product_id':   self.product.pk,
-            'size':         'none',
-            'order_type':   'takeout',
-            'no_packaging': 'on' if no_packaging else '',
-            'profile_id':   '' if profile is None else profile.pk,
+            'product_id':           self.product.pk,
+            'size':                 'none',
+            'order_type':           'takeout',
+            'use_packaging_profile': '' if no_packaging else 'on',
+            'profile_id':           '' if profile is None else profile.pk,
         }
         payload.update(overrides)
         return payload
@@ -146,7 +146,7 @@ class CashierSuccessfullyEditsOwnPendingProposalTests(CashierProposalEditBase):
         body = get_response.content.decode()
         self.assertIn(self.product.name, body)
         self.assertIn('name="profile_id"', body)
-        self.assertIn('name="no_packaging"', body)
+        self.assertIn('name="use_packaging_profile"', body)
         self.assertNotIn('name="product_id"', body)
         self.assertNotIn('name="size"', body)
         self.assertNotIn('name="order_type"', body)
@@ -434,31 +434,34 @@ class CashierEditValidationAndSecurityTests(CashierProposalEditBase):
             ProductPackagingRule.objects.filter(product=self.product).exists()
         )
 
-    def test_no_packaging_mutual_exclusion_is_enforced(self):
+    def test_use_packaging_profile_mapping_is_enforced(self):
         submission = self._pending(profile=self.profile_a)
         self.client.force_login(self.cashier)
 
-        both_response = self.client.post(
-            self._url(submission),
-            self._payload(self.profile_b, no_packaging=True),
+        # ON without a profile is rejected; the pending proposal is unchanged.
+        missing_profile = self.client.post(
+            self._url(submission), self._payload(None, no_packaging=False),
         )
-        self.assertEqual(both_response.status_code, 200)
-        self.assertContains(both_response, 'Cannot set both a profile and')
+        self.assertEqual(missing_profile.status_code, 200)
+        self.assertContains(
+            missing_profile,
+            'Select an approved packaging profile',
+        )
         submission.refresh_from_db()
         self.assertEqual(submission.profile, self.profile_a)
         self.assertFalse(submission.no_packaging)
 
-        neither_response = self.client.post(
-            self._url(submission), self._payload(None, no_packaging=False),
+        # OFF ignores a stale posted profile and saves no packaging.
+        off_response = self.client.post(
+            self._url(submission),
+            self._payload(self.profile_b, no_packaging=True),
         )
-        self.assertEqual(neither_response.status_code, 200)
-        self.assertContains(
-            neither_response,
-            'Either select an approved profile or check',
+        self.assertRedirects(
+            off_response, reverse('inventory:packaging_rule_list'),
         )
         submission.refresh_from_db()
-        self.assertEqual(submission.profile, self.profile_a)
-        self.assertFalse(submission.no_packaging)
+        self.assertIsNone(submission.profile_id)
+        self.assertTrue(submission.no_packaging)
 
     def test_stale_cashier_save_cannot_overwrite_approved_proposal(self):
         submission = self._pending(profile=self.profile_a)
