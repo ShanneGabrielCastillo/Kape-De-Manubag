@@ -20,12 +20,14 @@ urlpatterns = [
     path('ingredients/add/', views.ingredient_create, name='ingredient_create'),
 
     # ── Phase 2B-B: adjustment and wastage ────────────────────────────────────
+    path('ingredients/<int:pk>/edit/', views.ingredient_edit, name='ingredient_edit'),
     path('ingredients/<int:pk>/adjust/', views.ingredient_adjust, name='ingredient_adjust'),
     path('ingredients/<int:pk>/wastage/', views.ingredient_record_wastage, name='ingredient_wastage'),
 
     # ── Phase 2B-C: packaging inventory ──────────────────────────────────────
     path('packaging/', views.packaging_list, name='packaging_list'),
     path('packaging/add/', views.packaging_create, name='packaging_create'),
+    path('packaging/<int:pk>/edit/', views.packaging_edit, name='packaging_edit'),
     path('packaging/<int:pk>/adjust/', views.packaging_adjust, name='packaging_adjust'),
     path('packaging/<int:pk>/wastage/', views.packaging_record_wastage, name='packaging_wastage'),
 

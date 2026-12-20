@@ -40,7 +40,6 @@ class IngredientItemForm(forms.ModelForm):
             'on_hand_quantity',
             'low_stock_threshold',
             'description',
-            'is_active',
         ]
         widgets = {
             'name': forms.TextInput(attrs={
@@ -66,7 +65,6 @@ class IngredientItemForm(forms.ModelForm):
                 'rows': 3,
                 'placeholder': 'Optional notes about this ingredient or packaging material.',
             }),
-            'is_active': forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
         }
         labels = {
             'name': 'Item Name',
@@ -74,7 +72,6 @@ class IngredientItemForm(forms.ModelForm):
             'on_hand_quantity': 'Initial On-Hand Quantity',
             'low_stock_threshold': 'Low-Stock Alert Threshold',
             'description': 'Description',
-            'is_active': 'Active',
         }
         help_texts = {
             'name': 'Unique name. Case-insensitive — "Rice" and "rice" are the same item.',
@@ -87,7 +84,6 @@ class IngredientItemForm(forms.ModelForm):
             ),
             'on_hand_quantity': 'Starting stock. Enter 0 to begin tracking without initial stock.',
             'low_stock_threshold': 'You will see a low-stock alert when available quantity falls at or below this value.',
-            'is_active': 'Inactive items are hidden from ingredient selection screens.',
         }
 
     def __init__(self, *args, **kwargs):
@@ -95,6 +91,15 @@ class IngredientItemForm(forms.ModelForm):
         # item_type is not a form field; pin it on the instance so both model
         # validation and save() persist an ingredient.
         self.instance.item_type = InventoryItem.ITEM_TYPE_INGREDIENT
+
+    def save(self, commit=True):
+        """Force every newly created ingredient to start active."""
+        instance = super().save(commit=False)
+        instance.is_active = True
+        if commit:
+            instance.save()
+            self.save_m2m()
+        return instance
 
     def clean(self):
         """Reject a POST that tries to dictate a non-ingredient item_type."""
@@ -126,6 +131,21 @@ class IngredientItemForm(forms.ModelForm):
         if value is not None and value < Decimal('0'):
             raise forms.ValidationError('Low-stock threshold cannot be negative.')
         return value
+
+
+class IngredientEditForm(forms.ModelForm):
+    """Edit an ingredient's Active/Inactive status only."""
+
+    class Meta:
+        model = InventoryItem
+        fields = ['is_active']
+        widgets = {
+            'is_active': forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
+        }
+        labels = {'is_active': 'Active'}
+        help_texts = {
+            'is_active': 'Inactive items are hidden from ingredient selection screens.',
+        }
 
 
 # ── Shared reason choices for adjustment and wastage ──────────────────────────
@@ -388,14 +408,6 @@ class PackagingItemForm(forms.Form):
         max_length=500,
     )
 
-    is_active = forms.BooleanField(
-        label='Active',
-        required=False,
-        initial=True,
-        widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
-        help_text='Inactive items are hidden from packaging selection screens.',
-    )
-
     def clean(self):
         """Reject a POST that tries to dictate a non-packaging item_type."""
         cleaned_data = super().clean()
@@ -422,6 +434,22 @@ class PackagingItemForm(forms.Form):
         if value < Decimal('0'):
             raise forms.ValidationError('Low-stock threshold cannot be negative.')
         return value
+
+
+class PackagingEditForm(forms.Form):
+    """Edit a packaging item's Active/Inactive status only."""
+
+    is_active = forms.BooleanField(
+        label='Active',
+        required=False,
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
+        help_text='Inactive items are hidden from packaging selection screens.',
+    )
+
+    def __init__(self, *args, item=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if item is not None and not self.is_bound:
+            self.initial['is_active'] = item.is_active
 
 
 # ── Phase 3-3: Purchase management forms ──────────────────────────────────────

@@ -15,9 +15,11 @@ from .models import (
 )
 from .forms import (
     IngredientItemForm,
+    IngredientEditForm,
     AdjustmentForm,
     WastageForm,
     PackagingItemForm,
+    PackagingEditForm,
     PurchaseHeaderForm,
     PurchaseLineForm,
     PurchaseUnitForm,
@@ -298,6 +300,40 @@ def ingredient_create(request):
     })
 
 
+@login_required
+@cashier_or_admin_required
+def ingredient_edit(request, pk):
+    """Edit an ingredient's Active/Inactive status."""
+    item = get_object_or_404(
+        InventoryItem, pk=pk, item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
+    )
+    if request.method == 'POST':
+        form = IngredientEditForm(request.POST, instance=item)
+        if form.is_valid():
+            with transaction.atomic():
+                item = form.save(commit=False)
+                item.save(update_fields=['is_active', 'updated_at'])
+                log_action(
+                    request.user,
+                    'inventory.ingredient_edit',
+                    item,
+                    detail=(
+                        f'Ingredient "{item.name}" set '
+                        f'{"active" if item.is_active else "inactive"}'
+                    ),
+                )
+            messages.success(request, f'"{item.name}" has been updated.')
+            return redirect('inventory:ingredient_list')
+    else:
+        form = IngredientEditForm(instance=item)
+
+    return render(request, 'inventory/ingredient_edit_form.html', {
+        'form': form,
+        'item': item,
+        'title': f'Edit Ingredient: {item.name}',
+    })
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Phase 2B-B — Ingredient Stock Adjustment and Wastage Recording
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -518,7 +554,7 @@ def packaging_create(request):
                         on_hand_quantity=form.cleaned_data['on_hand_quantity'],
                         low_stock_threshold=form.cleaned_data['low_stock_threshold'],
                         description=form.cleaned_data.get('description', ''),
-                        is_active=form.cleaned_data.get('is_active', True),
+                        is_active=True,
                         # reserved_quantity defaults to 0 — never set through this form
                     )
                     log_action(
@@ -551,6 +587,40 @@ def packaging_create(request):
     return render(request, 'inventory/packaging_form.html', {
         'form': form,
         'title': 'Add Packaging Item',
+    })
+
+
+@login_required
+@cashier_or_admin_required
+def packaging_edit(request, pk):
+    """Edit a packaging item's Active/Inactive status."""
+    item = get_object_or_404(
+        InventoryItem, pk=pk, item_type=InventoryItem.ITEM_TYPE_PACKAGING,
+    )
+    if request.method == 'POST':
+        form = PackagingEditForm(request.POST, item=item)
+        if form.is_valid():
+            with transaction.atomic():
+                item.is_active = form.cleaned_data['is_active']
+                item.save(update_fields=['is_active', 'updated_at'])
+                log_action(
+                    request.user,
+                    'inventory.packaging_edit',
+                    item,
+                    detail=(
+                        f'Packaging "{item.name}" set '
+                        f'{"active" if item.is_active else "inactive"}'
+                    ),
+                )
+            messages.success(request, f'"{item.name}" has been updated.')
+            return redirect('inventory:packaging_list')
+    else:
+        form = PackagingEditForm(item=item)
+
+    return render(request, 'inventory/packaging_edit_form.html', {
+        'form': form,
+        'item': item,
+        'title': f'Edit Packaging Item: {item.name}',
     })
 
 

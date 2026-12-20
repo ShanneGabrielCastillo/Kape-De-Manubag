@@ -1,0 +1,53 @@
+{% extends "base_admin.html" %}
+{% block page_title %}{{ title }}{% endblock %}
+
+{% block content %}
+
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ title }}</h1>
+    <p class="page-subtitle">Activate or deactivate this ingredient.</p>
+  </div>
+  <a href="{% url 'inventory:ingredient_list' %}" class="btn btn-outline">
+    <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i>
+    Back to Ingredients
+  </a>
+</div>
+
+{% if form.non_field_errors %}
+<div class="alert alert-danger" role="alert" style="margin-bottom:24px">
+  {% for error in form.non_field_errors %}<span>{{ error }}</span>{% endfor %}
+</div>
+{% endif %}
+
+<form method="post" novalidate aria-label="Edit ingredient">
+  {% csrf_token %}
+
+  <div class="card" style="max-width:700px">
+    <div class="card-body">
+
+      <div class="form-group">
+        <div class="form-label">Item Name</div>
+        <div style="font-weight:600">{{ item.name }}</div>
+      </div>
+
+      <div class="form-group">
+        <div class="form-label">Base Unit</div>
+        <div>{{ item.get_base_unit_display }}</div>
+      </div>
+
+      {% include "partials/toggle_switch.html" with field=form.is_active %}
+
+      <div style="display:flex;gap:.75rem;margin-top:24px;flex-wrap:wrap">
+        <button type="submit" class="btn btn-primary">
+          <i data-lucide="save" class="btn-icon" aria-hidden="true"></i>
+          Save Changes
+        </button>
+        <a href="{% url 'inventory:ingredient_list' %}" class="btn btn-outline">Cancel</a>
+      </div>
+
+    </div>
+  </div>
+
+</form>
+{% endblock %}

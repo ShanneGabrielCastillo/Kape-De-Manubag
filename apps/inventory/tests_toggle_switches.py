@@ -23,16 +23,29 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.audit.models import AuditLog
 from apps.dashboard.models import GCashSettings
 from apps.inventory.models import (
+    IngredientMovementLog,
     InventoryItem,
     PackagingProfile,
+    PackagingProfileItem,
     PackagingRuleSubmission,
     ProductPackagingRule,
+    Recipe,
+    RecipeItem,
+    StockPurchase,
+    StockPurchaseItem,
     UnitConversion,
 )
 from apps.inventory.services import submit_packaging_rule
 from apps.menu.models import Category, Product
+from apps.orders.models import (
+    Order,
+    OrderIngredientReservation,
+    OrderIngredientReservationItem,
+    OrderItem,
+)
 
 User = get_user_model()
 _PASSWORD = 'test-toggle-pass'
@@ -100,6 +113,66 @@ def _item():
     )
 
 
+def _purchase_item(item, user):
+    purchase = StockPurchase.objects.create(
+        purchase_date=timezone.localdate(),
+        performed_by=user,
+        idempotency_key=f'toggle-purchase-{_uid()}',
+    )
+    return StockPurchaseItem.objects.create(
+        purchase=purchase,
+        inventory_item=item,
+        purchase_unit=item.base_unit,
+        purchase_quantity=Decimal('1.000'),
+        conversion_factor=Decimal('1.0000'),
+        base_quantity=Decimal('1.000'),
+    )
+
+
+def _reservation_item(product, item, *, recipe=None, profile=None):
+    order = Order.objects.create(
+        customer_name=f'Toggle Order {_uid()}',
+        order_type='dine_in',
+        status='completed',
+    )
+    order_item = OrderItem.objects.create(
+        order=order,
+        product=product,
+        size='none',
+        quantity=1,
+        unit_price=Decimal('50.00'),
+        inventory_mode='ingredient',
+    )
+    reservation = OrderIngredientReservation.objects.create(
+        order=order,
+        status=OrderIngredientReservation.STATUS_RESERVED,
+        order_type_snapshot='dine_in',
+        settled_at=None,
+    )
+    if recipe is not None:
+        component_source = OrderIngredientReservationItem.COMPONENT_SOURCE_RECIPE
+        source_revision = recipe.revision
+        quantity_per_unit = Decimal('10.000')
+    else:
+        component_source = OrderIngredientReservationItem.COMPONENT_SOURCE_PACKAGING
+        source_revision = profile.revision
+        quantity_per_unit = Decimal('1.000')
+    return OrderIngredientReservationItem.objects.create(
+        reservation=reservation,
+        order_item=order_item,
+        inventory_item=item,
+        item_name=item.name,
+        base_unit=item.base_unit,
+        component_source=component_source,
+        source_recipe=recipe,
+        source_packaging_profile=profile,
+        source_revision=source_revision,
+        quantity_per_unit=quantity_per_unit,
+        order_item_quantity=1,
+        reserved_quantity=quantity_per_unit,
+    )
+
+
 TOGGLE_CSS = Path(__file__).resolve().parents[2] / 'static' / 'css' / 'toggle-switch.css'
 
 
@@ -145,20 +218,85 @@ class ToggleMarkupTests(TestCase):
         self._assert_toggle(body, 'id_is_active', 'is_active')
         self.assertRegex(body, r'role="switch"[^>]*id="id_is_active"')
 
-    def test_inventory_binary_settings_render_as_toggle_switches(self):
+    def test_purchase_unit_active_renders_as_toggle_switch(self):
+        self.client.force_login(self.admin)
+        body = self.client.get(
+            reverse('inventory:purchase_unit_create')
+        ).content.decode()
+        self.assertEqual(body.count('class="pf-toggle-switch"'), 1)
+        self._assert_toggle(body, 'id_is_active', 'is_active')
+        self.assertRegex(body, r'role="switch"[^>]*id="id_is_active"')
+
+    def test_inventory_create_forms_do_not_render_status_toggle(self):
         self.client.force_login(self.admin)
         for url_name in (
             'inventory:ingredient_create',
             'inventory:packaging_create',
-            'inventory:purchase_unit_create',
         ):
             with self.subTest(url_name=url_name):
-                body = self.client.get(
-                    reverse(url_name)
-                ).content.decode()
+                response = self.client.get(reverse(url_name))
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn('is_active', response.context['form'].fields)
+                body = response.content.decode()
+                self.assertNotIn('id_is_active', body)
+                self.assertNotIn('name="is_active"', body)
+
+    def test_inventory_edit_forms_render_status_toggle(self):
+        self.client.force_login(self.admin)
+        ingredient = InventoryItem.objects.create(
+            name=f'ToggleIngredient_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
+            base_unit='g',
+            is_active=False,
+        )
+        packaging = InventoryItem.objects.create(
+            name=f'TogglePackaging_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_PACKAGING,
+            base_unit='pcs',
+            is_active=False,
+        )
+        for url in (
+            reverse('inventory:ingredient_edit', args=[ingredient.pk]),
+            reverse('inventory:packaging_edit', args=[packaging.pk]),
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                body = response.content.decode()
                 self.assertEqual(body.count('class="pf-toggle-switch"'), 1)
                 self._assert_toggle(body, 'id_is_active', 'is_active')
-                self.assertRegex(body, r'role="switch"[^>]*id="id_is_active"')
+                self.assertRegex(
+                    body, r'role="switch"[^>]*id="id_is_active"',
+                )
+                self.assertNotIn('checked', body)
+
+    def test_inventory_edit_forms_render_checked_toggle_for_active_items(self):
+        self.client.force_login(self.admin)
+        ingredient = InventoryItem.objects.create(
+            name=f'ToggleActiveIngredient_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
+            base_unit='g',
+            is_active=True,
+        )
+        packaging = InventoryItem.objects.create(
+            name=f'ToggleActivePackaging_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_PACKAGING,
+            base_unit='pcs',
+            is_active=True,
+        )
+        for url in (
+            reverse('inventory:ingredient_edit', args=[ingredient.pk]),
+            reverse('inventory:packaging_edit', args=[packaging.pk]),
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                body = response.content.decode()
+                self._assert_toggle(body, 'id_is_active', 'is_active')
+                self.assertRegex(
+                    body,
+                    r'<input[^>]*id="id_is_active"[^>]*checked',
+                )
 
     def test_use_packaging_profile_renders_as_toggle_on_all_four_forms(self):
         cashier = _user('cashier')
@@ -232,28 +370,356 @@ class ToggleSubmitAndValidationTests(TestCase):
         self.admin = _user('admin')
         self.client.force_login(self.admin)
 
-    def test_ingredient_toggle_on_and_off_submit_correct_values(self):
-        base = {
-            'base_unit': 'g',
-            'on_hand_quantity': '10.000',
-            'low_stock_threshold': '0.000',
-            'description': '',
-        }
-        on_name = f'ToggleOn_{_uid()}'
+    def test_inventory_creation_forces_active_even_with_posted_false(self):
+        ingredient_name = f'ToggleIngredient_{_uid()}'
         response = self.client.post(
             reverse('inventory:ingredient_create'),
-            dict(base, name=on_name, is_active='on'),
+            {
+                'name': ingredient_name,
+                'base_unit': 'g',
+                'on_hand_quantity': '10.000',
+                'low_stock_threshold': '0.000',
+                'description': '',
+                'is_active': '',
+            },
         )
         self.assertRedirects(response, reverse('inventory:ingredient_list'))
-        self.assertTrue(InventoryItem.objects.get(name=on_name).is_active)
+        self.assertTrue(
+            InventoryItem.objects.get(name=ingredient_name).is_active
+        )
 
-        off_name = f'ToggleOff_{_uid()}'
+        packaging_name = f'TogglePackaging_{_uid()}'
         response = self.client.post(
-            reverse('inventory:ingredient_create'),
-            dict(base, name=off_name),
+            reverse('inventory:packaging_create'),
+            {
+                'name': packaging_name,
+                'base_unit': 'pcs',
+                'on_hand_quantity': '10.000',
+                'low_stock_threshold': '0.000',
+                'description': '',
+                'is_active': '',
+            },
+        )
+        self.assertRedirects(response, reverse('inventory:packaging_list'))
+        self.assertTrue(
+            InventoryItem.objects.get(name=packaging_name).is_active
+        )
+
+    def test_edit_ingredient_status_preserves_inventory_records(self):
+        from apps.inventory.services import record_adjustment
+
+        item = InventoryItem.objects.create(
+            name=f'ToggleEditIng_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
+            base_unit='g',
+            on_hand_quantity=Decimal('10.000'),
+            low_stock_threshold=Decimal('2.000'),
+        )
+        record_adjustment(
+            inventory_item_id=item.pk,
+            new_on_hand=Decimal('20.000'),
+            expected_on_hand=Decimal('10.000'),
+            reason_code='stock_count_correction',
+            performed_by=self.admin,
+        )
+        movement_count = IngredientMovementLog.objects.filter(
+            inventory_item=item,
+        ).count()
+        url = reverse('inventory:ingredient_edit', args=[item.pk])
+
+        response = self.client.post(url, {'is_active': ''})
+        self.assertRedirects(response, reverse('inventory:ingredient_list'))
+        item.refresh_from_db()
+        self.assertFalse(item.is_active)
+        self.assertEqual(item.on_hand_quantity, Decimal('20.000'))
+        self.assertEqual(
+            IngredientMovementLog.objects.filter(inventory_item=item).count(),
+            movement_count,
+        )
+
+        response = self.client.post(url, {'is_active': 'on'})
+        self.assertRedirects(response, reverse('inventory:ingredient_list'))
+        item.refresh_from_db()
+        self.assertTrue(item.is_active)
+        self.assertEqual(item.on_hand_quantity, Decimal('20.000'))
+        self.assertEqual(
+            IngredientMovementLog.objects.filter(inventory_item=item).count(),
+            movement_count,
+        )
+
+    def test_edit_packaging_status_preserves_inventory_records(self):
+        from apps.inventory.services import record_adjustment
+
+        item = InventoryItem.objects.create(
+            name=f'ToggleEditPkg_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_PACKAGING,
+            base_unit='pcs',
+            on_hand_quantity=Decimal('10.000'),
+            low_stock_threshold=Decimal('2.000'),
+        )
+        record_adjustment(
+            inventory_item_id=item.pk,
+            new_on_hand=Decimal('20.000'),
+            expected_on_hand=Decimal('10.000'),
+            reason_code='stock_count_correction',
+            performed_by=self.admin,
+        )
+        movement_count = IngredientMovementLog.objects.filter(
+            inventory_item=item,
+        ).count()
+        url = reverse('inventory:packaging_edit', args=[item.pk])
+
+        response = self.client.post(url, {'is_active': ''})
+        self.assertRedirects(response, reverse('inventory:packaging_list'))
+        item.refresh_from_db()
+        self.assertFalse(item.is_active)
+        self.assertEqual(item.on_hand_quantity, Decimal('20.000'))
+        self.assertEqual(
+            IngredientMovementLog.objects.filter(inventory_item=item).count(),
+            movement_count,
+        )
+
+        response = self.client.post(url, {'is_active': 'on'})
+        self.assertRedirects(response, reverse('inventory:packaging_list'))
+        item.refresh_from_db()
+        self.assertTrue(item.is_active)
+        self.assertEqual(item.on_hand_quantity, Decimal('20.000'))
+        self.assertEqual(
+            IngredientMovementLog.objects.filter(inventory_item=item).count(),
+            movement_count,
+        )
+
+    def test_edit_status_authorization_and_item_type_scope(self):
+        ingredient = InventoryItem.objects.create(
+            name=f'ToggleAuthIng_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
+            base_unit='g',
+        )
+        packaging = InventoryItem.objects.create(
+            name=f'ToggleAuthPkg_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_PACKAGING,
+            base_unit='pcs',
+        )
+        ingredient_url = reverse('inventory:ingredient_edit', args=[ingredient.pk])
+        packaging_url = reverse('inventory:packaging_edit', args=[packaging.pk])
+
+        cashier = _user('cashier')
+        self.client.force_login(cashier)
+        self.assertEqual(self.client.get(ingredient_url).status_code, 200)
+        self.assertEqual(self.client.get(packaging_url).status_code, 200)
+
+        self.client.force_login(_user('kitchen_staff'))
+        self.assertEqual(self.client.get(ingredient_url).status_code, 302)
+        self.assertEqual(self.client.get(packaging_url).status_code, 302)
+
+        self.client.force_login(_user('customer'))
+        self.assertEqual(self.client.get(ingredient_url).status_code, 302)
+        self.assertEqual(self.client.get(packaging_url).status_code, 302)
+
+        self.client.force_login(self.admin)
+        self.assertEqual(
+            self.client.get(
+                reverse('inventory:ingredient_edit', args=[packaging.pk])
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse('inventory:packaging_edit', args=[ingredient.pk])
+            ).status_code,
+            404,
+        )
+
+    def test_edit_status_post_denied_for_unauthorized_roles(self):
+        ingredient = InventoryItem.objects.create(
+            name=f'ToggleDeniedIng_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
+            base_unit='g',
+            is_active=True,
+        )
+        packaging = InventoryItem.objects.create(
+            name=f'ToggleDeniedPkg_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_PACKAGING,
+            base_unit='pcs',
+            is_active=False,
+        )
+        ingredient_url = reverse('inventory:ingredient_edit', args=[ingredient.pk])
+        packaging_url = reverse('inventory:packaging_edit', args=[packaging.pk])
+
+        for role in ('kitchen_staff', 'customer'):
+            with self.subTest(role=role):
+                self.client.force_login(_user(role))
+                ingredient_response = self.client.post(
+                    ingredient_url, {'is_active': ''},
+                )
+                packaging_response = self.client.post(
+                    packaging_url, {'is_active': 'on'},
+                )
+                self.assertEqual(ingredient_response.status_code, 302)
+                self.assertEqual(packaging_response.status_code, 302)
+                self.assertEqual(
+                    ingredient_response['Location'], reverse('menu:index'),
+                )
+                self.assertEqual(
+                    packaging_response['Location'], reverse('menu:index'),
+                )
+                ingredient.refresh_from_db()
+                packaging.refresh_from_db()
+                self.assertTrue(ingredient.is_active)
+                self.assertFalse(packaging.is_active)
+
+        self.assertFalse(AuditLog.objects.filter(
+            action__in=[
+                'inventory.ingredient_edit',
+                'inventory.packaging_edit',
+            ],
+        ).exists())
+
+    def test_edit_ingredient_status_creates_audit_records(self):
+        item = InventoryItem.objects.create(
+            name=f'ToggleAuditIng_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
+            base_unit='g',
+            is_active=True,
+        )
+        url = reverse('inventory:ingredient_edit', args=[item.pk])
+
+        self.client.post(url, {'is_active': ''})
+        self.client.post(url, {'is_active': 'on'})
+
+        rows = list(
+            AuditLog.objects.filter(
+                action='inventory.ingredient_edit',
+                user=self.admin,
+                object_id=str(item.pk),
+            ).order_by('pk')
+        )
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row.object_type, 'inventoryitem')
+            self.assertIn(item.name, row.object_repr)
+            self.assertIn(item.name, row.detail)
+        self.assertIn('set inactive', rows[0].detail)
+        self.assertIn('set active', rows[1].detail)
+
+    def test_edit_packaging_status_creates_audit_records(self):
+        item = InventoryItem.objects.create(
+            name=f'ToggleAuditPkg_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_PACKAGING,
+            base_unit='pcs',
+            is_active=True,
+        )
+        url = reverse('inventory:packaging_edit', args=[item.pk])
+
+        self.client.post(url, {'is_active': ''})
+        self.client.post(url, {'is_active': 'on'})
+
+        rows = list(
+            AuditLog.objects.filter(
+                action='inventory.packaging_edit',
+                user=self.admin,
+                object_id=str(item.pk),
+            ).order_by('pk')
+        )
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row.object_type, 'inventoryitem')
+            self.assertIn(item.name, row.object_repr)
+            self.assertIn(item.name, row.detail)
+        self.assertIn('set inactive', rows[0].detail)
+        self.assertIn('set active', rows[1].detail)
+
+    def test_deactivating_ingredient_preserves_historical_relationships(self):
+        ingredient = InventoryItem.objects.create(
+            name=f'ToggleHistIng_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
+            base_unit='g',
+            on_hand_quantity=Decimal('100.000'),
+        )
+        product = _product(_category())
+        recipe = Recipe.objects.create(
+            product=product,
+            size='none',
+            status=Recipe.STATUS_APPROVED,
+            revision=1,
+            approved_at=timezone.now(),
+            approval_note='Toggle relationship test',
+        )
+        recipe_item = RecipeItem.objects.create(
+            recipe=recipe,
+            inventory_item=ingredient,
+            quantity=Decimal('10.000'),
+        )
+        purchase_item = _purchase_item(ingredient, self.admin)
+        reservation_item = _reservation_item(
+            product, ingredient, recipe=recipe,
+        )
+
+        response = self.client.post(
+            reverse('inventory:ingredient_edit', args=[ingredient.pk]),
+            {'is_active': ''},
         )
         self.assertRedirects(response, reverse('inventory:ingredient_list'))
-        self.assertFalse(InventoryItem.objects.get(name=off_name).is_active)
+        ingredient.refresh_from_db()
+        self.assertFalse(ingredient.is_active)
+
+        self.assertTrue(Recipe.objects.filter(pk=recipe.pk).exists())
+        self.assertTrue(RecipeItem.objects.filter(
+            pk=recipe_item.pk, inventory_item=ingredient, recipe=recipe,
+        ).exists())
+        self.assertTrue(StockPurchaseItem.objects.filter(
+            pk=purchase_item.pk,
+            purchase=purchase_item.purchase,
+            inventory_item=ingredient,
+        ).exists())
+        self.assertTrue(OrderIngredientReservationItem.objects.filter(
+            pk=reservation_item.pk,
+            inventory_item=ingredient,
+            source_recipe=recipe,
+        ).exists())
+
+    def test_deactivating_packaging_preserves_historical_relationships(self):
+        packaging = InventoryItem.objects.create(
+            name=f'ToggleHistPkg_{_uid()}',
+            item_type=InventoryItem.ITEM_TYPE_PACKAGING,
+            base_unit='pcs',
+            on_hand_quantity=Decimal('100.000'),
+        )
+        profile = _profile()
+        profile_item = PackagingProfileItem.objects.create(
+            profile=profile,
+            inventory_item=packaging,
+            quantity=Decimal('1.000'),
+        )
+        product = _product(_category())
+        purchase_item = _purchase_item(packaging, self.admin)
+        reservation_item = _reservation_item(
+            product, packaging, profile=profile,
+        )
+
+        response = self.client.post(
+            reverse('inventory:packaging_edit', args=[packaging.pk]),
+            {'is_active': ''},
+        )
+        self.assertRedirects(response, reverse('inventory:packaging_list'))
+        packaging.refresh_from_db()
+        self.assertFalse(packaging.is_active)
+
+        self.assertTrue(PackagingProfileItem.objects.filter(
+            pk=profile_item.pk,
+            profile=profile,
+            inventory_item=packaging,
+        ).exists())
+        self.assertTrue(StockPurchaseItem.objects.filter(
+            pk=purchase_item.pk,
+            purchase=purchase_item.purchase,
+            inventory_item=packaging,
+        ).exists())
+        self.assertTrue(OrderIngredientReservationItem.objects.filter(
+            pk=reservation_item.pk,
+            inventory_item=packaging,
+            source_packaging_profile=profile,
+        ).exists())
 
     def test_purchase_unit_toggle_on_and_off_submit_correct_values(self):
         on_item = _item()

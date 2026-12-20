@@ -826,7 +826,6 @@ class IngredientCreatePostTests(TestCase):
             'on_hand_quantity': '500.000',
             'low_stock_threshold': '100.000',
             'description': '',
-            'is_active': 'on',
         }
         data.update(overrides)
         return data
@@ -923,13 +922,27 @@ class IngredientCreatePostTests(TestCase):
         self.assertFalse(InventoryItem.objects.filter(name='Medium Cup').exists())
         self.assertContains(response, 'only creates ingredient items')
 
-    def test_inactive_item_can_be_created(self):
+    def test_add_form_does_not_expose_status_field(self):
         self.client.force_login(self.admin)
-        data = self._valid_data(name='Inactive Ingredient')
-        data.pop('is_active', None)   # unchecked checkbox sends no value
-        self.client.post(INGREDIENT_CREATE_URL, data)
-        item = InventoryItem.objects.get(name='Inactive Ingredient')
-        self.assertFalse(item.is_active)
+        response = self.client.get(INGREDIENT_CREATE_URL)
+        self.assertNotIn('is_active', response.context['form'].fields)
+        self.assertNotContains(response, 'name="is_active"')
+        self.assertNotContains(response, 'id_is_active')
+
+    def test_creation_always_starts_active(self):
+        self.client.force_login(self.admin)
+        self.client.post(INGREDIENT_CREATE_URL, self._valid_data(
+            name='Forced Active Ingredient',
+        ))
+        self.assertTrue(InventoryItem.objects.get(
+            name='Forced Active Ingredient').is_active)
+
+        # A hand-crafted inactive value cannot override the server guarantee.
+        self.client.post(INGREDIENT_CREATE_URL, self._valid_data(
+            name='Posted Inactive Ingredient', is_active='',
+        ))
+        self.assertTrue(InventoryItem.objects.get(
+            name='Posted Inactive Ingredient').is_active)
 
     def test_reserved_quantity_starts_at_zero(self):
         """reserved_quantity is system-managed and must always start at 0."""
@@ -1727,7 +1740,6 @@ class PackagingCreatePostTests(TestCase):
             'on_hand_quantity': '100.000',
             'low_stock_threshold': '20.000',
             'description': '',
-            'is_active': 'on',
         }
         data.update(overrides)
         return data
@@ -1813,12 +1825,21 @@ class PackagingCreatePostTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(InventoryItem.objects.exists())
 
-    def test_inactive_item_can_be_created(self):
-        data = self._valid_data(name='Inactive Box')
-        data.pop('is_active', None)
-        self.client.post(PKG_CREATE_URL, data)
-        item = InventoryItem.objects.get(name='Inactive Box')
-        self.assertFalse(item.is_active)
+    def test_add_form_does_not_expose_status_field(self):
+        response = self.client.get(PKG_CREATE_URL)
+        self.assertNotIn('is_active', response.context['form'].fields)
+        self.assertNotContains(response, 'name="is_active"')
+        self.assertNotContains(response, 'id_is_active')
+
+    def test_creation_always_starts_active(self):
+        self.client.post(PKG_CREATE_URL, self._valid_data(name='Forced Active Box'))
+        self.assertTrue(InventoryItem.objects.get(name='Forced Active Box').is_active)
+
+        # A hand-crafted inactive value cannot override the server guarantee.
+        self.client.post(PKG_CREATE_URL, self._valid_data(
+            name='Posted Inactive Box', is_active='',
+        ))
+        self.assertTrue(InventoryItem.objects.get(name='Posted Inactive Box').is_active)
 
     def test_duplicate_name_rejected(self):
         InventoryItem.objects.create(

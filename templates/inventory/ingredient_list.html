@@ -111,6 +111,7 @@
             {% endif %}
           </td>
           <td>
+            <a href="{% url 'inventory:ingredient_edit' item.pk %}" class="btn btn-sm btn-outline" title="Edit item status">Edit</a>
             <a href="{% url 'inventory:ingredient_adjust' item.pk %}" class="btn btn-sm btn-outline" title="Adjust stock count">Adjust</a>
             <a href="{% url 'inventory:ingredient_wastage' item.pk %}" class="btn btn-sm" style="background:transparent;border:2px solid var(--red-accent);color:var(--red-accent)" title="Record wastage">Waste</a>
           </td>
