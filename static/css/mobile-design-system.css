@@ -836,4 +836,17 @@
     width: 100%;
     max-width: 100%;
   }
+
+  /* Customer pages (menu/cart/checkout/order success): the same full-width
+     toast stack sits just below the sticky navigation instead of at the
+     bottom, so the floating cart button and chat button stay reachable.
+     Higher specificity than the plain .toast-container rules above,
+     so it wins on customer pages only; staff/kitchen mobile pages keep the
+     bottom placement. */
+  .kdm-customer-body .toast-container {
+    bottom: auto;
+    top: 68px;    /* 56px sticky nav + 12px gap */
+    left: 16px;
+    right: 16px;
+  }
 }

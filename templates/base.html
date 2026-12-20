@@ -23,7 +23,7 @@
   <link rel="stylesheet" href="{% static 'css/responsive.css' %}">
   {% block extra_css %}{% endblock %}
 </head>
-<body {% block body_attrs %}{% endblock %}>
+<body class="{% block body_class %}{% endblock %}" {% block body_attrs %}{% endblock %}>
   {% block body %}{% endblock %}
 
   

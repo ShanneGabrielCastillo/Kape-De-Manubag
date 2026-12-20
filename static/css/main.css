@@ -524,6 +524,22 @@ tbody tr:last-child { border-bottom: none; }
 }
 .toast-close:hover { opacity: 1; }
 
+/* ── Customer pages: toast placement ──
+   The customer layout anchors its floating controls (cart FAB at
+   bottom:28px/right:24px, chat button above it) in the lower-right corner —
+   exactly where the shared toast stack used to render, covering the cart
+   button. Pages that set body.kdm-customer-body (menu, cart, checkout,
+   order success) move the stack to the upper-right, just below the 56px
+   sticky navigation bar. Staff/admin/kitchen layouts keep the original
+   bottom-right placement; appearance, colours, icons, animation,
+   duration and dismissal are untouched. Multiple toasts keep stacking vertically
+   through the container's column flex + gap. */
+.kdm-customer-body .toast-container {
+  bottom: auto;
+  top: 72px;    /* 56px sticky nav + 16px breathing room */
+  right: 24px;
+}
+
 /* ── Django Messages ── */
 .messages-container {
   position: fixed;

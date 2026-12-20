@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% load static %}
 {% load product_images %}
+{# Customer-facing layout flag: scopes the toast stack to the upper-right #}
+{# (below the sticky nav) instead of the bottom-right cart/chat button zone. #}
+{% block body_class %}kdm-customer-body{% endblock %}
 {% block title %}Menu — Kape De Manubag{% endblock %}
 
 {% block extra_css %}
