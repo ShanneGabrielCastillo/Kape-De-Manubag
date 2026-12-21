@@ -13,56 +13,83 @@
   .menu-hero {
     background-image: url("{% static 'images/hero/kape-de-manubag-banner.png' %}");
   }
-  /* Tighten background position on small screens so the cup side stays visible */
+  /* background-position updated to match responsive.css: 40% keeps the
+     cup/branding centred on narrow screens (the old 60% shifted the visible
+     slice too far right, cutting off the logo). */
   @media (max-width: 575px) {
     .menu-hero {
-      background-position: 60% center;
+      background-position: 40% center;
     }
   }
 </style>
 {% endblock %}
 
 {% block body %}
-<!-- Navigation -->
-<nav style="background:var(--cream-white);padding:0 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid var(--cream);position:sticky;top:0;z-index:50;height:56px">
-  <div style="font-family:'Playfair Display',serif;font-weight:700;font-size:1rem;color:var(--brown-dark)">☕ Kape De Manubag</div>
-  <div style="display:flex;align-items:center;gap:12px">
+{# ── Navigation ───────────────────────────────────────────────────────────── #}
+<nav class="mn-nav" aria-label="Site navigation">
+  <a href="{% url 'menu:index' %}" class="mn-nav-brand" aria-label="Kape De Manubag home">
+    <span class="mn-nav-icon" aria-hidden="true">☕</span>
+    <span class="mn-nav-name">Kape De Manubag</span>
+  </a>
+  <div class="mn-nav-actions">
     {% if user.is_authenticated %}
-      <a href="{% url 'dashboard:index' %}" class="btn btn-sm btn-outline">Dashboard</a>
+      <a href="{% url 'dashboard:index' %}" class="btn btn-sm btn-outline mn-nav-btn">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
+        Dashboard
+      </a>
     {% else %}
-      <a href="{% url 'accounts:login' %}" class="btn btn-sm btn-outline">Staff Login</a>
+      <a href="{% url 'accounts:login' %}" class="btn btn-sm btn-outline mn-nav-btn">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        Staff Login
+      </a>
     {% endif %}
   </div>
 </nav>
 
-<!-- Hero -->
+{# ── Hero banner ──────────────────────────────────────────────────────────── #}
 <div class="menu-hero">
-  <h1>Our Menu</h1>
-  <p>Fresh brewed coffee, milk teas, meals & more</p>
+  <h1 class="mn-hero-title">Our Menu</h1>
+  <p class="mn-hero-sub">Fresh brewed coffee, milk teas, meals &amp; more</p>
+  <p class="mn-hero-tagline" aria-hidden="true">Good Food &nbsp;·&nbsp; Great Coffee &nbsp;·&nbsp; Together</p>
 </div>
 
-<!-- Category Filter Nav -->
-<div class="menu-nav">
+{# ── Category navigation ──────────────────────────────────────────────────── #}
+<div class="menu-nav" role="navigation" aria-label="Menu categories">
   <div class="menu-nav-inner">
-    <button class="menu-cat-btn active" data-cat="all">All</button>
+    <button class="menu-cat-btn active" data-cat="all">
+      <svg class="mn-cat-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>
+      All
+    </button>
     {% for cat in categories %}
-    <button class="menu-cat-btn" data-cat="{{ cat.slug }}">{{ cat.icon }} {{ cat.name }}</button>
+    <button class="menu-cat-btn" data-cat="{{ cat.slug }}">
+      <span class="mn-cat-emoji" aria-hidden="true">{{ cat.icon }}</span>
+      {{ cat.name }}
+    </button>
     {% endfor %}
   </div>
 </div>
 
-<!-- Menu Content -->
+{# ── Menu content ─────────────────────────────────────────────────────────── #}
 <div class="menu-container">
-  <!-- Search -->
-  <div class="menu-search-bar">
-    <input type="text" id="menu-search" class="menu-search-input" placeholder="Search menu...">
+
+  {# ── Search bar ── #}
+  <div class="menu-search-bar mn-search-bar">
+    <div class="mn-search-wrap">
+      <svg class="mn-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="text" id="menu-search" class="menu-search-input mn-search-input"
+             placeholder="Search menu (e.g., Spanish Latte, Burger…)"
+             aria-label="Search menu">
+    </div>
   </div>
 
   {% for cat in categories %}
     {% with cat_products=cat.products.all %}
     {% if cat_products %}
     <div class="menu-section" data-cat="{{ cat.slug }}" id="cat-{{ cat.slug }}">
-      <h2 class="menu-section-title">{{ cat.icon }} {{ cat.name }}</h2>
+      <h2 class="menu-section-title mn-section-title">
+        <span class="mn-section-icon" aria-hidden="true">{{ cat.icon }}</span>
+        {{ cat.name }}
+      </h2>
       {% if cat.description %}
       <p class="menu-section-desc">{{ cat.description|linebreaksbr }}</p>
       {% endif %}
@@ -70,22 +97,20 @@
         {% for product in cat_products %}
         {% if product.is_available and product.is_active %}
         <div class="product-col">
-          <div class="product-card" data-product-id="{{ product.pk }}">
-            <div class="product-card-img">
+          <div class="product-card mn-product-card" data-product-id="{{ product.pk }}">
+            <div class="product-card-img mn-card-img">
               {% product_image product alt=product.name %}
             </div>
             <div class="product-card-body">
               <div class="product-card-name">{{ product.name }}</div>
               {% if product.description %}<div class="product-card-desc">{{ product.description|linebreaksbr }}</div>{% endif %}
               {% if product.has_sizes %}
-              <div style="margin-top:8px">
-                <select class="form-control size-selector" id="size-select-{{ product.pk }}" data-product-id="{{ product.pk }}" data-url="{% url 'menu:product_price' product.pk %}" style="font-size:0.8rem;padding:6px 10px">
-                  {# The base price is the Small size for beverages (same     #}
-                  {# mapping as the product and recipe forms) and Regular for #}
-                  {# food/meal products. The card is grouped under its own    #}
-                  {# category, so cat.category_type is the product's type.    #}
-                  {# Only priced sizes are offered; a beverage without a     #}
-                  {# Small price simply has no Small option.                  #}
+              <div class="mn-size-wrap">
+                <select class="form-control size-selector mn-size-select"
+                        id="size-select-{{ product.pk }}"
+                        data-product-id="{{ product.pk }}"
+                        data-url="{% url 'menu:product_price' product.pk %}"
+                        aria-label="Choose size for {{ product.name }}">
                   {% if product.price is not None %}<option value="none">{% if cat.category_type == 'drink' %}Small{% else %}Regular{% endif %} — ₱{{ product.price }}</option>{% endif %}
                   {% if product.price_medium %}<option value="medium">Medium — ₱{{ product.price_medium }}</option>{% endif %}
                   {% if product.price_large %}<option value="large">Large — ₱{{ product.price_large }}</option>{% endif %}
@@ -94,12 +119,8 @@
               </div>
               {% endif %}
             </div>
-            <div class="product-card-footer">
+            <div class="product-card-footer mn-card-footer">
               <span class="product-price" id="price-{{ product.pk }}">₱{% if product.price is not None %}{{ product.price }}{% elif product.price_medium is not None %}{{ product.price_medium }}{% else %}{{ product.price_large }}{% endif %}</span>
-              {# Phase 8B/7D-2B: availability derives from the ingredient    #}
-              {# ledger (server-driven unavailable list) — the legacy        #}
-              {# stock_quantity card branch was removed (unreachable since   #}
-              {# rollback retirement, Phase 7D-2A).                          #}
               {% if product.pk in ingredient_unavailable_pks %}
               <span class="out-of-stock-label">Out of Stock</span>
               {% else %}
@@ -107,7 +128,7 @@
                 {% csrf_token %}
                 <input type="hidden" name="quantity" value="1">
                 <input type="hidden" name="size" id="size-input-{{ product.pk }}" value="{% if product.price is not None %}none{% elif product.price_medium is not None %}medium{% else %}large{% endif %}">
-                <button type="submit" class="add-btn" title="Add to cart">+</button>
+                <button type="submit" class="add-btn mn-add-btn" title="Add {{ product.name }} to cart" aria-label="Add {{ product.name }} to cart">+</button>
               </form>
               {% endif %}
             </div>
@@ -122,18 +143,18 @@
   {% empty %}
   <div class="empty-state"><div class="empty-icon">☕</div><p>Menu is being updated. Check back soon!</p></div>
   {% endfor %}
-</div>
 
-<!-- Floating Cart Button -->
+</div>{# /menu-container #}
+
+{# ── Floating Cart Button ── #}
 <a href="{% url 'orders:cart' %}" class="cart-fab" aria-label="View cart">
   <i data-lucide="shopping-cart" class="chat-icon" aria-hidden="true"></i>
   <span class="badge-count" id="cart-fab-badge" {% if not cart_count %}style="display:none"{% endif %}>{{ cart_count }}</span>
 </a>
 
-{# ── Customer Chatbot — visible on menu page only ── #}
+{# ── Customer Chatbot ── #}
 <link rel="stylesheet" href="{% static 'css/chatbot.css' %}">
 
-{# Floating chat button #}
 <button id="kdm-chat-btn"
         class="kdm-chat-btn"
         aria-label="Open customer assistant"
@@ -144,14 +165,11 @@
   <span id="kdm-chat-dot" class="kdm-chat-btn-dot" aria-hidden="true"></span>
 </button>
 
-{# Chat panel #}
 <div id="kdm-chat-panel"
      class="kdm-chat-panel"
      role="dialog"
      aria-label="Kape De Manubag Customer Assistant"
      aria-modal="false">
-
-  {# Header #}
   <div class="kdm-chat-header">
     <div class="kdm-chat-header-info">
       <div class="kdm-chat-avatar" aria-hidden="true">☕</div>
@@ -174,18 +192,12 @@
               aria-label="Close chat assistant">×</button>
     </div>
   </div>
-
-  {# Messages #}
   <div id="kdm-chat-messages"
        class="kdm-chat-messages"
        role="log"
        aria-live="polite"
        aria-label="Chat messages"></div>
-
-  {# Quick replies #}
   <div id="kdm-quick-replies" class="kdm-quick-replies" role="group" aria-label="Quick questions"></div>
-
-  {# Input row #}
   <div class="kdm-chat-input-row">
     <textarea id="kdm-chat-input"
               class="kdm-chat-input"
@@ -200,21 +212,13 @@
       <i data-lucide="send" class="chat-icon" aria-hidden="true"></i>
     </button>
   </div>
-
 </div>
 
 <script src="{% static 'js/chatbot.js' %}"></script>
 
 <script>
 // ── Size selector → hidden input sync + Phase 8B per-size availability ────
-// Shared store: the last availability payload per product id, written by
-// the polling IIFE below and read here for per-size add-button gating.
 const kdmStockInfo = {};
-// For ingredient-tracked products the polled payload carries per-size
-// availability; after the customer selects a size, the add button is
-// disabled when that size has no sellable units (the server re-validates
-// on add anyway — this is a UX layer, not a security boundary). Legacy
-// products are unaffected.
 document.querySelectorAll('.size-selector').forEach(sel => {
   sel.addEventListener('change', function() {
     const sizeInput = document.getElementById(`size-input-${this.dataset.productId}`);
@@ -247,16 +251,6 @@ document.querySelectorAll('.size-selector').forEach(sel => {
 });
 
 // ── Live availability polling ──────────────────────────────────────────────
-// Updates the "Add" button / "Out of Stock" label when stock changes between
-// page loads.  The server always re-validates on add-to-cart and checkout, so
-// this is a UX layer only — never a security boundary.
-//
-// Performance notes:
-//  - The first poll is deferred by 5 s so it does not compete with the
-//    initial page render, images, and fonts on slow connections.
-//  - Subsequent polls use an ETag conditional GET: if nothing changed the
-//    server returns 304 (empty body) and the browser skips JSON parsing.
-//  - The poll is paused while the tab is hidden and resumes on visibility.
 (function() {
   const stockUrl = '{% url "menu:product_stock" %}';
   let lastEtag = '';
@@ -265,11 +259,6 @@ document.querySelectorAll('.size-selector').forEach(sel => {
     kdmStockInfo[id] = info;
     const card = document.querySelector(`.product-card[data-product-id="${id}"]`);
     if (!card) return;
-    // Phase 8B/7D-2B: availability is the server-computed `out_of_stock`
-    // flag for every mode (the protected /api/product-stock/ endpoint
-    // derives it per size for ingredient products and from stock_quantity
-    // for legacy ones). The client-side legacy fallback was removed with
-    // the legacy card branch (rollback retired, Phase 7D-2A).
     const out = !info.is_active || !info.is_available ||
         info.out_of_stock === true;
     card.classList.toggle('product-card--out', out);
@@ -291,13 +280,12 @@ document.querySelectorAll('.size-selector').forEach(sel => {
   }
 
   async function refresh() {
-    // Skip poll when the tab is backgrounded — no point updating hidden UI.
     if (document.hidden) return;
     try {
       const headers = { 'Accept': 'application/json' };
       if (lastEtag) headers['If-None-Match'] = lastEtag;
       const r = await fetch(stockUrl, { headers });
-      if (r.status === 304) return;               // nothing changed
+      if (r.status === 304) return;
       const etag = r.headers.get('ETag');
       if (etag) lastEtag = etag;
       const data = await r.json();
@@ -307,9 +295,6 @@ document.querySelectorAll('.size-selector').forEach(sel => {
     } catch (e) { /* keep the last known state on network errors */ }
   }
 
-  // Defer the first poll — the server already rendered accurate stock levels.
-  // 5 s gives the page time to paint and images time to start loading before
-  // we fire an additional network request.
   setTimeout(refresh, 5000);
   setInterval(refresh, 15000);
 })();

@@ -850,3 +850,265 @@
     right: 16px;
   }
 }
+
+/**
+ * ── SECTION 17: CHECKOUT REDESIGN — RESPONSIVE ──
+ * Tablet and mobile layout for the .co-* checkout components added in
+ * main.css. The existing .checkout-layout rules above are untouched;
+ * these rules only target the new redesigned elements.
+ */
+
+/* ── Tablet: 768–991px ── */
+@media (max-width: 991.98px) and (min-width: 576px) {
+  .co-layout {
+    grid-template-columns: 1fr 300px;
+    gap: 20px;
+    padding: 20px 20px 32px;
+  }
+  .co-type-grid { gap: 8px; }
+  .co-type-card { padding: 14px 8px 12px; }
+  .co-delivery-grid { grid-template-columns: 1fr; }
+  .co-delivery-grid-full { grid-column: auto; }
+}
+
+/* ── Narrow tablet / large phone: 576–767px ── */
+@media (max-width: 767.98px) {
+  /* Switch to single-column; push summary below on desktop-landscape */
+  .co-layout {
+    grid-template-columns: 1fr;
+    padding: 16px 16px 100px; /* 100px = safe clearance for sticky CTA */
+    gap: 0;
+  }
+
+  /* Desktop summary panel hidden; mobile collapsible summary takes over */
+  .co-summary-col { display: none; }
+
+  /* Mobile collapsible summary: visible */
+  .co-mobile-summary {
+    display: block;
+    background: var(--cream-white);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+  .co-mobile-summary-toggle {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px;
+    background: none;
+    border: none;
+    cursor: pointer;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--brown-dark);
+  }
+  .co-mobile-summary-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--cream);
+    background: var(--brown-dark);
+    padding: 10px 16px;
+    border-radius: 0;
+    margin: -14px -18px;
+    width: 100%;
+    font-size: 0.88rem;
+  }
+  .co-mobile-summary-toggle .co-chevron {
+    transition: transform 0.25s ease;
+    margin-left: auto;
+  }
+  .co-mobile-summary-toggle.open .co-chevron { transform: rotate(180deg); }
+  .co-mobile-summary-total {
+    font-weight: 700;
+    font-size: 1rem;
+    color: var(--caramel);
+  }
+  /* Revert background on the wrapper when open */
+  .co-mobile-summary-toggle {
+    background: var(--brown-dark);
+    color: var(--cream);
+    padding: 0;
+  }
+  .co-mobile-summary-left {
+    flex: 1;
+    gap: 8px;
+    color: var(--cream);
+    background: none;
+    padding: 14px 18px;
+    margin: 0;
+    font-size: 0.88rem;
+  }
+  .co-mobile-summary-toggle .co-mobile-summary-total {
+    color: var(--cream);
+    padding-right: 18px;
+    white-space: nowrap;
+  }
+  .co-mobile-summary-body {
+    padding: 0;
+  }
+  .co-mobile-summary-body .co-summary-item {
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--cream);
+  }
+  .co-mobile-summary-body .co-summary-totals {
+    padding: 12px 18px 14px;
+    border-top: 2px solid var(--cream);
+    gap: 6px;
+  }
+
+  /* Sticky mobile CTA */
+  .co-sticky-cta {
+    display: block;
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 200;
+    background: var(--brown-dark);
+    padding: 12px 16px;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -4px 20px rgba(44, 24, 16, 0.18);
+  }
+  .co-sticky-cta-inner { max-width: 560px; margin: 0 auto; }
+  .co-sticky-btn {
+    background: var(--caramel);
+    border-radius: 10px;
+    font-size: 1rem;
+    padding: 14px 20px;
+  }
+  .co-sticky-btn:hover {
+    background: #a8692e;
+    transform: none;
+    box-shadow: none;
+  }
+
+  /* Desktop submit button hidden on mobile */
+  .co-submit-desktop { display: none; }
+
+  /* Bottom padding clears the sticky CTA height (~68px) + safe area */
+  .co-bottom-pad {
+    height: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Section body tighter padding */
+  .co-section-body { padding: 14px 16px 16px; }
+  .co-section-header { padding: 14px 16px 12px; }
+
+  /* Order type cards: 1 row of 3, allow text wrap */
+  .co-type-card { padding: 12px 6px 10px; }
+  .co-type-icon { width: 26px; height: 26px; }
+  .co-type-label { font-size: 0.8rem; }
+  .co-type-desc { font-size: 0.68rem; }
+
+  /* Delivery grid: single column */
+  .co-delivery-grid { grid-template-columns: 1fr; }
+  .co-delivery-grid-full { grid-column: auto; }
+
+  /* Payment cards: side by side */
+  .co-pay-grid { gap: 8px; }
+  .co-pay-card { padding: 16px 10px 12px; }
+
+  /* Progress bar: tighter on tablet */
+  .co-progress-wrap { padding: 8px 16px; }
+  .co-progress-line { margin-bottom: 18px; }
+  .co-step-label { font-size: 0.68rem; }
+  .co-step-bubble { width: 24px; height: 24px; font-size: 0.72rem; }
+}
+
+/* ── Small mobile: ≤575px ── */
+@media (max-width: 575.98px) {
+  .co-layout { padding: 10px 12px 100px; }
+  .co-nav { padding: 0 14px; }
+  .co-nav-brand span { font-size: 0.9rem; }
+
+  .co-page-title { font-size: 1.4rem; }
+
+  /* Type cards remain 3-across but very compact */
+  .co-type-grid { gap: 6px; }
+  .co-type-card { padding: 10px 4px 8px; gap: 4px; }
+  .co-type-icon { width: 22px; height: 22px; }
+  .co-type-label { font-size: 0.75rem; }
+  .co-type-desc { display: none; } /* hide description to save space */
+
+  /* Payment cards full-width at very small sizes */
+  .co-pay-grid { grid-template-columns: 1fr 1fr; gap: 6px; }
+  .co-pay-card { padding: 14px 8px 10px; }
+
+  /* Progress bar: minimal */
+  .co-progress-wrap { padding: 7px 12px; }
+  .co-step-label { font-size: 0.62rem; }
+  .co-step-bubble { width: 22px; height: 22px; font-size: 0.68rem; }
+
+  /* Section headers tighter */
+  .co-section-header { gap: 10px; padding: 12px 14px 10px; }
+  .co-section-num { width: 24px; height: 24px; font-size: 0.75rem; }
+  .co-section-title { font-size: 0.95rem; }
+
+  /* Back button: icon only on smallest screens */
+  .co-btn-back span { display: none; }
+  .co-btn-back {
+    padding: 7px 10px;
+    min-width: 36px;
+    justify-content: center;
+  }
+}
+
+/**
+ * ── SECTION 18: MENU REDESIGN — RESPONSIVE ──
+ * Mobile and small-tablet adjustments for the .mn-* components added in
+ * the MENU REDESIGN block of main.css. Existing responsive rules for
+ * .menu-hero, .menu-nav, .product-card etc. in sections above are untouched.
+ */
+
+/* ── Tablet and below ≤767px ── */
+@media (max-width: 767.98px) {
+  /* Navigation: compact on tablet */
+  .mn-nav { padding: 0 16px; }
+  /* Hero tagline: smaller on mobile */
+  .mn-hero-tagline { font-size: 0.65rem; letter-spacing: 0.14em; margin-top: 10px; }
+  /* Section title: slightly smaller */
+  .mn-section-title { font-size: 1.2rem; }
+  /* Card image: match existing mobile height override */
+  .mn-card-img { height: 130px !important; }
+  /* Search: full width, comfortable icon placement */
+  .mn-search-bar { max-width: 100%; margin-bottom: 20px; }
+}
+
+/* ── Small mobile ≤575px ── */
+@media (max-width: 575.98px) {
+  .mn-nav { height: 52px; padding: 0 14px; }
+  .mn-nav-name { font-size: 0.92rem; }
+
+  /* Hero: compact */
+  .mn-hero-tagline { font-size: 0.6rem; letter-spacing: 0.1em; margin-top: 8px; }
+  .mn-hero-sub { font-size: 0.82rem; margin-top: 6px; }
+
+  /* Category chip: tighter padding */
+  .menu-cat-btn { padding: 10px 12px; font-size: 0.78rem; }
+  .menu-cat-btn.active { padding: 10px 14px; }
+
+  /* Search icon alignment */
+  .mn-search-icon { left: 14px; width: 15px; height: 15px; }
+  .mn-search-input { padding-left: 38px !important; }
+
+  /* Card image: use existing 120px mobile value */
+  .mn-card-img { height: 120px !important; }
+
+  /* Add button: same 44px touch target as existing rule */
+  .mn-add-btn { width: 44px; height: 44px; font-size: 1.5rem; }
+
+  /* Footer padding: match existing mobile override */
+  .mn-card-footer { padding: 8px 10px; }
+}
+
+/* ── Very small mobile ≤360px ── */
+@media (max-width: 360px) {
+  .mn-nav-name { display: none; }  /* icon only at 320px; brand still labelled by aria-label */
+  .mn-hero-tagline { display: none; } /* remove tagline to save vertical space */
+  .mn-card-img { height: 110px !important; }
+}

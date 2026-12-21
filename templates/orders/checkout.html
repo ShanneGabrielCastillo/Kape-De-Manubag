@@ -5,241 +5,552 @@
 {% block title %}Checkout — Kape De Manubag{% endblock %}
 
 {% block body %}
-<nav style="background:var(--cream-white);padding:0 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid var(--cream);height:56px;position:sticky;top:0;z-index:50">
-  <a href="{% url 'menu:index' %}" style="font-family:'Playfair Display',serif;font-weight:700;color:var(--brown-dark)">☕ Kape De Manubag</a>
-  <a href="{% url 'orders:cart' %}" class="btn btn-sm btn-outline">← Back to Cart</a>
+{# ── Sticky navigation ─────────────────────────────────────────────────── #}
+<nav class="co-nav" aria-label="Checkout navigation">
+  <a href="{% url 'menu:index' %}" class="co-nav-brand" aria-label="Kape De Manubag home">
+    ☕ <span>Kape De Manubag</span>
+  </a>
+  <a href="{% url 'orders:cart' %}" class="co-btn-back" aria-label="Back to cart">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+    Back to Cart
+  </a>
 </nav>
 
-<div class="checkout-layout">
-  <!-- Order Form -->
-  <div>
-    <h1 style="font-size:1.8rem;margin-bottom:24px">Checkout</h1>
-    <div class="card">
-      <div class="card-header"><h3>Your Details</h3></div>
-      <div class="card-body">
-        <form method="post" id="checkout-form" autocomplete="off">
-          {% csrf_token %}
-          <!-- Idempotency key: the server answers a replay of this token with
-               the original order's success page instead of a duplicate. -->
-          <input type="hidden" name="request_token" value="{{ request_token }}">
-          <div class="form-group">
-            <label class="form-label">Your Name *</label>
-            {{ form.customer_name }}
-            {% if form.customer_name.errors %}<small style="color:var(--red-accent)">{{ form.customer_name.errors.0 }}</small>{% endif %}
-          </div>
-          <div class="form-group">
-            <label class="form-label">Order Type *</label>
-            <div class="order-type-selector">
-              {% for choice in form.order_type %}
-              <label class="order-type-option">
-                {{ choice.tag }} {{ choice.choice_label }}
-              </label>
-              {% endfor %}
-            </div>
-            {% if form.order_type.errors %}<small style="color:var(--red-accent)">{{ form.order_type.errors.0 }}</small>{% endif %}
-          </div>
-          <div id="delivery-fields" style="display:none">
-            <div class="form-group">
-              <label class="form-label" for="{{ form.customer_phone.id_for_label }}">Mobile Number *</label>
-              {{ form.customer_phone }}
-              {% if form.customer_phone.errors %}<small style="color:var(--red-accent)">{{ form.customer_phone.errors.0 }}</small>{% endif %}
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="{{ form.delivery_address.id_for_label }}">Complete Delivery Address *</label>
-              {{ form.delivery_address }}
-              {% if form.delivery_address.errors %}<small style="color:var(--red-accent)">{{ form.delivery_address.errors.0 }}</small>{% endif %}
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="{{ form.barangay.id_for_label }}">Barangay / Area *</label>
-              {{ form.barangay }}
-              {% if form.barangay.errors %}<small style="color:var(--red-accent)">{{ form.barangay.errors.0 }}</small>{% endif %}
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="{{ form.landmark.id_for_label }}">Landmark (Optional)</label>
-              {{ form.landmark }}
-              {% if form.landmark.errors %}<small style="color:var(--red-accent)">{{ form.landmark.errors.0 }}</small>{% endif %}
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Payment Method *</label>
-            <div class="order-type-selector" id="payment-method-selector">
-              {% for choice in form.payment_method %}
-              <label class="order-type-option">
-                {{ choice.tag }} {{ choice.choice_label }}
-              </label>
-              {% endfor %}
-            </div>
-            {% if form.payment_method.errors %}<small style="color:var(--red-accent)">{{ form.payment_method.errors.0 }}</small>{% endif %}
-            <div id="gcash-hint" style="display:none;margin-top:10px;background:rgba(74,44,42,0.06);border:1.5px solid rgba(74,44,42,0.15);border-radius:10px;padding:12px 14px;font-size:0.85rem;color:var(--brown-mid);line-height:1.6">
-              📱 <strong>GCash Online:</strong> After placing your order you'll see the store's GCash details. Pay from your GCash app, then enter the reference number to submit for staff verification.
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Special Instructions</label>
-            {{ form.notes }}
-            {% if form.notes.errors %}<small style="color:var(--red-accent)">{{ form.notes.errors.0 }}</small>{% endif %}
-          </div>
-          <button type="submit" class="btn btn-primary btn-block btn-lg" style="touch-action:manipulation">Place Order →</button>
-        </form>
-      </div>
+{# ── Progress indicator ───────────────────────────────────────────────── #}
+<div class="co-progress-wrap" role="list" aria-label="Order progress">
+  <div class="co-progress-inner">
+    <div class="co-step co-step--done" role="listitem">
+      <div class="co-step-bubble">1</div>
+      <span class="co-step-label">Cart</span>
     </div>
-  </div>
-
-  <!-- Order Summary -->
-  <div>
-    <h2 style="font-size:1.2rem;margin-bottom:16px">Order Summary</h2>
-    <div class="card">
-      <div class="card-body" style="padding:0">
-        {% for item in items %}
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 20px;border-bottom:1px solid var(--cream)">
-          <div>
-            <div style="font-weight:600;font-size:0.9rem">{{ item.product.name }}</div>
-            {% if item.size != 'none' %}<div style="font-size:0.75rem;color:#aaa">{{ item.get_size_display }}</div>{% endif %}
-            <div style="font-size:0.8rem;color:#aaa">× {{ item.quantity }}</div>
-          </div>
-          <div style="font-weight:700;color:var(--caramel)">₱{{ item.subtotal|floatformat:2 }}</div>
-        </div>
-        {% endfor %}
-        <div style="padding:16px 20px">
-          <div class="cart-total-row" id="packaging-fee-row" style="display:none">
-            <span style="color:#888">📦 Packaging Fee
-              <span id="packaging-fee-note" style="font-size:0.75rem;color:#aaa;display:block"></span>
-            </span>
-            <span id="packaging-fee-display" style="color:var(--caramel)">₱0.00</span>
-          </div>
-          <div style="display:flex;justify-content:space-between;font-size:1.1rem;font-weight:700;border-top:2px solid var(--cream);padding-top:12px">
-            <span>Total</span>
-            <span id="checkout-grand-total" style="color:var(--caramel)">₱{{ cart.total|floatformat:2 }}</span>
-          </div>
-          <p style="font-size:0.78rem;color:#aaa;margin-top:8px" id="payment-hint-text">💡 Payment is made at the counter after your order is ready.</p>
-        </div>
-        <script id="cart-data" type="application/json">
-        {"subtotal": {{ cart.total|floatformat:2 }}, "items": [{% for item in items %}{"product_id": {{ item.product.pk }}, "quantity": {{ item.quantity }}}{% if not forloop.last %},{% endif %}{% endfor %}]}
-        </script>
-      </div>
+    <div class="co-progress-line co-progress-line--done"></div>
+    <div class="co-step co-step--active" role="listitem" aria-current="step">
+      <div class="co-step-bubble">2</div>
+      <span class="co-step-label">Your Details</span>
+    </div>
+    <div class="co-progress-line"></div>
+    <div class="co-step" role="listitem">
+      <div class="co-step-bubble">3</div>
+      <span class="co-step-label">Confirmation</span>
     </div>
   </div>
 </div>
 
+{# ── Page body ────────────────────────────────────────────────────────── #}
+<div class="co-layout">
+
+  {# ── Left column: form ────────────────────────────────────────────── #}
+  <div class="co-form-col">
+
+    {# Mobile collapsible order summary (hidden on desktop via CSS) #}
+    <div class="co-mobile-summary" id="co-mobile-summary">
+      <button class="co-mobile-summary-toggle" id="co-summary-toggle"
+              aria-expanded="false" aria-controls="co-mobile-summary-body"
+              type="button">
+        <span class="co-mobile-summary-left">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
+          Order Summary
+          <svg class="co-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </span>
+        <span class="co-mobile-summary-total" id="co-mobile-total">₱{{ cart.total|floatformat:2 }}</span>
+      </button>
+      <div class="co-mobile-summary-body" id="co-mobile-summary-body" hidden>
+        {% for item in items %}
+        <div class="co-summary-item">
+          <div class="co-summary-item-info">
+            <span class="co-summary-item-name">{{ item.product.name }}</span>
+            {% if item.size != 'none' %}<span class="co-summary-item-size">{{ item.get_size_display }}</span>{% endif %}
+            <span class="co-summary-item-qty">× {{ item.quantity }}</span>
+          </div>
+          <span class="co-summary-item-price">₱{{ item.subtotal|floatformat:2 }}</span>
+        </div>
+        {% endfor %}
+        <div class="co-summary-totals">
+          <div class="co-summary-row" id="co-mobile-fee-row" style="display:none">
+            <span>📦 Packaging Fee</span>
+            <span id="co-mobile-fee-display">₱0.00</span>
+          </div>
+          <div class="co-summary-row co-summary-row--total">
+            <span>Total</span>
+            <span id="co-mobile-total-row">₱{{ cart.total|floatformat:2 }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {# Page heading #}
+    <div class="co-page-heading">
+      <h1 class="co-page-title">Complete Your Order</h1>
+      <p class="co-page-sub">Fill in the details below to proceed with your order.</p>
+    </div>
+
+    <form method="post" id="checkout-form" autocomplete="off" novalidate>
+      {% csrf_token %}
+      <input type="hidden" name="request_token" value="{{ request_token }}">
+
+      {# ── Section 1: Customer Information ──────────────────────────── #}
+      <div class="co-section">
+        <div class="co-section-header">
+          <div class="co-section-num" aria-hidden="true">1</div>
+          <div>
+            <div class="co-section-title">Customer Information</div>
+            <div class="co-section-sub">Tell us who will receive the order.</div>
+          </div>
+        </div>
+        <div class="co-section-body">
+          <div class="form-group">
+            <label class="co-label" for="{{ form.customer_name.id_for_label }}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              Full Name <span class="co-required" aria-label="required">*</span>
+            </label>
+            {{ form.customer_name }}
+            {% if form.customer_name.errors %}<small class="co-field-error">{{ form.customer_name.errors.0 }}</small>{% endif %}
+          </div>
+        </div>
+      </div>
+
+      {# ── Section 2: Order Fulfillment ──────────────────────────────── #}
+      <div class="co-section">
+        <div class="co-section-header">
+          <div class="co-section-num" aria-hidden="true">2</div>
+          <div>
+            <div class="co-section-title">Order Fulfillment</div>
+            <div class="co-section-sub">Choose how you want to receive your order.</div>
+          </div>
+        </div>
+        <div class="co-section-body">
+          <div class="co-type-grid" role="radiogroup" aria-label="Order type">
+            {% for choice in form.order_type %}
+            <label class="co-type-card{% if forloop.first %} active{% endif %}" data-value="{{ choice.data.value }}">
+              {{ choice.tag }}
+              {% if choice.data.value == 'dine_in' %}
+              <svg class="co-type-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2"/><path d="M18 2l3 4-3 4"/></svg>
+              <span class="co-type-label">Dine-In</span>
+              <span class="co-type-desc">Enjoy your meal at the café.</span>
+              {% elif choice.data.value == 'takeout' %}
+              <svg class="co-type-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+              <span class="co-type-label">Take-Out</span>
+              <span class="co-type-desc">Pick up your order.</span>
+              {% else %}
+              <svg class="co-type-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13" rx="2"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+              <span class="co-type-label">Delivery</span>
+              <span class="co-type-desc">Have your order delivered.</span>
+              {% endif %}
+              <span class="co-type-check" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              </span>
+            </label>
+            {% endfor %}
+          </div>
+          {% if form.order_type.errors %}<small class="co-field-error">{{ form.order_type.errors.0 }}</small>{% endif %}
+        </div>
+      </div>
+
+      {# ── Section 3: Delivery Information (shown only for delivery) ─── #}
+      <div class="co-section" id="delivery-fields" style="display:none">
+        <div class="co-section-header">
+          <div class="co-section-num" aria-hidden="true">3</div>
+          <div>
+            <div class="co-section-title">Delivery Information</div>
+            <div class="co-section-sub">Provide the details for delivery.</div>
+          </div>
+        </div>
+        <div class="co-section-body">
+          <div class="co-delivery-grid">
+            <div class="form-group">
+              <label class="co-label" for="{{ form.customer_phone.id_for_label }}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.69 12 19.79 19.79 0 0 1 1.61 3.35 2 2 0 0 1 3.59 1h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L7.91 8.6a16 16 0 0 0 5.49 5.49l.96-.96a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 21 16.92z"/></svg>
+                Mobile Number <span class="co-required" aria-label="required">*</span>
+              </label>
+              {{ form.customer_phone }}
+              {% if form.customer_phone.errors %}<small class="co-field-error">{{ form.customer_phone.errors.0 }}</small>{% endif %}
+            </div>
+            <div class="form-group co-delivery-grid-full">
+              <label class="co-label" for="{{ form.delivery_address.id_for_label }}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                Complete Delivery Address <span class="co-required" aria-label="required">*</span>
+              </label>
+              {{ form.delivery_address }}
+              {% if form.delivery_address.errors %}<small class="co-field-error">{{ form.delivery_address.errors.0 }}</small>{% endif %}
+            </div>
+            <div class="form-group">
+              <label class="co-label" for="{{ form.barangay.id_for_label }}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+                Barangay / Area <span class="co-required" aria-label="required">*</span>
+              </label>
+              {{ form.barangay }}
+              {% if form.barangay.errors %}<small class="co-field-error">{{ form.barangay.errors.0 }}</small>{% endif %}
+            </div>
+            <div class="form-group">
+              <label class="co-label" for="{{ form.landmark.id_for_label }}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
+                Landmark <span class="co-label-opt">(Optional)</span>
+              </label>
+              {{ form.landmark }}
+              {% if form.landmark.errors %}<small class="co-field-error">{{ form.landmark.errors.0 }}</small>{% endif %}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {# ── Section 4: Payment Method ─────────────────────────────────── #}
+      <div class="co-section">
+        <div class="co-section-header">
+          <div class="co-section-num" id="co-payment-step-num" aria-hidden="true">3</div>
+          <div>
+            <div class="co-section-title">Payment Method</div>
+            <div class="co-section-sub">How would you like to pay?</div>
+          </div>
+        </div>
+        <div class="co-section-body">
+          <div class="co-pay-grid" role="radiogroup" aria-label="Payment method">
+            {% for choice in form.payment_method %}
+            <label class="co-pay-card{% if forloop.first %} active{% endif %}" data-value="{{ choice.data.value }}">
+              {{ choice.tag }}
+              {% if choice.data.value == 'cash' %}
+              <svg class="co-pay-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg>
+              <span class="co-pay-label">Cash</span>
+              <span class="co-pay-desc">Pay at counter</span>
+              {% else %}
+              <svg class="co-pay-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+              <span class="co-pay-label">GCash</span>
+              <span class="co-pay-desc">Pay online</span>
+              {% endif %}
+              <span class="co-type-check" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              </span>
+            </label>
+            {% endfor %}
+          </div>
+          {% if form.payment_method.errors %}<small class="co-field-error">{{ form.payment_method.errors.0 }}</small>{% endif %}
+          <div id="gcash-hint" class="co-gcash-hint" style="display:none" role="note">
+            📱 <strong>GCash Online:</strong> After placing your order you'll see the store's GCash details. Pay from your GCash app, then enter the reference number to submit for staff verification.
+          </div>
+        </div>
+      </div>
+
+      {# ── Section 5: Special Instructions ──────────────────────────── #}
+      <div class="co-section">
+        <div class="co-section-header">
+          <div class="co-section-num" id="co-notes-step-num" aria-hidden="true">4</div>
+          <div>
+            <div class="co-section-title">Special Instructions</div>
+            <div class="co-section-sub">Any requests for the kitchen? <span class="co-label-opt">(Optional)</span></div>
+          </div>
+        </div>
+        <div class="co-section-body">
+          <div class="form-group">
+            {{ form.notes }}
+            {% if form.notes.errors %}<small class="co-field-error">{{ form.notes.errors.0 }}</small>{% endif %}
+          </div>
+        </div>
+      </div>
+
+      {# ── Desktop Place Order button ─────────────────────────────────── #}
+      <div class="co-submit-desktop">
+        <button type="submit" class="co-place-btn" id="co-place-btn-desktop" style="touch-action:manipulation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+          Place Order — <span id="co-place-total-desktop">₱{{ cart.total|floatformat:2 }}</span>
+        </button>
+      </div>
+
+    </form>{# /checkout-form #}
+
+    {# Bottom padding so the sticky mobile CTA never covers the last field #}
+    <div class="co-bottom-pad" aria-hidden="true"></div>
+  </div>{# /co-form-col #}
+
+  {# ── Right column: order summary (desktop) ───────────────────────── #}
+  <aside class="co-summary-col" aria-label="Order summary">
+    <div class="co-summary-card">
+      <div class="co-summary-header">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
+        Order Summary
+      </div>
+      <div class="co-summary-items">
+        {% for item in items %}
+        <div class="co-summary-item co-summary-item--desktop">
+          <div class="co-summary-item-info">
+            <span class="co-summary-item-name">{{ item.product.name }}</span>
+            {% if item.size != 'none' %}<span class="co-summary-item-size">{{ item.get_size_display }}</span>{% endif %}
+            <span class="co-summary-item-qty">× {{ item.quantity }}</span>
+          </div>
+          <span class="co-summary-item-price">₱{{ item.subtotal|floatformat:2 }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="co-summary-totals">
+        <div class="co-summary-row" id="co-desktop-fee-row" style="display:none">
+          <span>📦 Packaging Fee
+            <span id="co-desktop-fee-note" class="co-fee-note"></span>
+          </span>
+          <span id="co-desktop-fee-display" class="co-summary-row-price">₱0.00</span>
+        </div>
+        <div class="co-summary-row" id="co-desktop-subtotal-row">
+          <span>Subtotal</span>
+          <span class="co-summary-row-price">₱{{ cart.total|floatformat:2 }}</span>
+        </div>
+        <div class="co-summary-row co-summary-row--total">
+          <span>Total</span>
+          <span id="checkout-grand-total" class="co-total-price">₱{{ cart.total|floatformat:2 }}</span>
+        </div>
+      </div>
+      <div class="co-payment-note" id="payment-hint-text">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        Payment is made at the counter after your order is ready.
+      </div>
+    </div>
+  </aside>
+
+</div>{# /co-layout #}
+
+{# ── Mobile sticky bottom CTA ─────────────────────────────────────────── #}
+{# This is a visual overlay only. It triggers the existing form submit via JS. #}
+<div class="co-sticky-cta" id="co-sticky-cta" aria-hidden="true">
+  <div class="co-sticky-cta-inner">
+    <button type="button" class="co-place-btn co-sticky-btn" id="co-place-btn-mobile"
+            style="touch-action:manipulation"
+            aria-label="Place order">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+      Place Order — <span id="co-place-total-mobile">₱{{ cart.total|floatformat:2 }}</span>
+    </button>
+  </div>
+</div>
+
+{# Cart data for JS fee/total calculations — same contract as before #}
+<script id="cart-data" type="application/json">
+{"subtotal": {{ cart.total|floatformat:2 }}, "items": [{% for item in items %}{"product_id": {{ item.product.pk }}, "quantity": {{ item.quantity }}}{% if not forloop.last %},{% endif %}{% endfor %}]}
+</script>
+{# Legacy IDs kept for backward-compat with the existing packaging-fee-row
+   references; the visible fee rows now have new IDs. #}
+<div id="packaging-fee-row"   style="display:none" aria-hidden="true"></div>
+<span id="packaging-fee-display"  style="display:none" aria-hidden="true"></span>
+<span id="packaging-fee-note"     style="display:none" aria-hidden="true"></span>
+
+{% endblock %}
+
 {% block extra_js %}
 <script>
-// ── Pill selector active state (JS fallback for :has() ──
-(function() {
-  function syncPillState() {
-    document.querySelectorAll('.order-type-option').forEach(label => {
-      const radio = label.querySelector('input[type="radio"]');
-      label.classList.toggle('active', radio && radio.checked);
+/* ────────────────────────────────────────────────────────────────────────────
+   Checkout redesign — client-side behaviour
+   ALL business logic unchanged.  Only UI state management added.
+   ──────────────────────────────────────────────────────────────────────────── */
+
+// ── 1. Order-type card selector ──────────────────────────────────────────────
+(function () {
+  var cards = document.querySelectorAll('.co-type-card');
+  var radios = document.querySelectorAll('[name="order_type"]');
+
+  function syncCards() {
+    var checked = document.querySelector('[name="order_type"]:checked');
+    cards.forEach(function (card) {
+      var val = card.dataset.value;
+      card.classList.toggle('active', checked && checked.value === val);
+    });
+    // Also keep legacy .order-type-option.active for any external listener.
+    document.querySelectorAll('.order-type-option').forEach(function (opt) {
+      var r = opt.querySelector('input[type="radio"]');
+      opt.classList.toggle('active', r && r.checked);
     });
   }
-  document.querySelectorAll('.order-type-option input[type="radio"]').forEach(radio => {
-    radio.addEventListener('change', syncPillState);
+
+  radios.forEach(function (r) { r.addEventListener('change', syncCards); });
+  syncCards();
+})();
+
+// ── 2. Payment-method card selector ─────────────────────────────────────────
+(function () {
+  var cards = document.querySelectorAll('.co-pay-card');
+  var radios = document.querySelectorAll('[name="payment_method"]');
+
+  function syncCards() {
+    var checked = document.querySelector('[name="payment_method"]:checked');
+    cards.forEach(function (card) {
+      card.classList.toggle('active', checked && checked.value === card.dataset.value);
+    });
+  }
+
+  radios.forEach(function (r) { r.addEventListener('change', syncCards); });
+  syncCards();
+})();
+
+// ── 3. Delivery fields visibility ────────────────────────────────────────────
+(function () {
+  var deliverySection = document.getElementById('delivery-fields');
+  var phoneField      = document.getElementById('{{ form.customer_phone.id_for_label }}');
+  var addressField    = document.getElementById('{{ form.delivery_address.id_for_label }}');
+  var barangayField   = document.getElementById('{{ form.barangay.id_for_label }}');
+  var paymentStepNum  = document.getElementById('co-payment-step-num');
+  var notesStepNum    = document.getElementById('co-notes-step-num');
+
+  function syncDelivery() {
+    var sel = document.querySelector('[name="order_type"]:checked');
+    var isDelivery = sel && sel.value === 'delivery';
+    if (deliverySection) deliverySection.style.display = isDelivery ? 'block' : 'none';
+    [phoneField, addressField, barangayField].forEach(function (f) {
+      if (f) f.required = isDelivery;
+    });
+    // Renumber subsequent sections when delivery fields appear/disappear.
+    if (paymentStepNum) paymentStepNum.textContent = isDelivery ? '4' : '3';
+    if (notesStepNum)   notesStepNum.textContent   = isDelivery ? '5' : '4';
+  }
+
+  document.querySelectorAll('[name="order_type"]').forEach(function (r) {
+    r.addEventListener('change', syncDelivery);
   });
-  syncPillState();
+  syncDelivery();
 })();
 
-// ── Delivery fields: show only when Delivery is selected ──
-(function() {
-  const deliveryFields = document.getElementById('delivery-fields');
-  const requiredFields = [
-    document.getElementById('{{ form.customer_phone.id_for_label }}'),
-    document.getElementById('{{ form.delivery_address.id_for_label }}'),
-    document.getElementById('{{ form.barangay.id_for_label }}')
-  ];
-  function syncDeliveryFields() {
-    const selected = document.querySelector('[name="order_type"]:checked');
-    const isDelivery = selected && selected.value === 'delivery';
-    if (deliveryFields) deliveryFields.style.display = isDelivery ? 'block' : 'none';
-    requiredFields.forEach(field => {
-      if (field) field.required = isDelivery;
-    });
-  }
-  document.querySelectorAll('[name="order_type"]').forEach(r =>
-    r.addEventListener('change', syncDeliveryFields)
-  );
-  syncDeliveryFields();
-})();
+// ── 4. Payment hint & GCash instructions ────────────────────────────────────
+(function () {
+  var gcashHint   = document.getElementById('gcash-hint');
+  var paymentHint = document.getElementById('payment-hint-text');
 
-// ── Payment method hint ──
-(function() {
-  const gcashHint = document.getElementById('gcash-hint');
-  const paymentHint = document.getElementById('payment-hint-text');
-  function syncPaymentHint() {
-    const selected = document.querySelector('[name="payment_method"]:checked');
-    const isGCash = selected && selected.value === 'gcash';
-    if (gcashHint) gcashHint.style.display = isGCash ? 'block' : 'none';
+  function syncHint() {
+    var sel    = document.querySelector('[name="payment_method"]:checked');
+    var isGCash = sel && sel.value === 'gcash';
+    if (gcashHint)   gcashHint.style.display = isGCash ? 'block' : 'none';
     if (paymentHint) {
-      paymentHint.textContent = isGCash
+      var icon = paymentHint.querySelector('svg');
+      var text = isGCash
         ? '📱 You will pay via GCash after placing your order.'
-        : '💡 Payment is made at the counter after your order is ready.';
+        : 'Payment is made at the counter after your order is ready.';
+      // Replace text node after the icon.
+      while (paymentHint.lastChild && paymentHint.lastChild !== icon) {
+        paymentHint.removeChild(paymentHint.lastChild);
+      }
+      paymentHint.appendChild(document.createTextNode(' ' + text));
     }
   }
-  document.querySelectorAll('[name="payment_method"]').forEach(r =>
-    r.addEventListener('change', syncPaymentHint)
-  );
-  syncPaymentHint();
+
+  document.querySelectorAll('[name="payment_method"]').forEach(function (r) {
+    r.addEventListener('change', syncHint);
+  });
+  syncHint();
 })();
 
-(function() {
-  const cartData = JSON.parse(document.getElementById('cart-data').textContent);
-  const feeRow     = document.getElementById('packaging-fee-row');
-  const feeDisplay = document.getElementById('packaging-fee-display');
-  const feeNote    = document.getElementById('packaging-fee-note');
-  const grandTotal = document.getElementById('checkout-grand-total');
+// ── 5. Mobile collapsible order summary ─────────────────────────────────────
+(function () {
+  var toggle = document.getElementById('co-summary-toggle');
+  var body   = document.getElementById('co-mobile-summary-body');
+  if (!toggle || !body) return;
+
+  toggle.addEventListener('click', function () {
+    var expanded = toggle.getAttribute('aria-expanded') === 'true';
+    toggle.setAttribute('aria-expanded', String(!expanded));
+    body.hidden = expanded;
+    toggle.classList.toggle('open', !expanded);
+  });
+})();
+
+// ── 6. Mobile sticky CTA: triggers real form submit ──────────────────────────
+(function () {
+  var mobileBtn = document.getElementById('co-place-btn-mobile');
+  var form      = document.getElementById('checkout-form');
+  if (!mobileBtn || !form) return;
+  mobileBtn.addEventListener('click', function () {
+    // Dispatch a submit event on the real form; this preserves all existing
+    // form validation, CSRF, and submission logic unchanged.
+    form.requestSubmit ? form.requestSubmit() : form.submit();
+  });
+})();
+
+// ── 7. Packaging fee + totals (all IDs unchanged; also sync new UI IDs) ───────
+(function () {
+  var cartData = JSON.parse(document.getElementById('cart-data').textContent);
+  var base     = cartData.subtotal;
+
+  // Desktop summary IDs (new)
+  var dFeeRow  = document.getElementById('co-desktop-fee-row');
+  var dFeeDisp = document.getElementById('co-desktop-fee-display');
+  var dFeeNote = document.getElementById('co-desktop-fee-note');
+  var dGrandTotal = document.getElementById('checkout-grand-total');   // existing ID
+
+  // Mobile summary IDs (new)
+  var mFeeRow  = document.getElementById('co-mobile-fee-row');
+  var mFeeDisp = document.getElementById('co-mobile-fee-display');
+  var mTotal   = document.getElementById('co-mobile-total');
+  var mTotalRow= document.getElementById('co-mobile-total-row');
+
+  // Desktop CTA total + mobile CTA total
+  var ctaTotalDesktop = document.getElementById('co-place-total-desktop');
+  var ctaTotalMobile  = document.getElementById('co-place-total-mobile');
+
+  // Legacy IDs (kept for any external observers; also updated for compat)
+  var legacyFeeRow  = document.getElementById('packaging-fee-row');
+  var legacyFeeDisp = document.getElementById('packaging-fee-display');
+  var legacyFeeNote = document.getElementById('packaging-fee-note');
+
+  function fmt(n) { return '₱' + n.toFixed(2); }
+
+  function setTotal(total) {
+    if (dGrandTotal)   dGrandTotal.textContent   = fmt(total);
+    if (mTotal)        mTotal.textContent        = fmt(total);
+    if (mTotalRow)     mTotalRow.textContent      = fmt(total);
+    if (ctaTotalDesktop) ctaTotalDesktop.textContent = fmt(total);
+    if (ctaTotalMobile)  ctaTotalMobile.textContent  = fmt(total);
+  }
+
+  function showFee(feeFormatted, noteText) {
+    if (dFeeRow)  dFeeRow.style.display  = 'flex';
+    if (dFeeDisp) dFeeDisp.textContent   = feeFormatted;
+    if (dFeeNote) dFeeNote.textContent   = noteText;
+    if (mFeeRow)  mFeeRow.style.display  = 'flex';
+    if (mFeeDisp) mFeeDisp.textContent   = feeFormatted;
+    if (legacyFeeRow)  legacyFeeRow.style.display  = 'flex';
+    if (legacyFeeDisp) legacyFeeDisp.textContent   = feeFormatted;
+    if (legacyFeeNote) legacyFeeNote.textContent    = noteText;
+  }
+
+  function hideFee() {
+    if (dFeeRow) dFeeRow.style.display = 'none';
+    if (mFeeRow) mFeeRow.style.display = 'none';
+    if (legacyFeeRow) legacyFeeRow.style.display = 'none';
+  }
 
   async function updatePackagingFee(orderType) {
     if (orderType !== 'takeout') {
-      feeRow.style.display = 'none';
-      grandTotal.textContent = '₱' + cartData.subtotal.toFixed(2);
+      hideFee();
+      setTotal(base);
       return;
     }
-    const params = new URLSearchParams({
+    var params = new URLSearchParams({
       order_type: orderType,
       items: JSON.stringify(cartData.items)
     });
-    const feeUrl = (window.KDM_URLS && window.KDM_URLS.packagingFee) || '/orders/api/packaging-fee/';
+    var feeUrl = (window.KDM_URLS && window.KDM_URLS.packagingFee) || '/orders/api/packaging-fee/';
     try {
-      const r = await fetch(feeUrl + '?' + params.toString());
-      const data = await r.json();
+      var r    = await fetch(feeUrl + '?' + params.toString());
+      var data = await r.json();
       if (data.packaging_fee > 0) {
-        feeRow.style.display = 'flex';
-        feeDisplay.textContent = data.packaging_fee_formatted;
-        feeNote.textContent = data.eligible_item_count + ' take-out item' +
-          (data.eligible_item_count !== 1 ? 's' : '') +
-          ' with a packaging fee';
-        grandTotal.textContent = '₱' + (cartData.subtotal + data.packaging_fee).toFixed(2);
+        var noteText = data.eligible_item_count + ' take-out item' +
+          (data.eligible_item_count !== 1 ? 's' : '') + ' with a packaging fee';
+        showFee(data.packaging_fee_formatted, noteText);
+        setTotal(base + data.packaging_fee);
       } else {
-        feeRow.style.display = 'none';
-        grandTotal.textContent = '₱' + cartData.subtotal.toFixed(2);
+        hideFee();
+        setTotal(base);
       }
-    } catch(e) {
-      // The packaging fee preview endpoint failed (network issue or server
-      // error).  Show a clear warning so the customer knows the total shown
-      // is approximate — the server recalculates the authoritative total
-      // at order creation anyway.
+    } catch (e) {
       console.error('Packaging fee error:', e);
-      const grandTotal = document.getElementById('checkout-grand-total');
-      if (grandTotal) {
-        grandTotal.style.color = 'var(--red-accent, #dc3545)';
-      }
-      // Insert a small notice if one isn't already there
-      const existingNotice = document.getElementById('packaging-fee-error');
+      if (dGrandTotal) dGrandTotal.style.color = 'var(--red-accent, #dc3545)';
+      var existingNotice = document.getElementById('packaging-fee-error');
       if (!existingNotice) {
-        const notice = document.createElement('p');
+        var notice = document.createElement('p');
         notice.id = 'packaging-fee-error';
         notice.style.cssText = 'color:var(--red-accent,#dc3545);font-size:0.78rem;margin-top:6px';
         notice.textContent = '⚠️ Could not load packaging fee — the correct total will be calculated when you place your order.';
-        const container = document.getElementById('packaging-fee-row')?.parentNode;
+        var container = dFeeRow ? dFeeRow.parentNode : null;
         if (container) container.appendChild(notice);
       }
     }
   }
 
-  document.querySelectorAll('[name="order_type"]').forEach(r =>
-    r.addEventListener('change', function() { updatePackagingFee(this.value); })
-  );
-  const sel = document.querySelector('[name="order_type"]:checked');
+  document.querySelectorAll('[name="order_type"]').forEach(function (r) {
+    r.addEventListener('change', function () { updatePackagingFee(this.value); });
+  });
+  var sel = document.querySelector('[name="order_type"]:checked');
   if (sel) updatePackagingFee(sel.value);
 })();
 </script>
-{% endblock %}
 {% endblock %}

@@ -2414,6 +2414,652 @@ tbody tr:last-child { border-bottom: none; }
 }
 /* END DESKTOP TOPBAR REMOVAL */
 
+/* ═══════════════════════════════════════════════════════════════════════════
+   CHECKOUT REDESIGN
+   Scoped under .co-* prefixes to avoid colliding with any existing rules.
+   All existing selectors (.checkout-layout, .order-type-selector, etc.) are
+   preserved for other pages; this block only adds new rules.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── Navigation bar ── */
+.co-nav {
+  background: var(--cream-white);
+  border-bottom: 2px solid var(--cream);
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  gap: 12px;
+}
+.co-nav-brand {
+  font-family: 'Playfair Display', serif;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--brown-dark);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+.co-nav-brand:hover { color: var(--brown-dark); }
+.co-btn-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 2px solid var(--cream);
+  border-radius: var(--radius-sm);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--brown-dark);
+  text-decoration: none;
+  transition: var(--transition);
+  white-space: nowrap;
+  background: transparent;
+}
+.co-btn-back:hover {
+  background: var(--brown-mid);
+  border-color: var(--brown-mid);
+  color: var(--cream);
+}
+
+/* ── Progress bar ── */
+.co-progress-wrap {
+  background: var(--cream-white);
+  border-bottom: 1px solid var(--cream);
+  padding: 10px 24px;
+}
+.co-progress-inner {
+  max-width: 540px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+}
+.co-step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.co-step-bubble {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--cream);
+  color: #bbb;
+  font-size: 0.78rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #d8cfbf;
+  transition: var(--transition);
+}
+.co-step-label {
+  font-size: 0.72rem;
+  color: #bbb;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.co-step--done .co-step-bubble {
+  background: var(--brown-dark);
+  border-color: var(--brown-dark);
+  color: var(--cream);
+}
+.co-step--done .co-step-label { color: var(--brown-dark); font-weight: 600; }
+.co-step--active .co-step-bubble {
+  background: var(--caramel);
+  border-color: var(--caramel);
+  color: #fff;
+  box-shadow: 0 0 0 4px rgba(193, 122, 59, 0.18);
+}
+.co-step--active .co-step-label {
+  color: var(--caramel);
+  font-weight: 700;
+}
+.co-progress-line {
+  flex: 1;
+  height: 2px;
+  background: #d8cfbf;
+  margin: 0 6px;
+  margin-bottom: 20px; /* align with bubble center */
+}
+.co-progress-line--done { background: var(--brown-dark); }
+
+/* ── Two-column layout ── */
+.co-layout {
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 28px 24px 40px;
+  display: grid;
+  grid-template-columns: 1fr 340px;
+  gap: 28px;
+  align-items: start;
+}
+
+/* ── Page heading ── */
+.co-page-heading { margin-bottom: 20px; }
+.co-page-title {
+  font-size: 1.75rem;
+  color: var(--brown-dark);
+  margin-bottom: 4px;
+}
+.co-page-sub { font-size: 0.88rem; color: #999; }
+
+/* ── Form sections ── */
+.co-section {
+  background: var(--cream-white);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.co-section-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 18px 22px 14px;
+  border-bottom: 1.5px solid var(--cream);
+}
+.co-section-num {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--brown-dark);
+  color: var(--cream);
+  font-size: 0.82rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.co-section-title {
+  font-family: 'Playfair Display', serif;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--brown-dark);
+}
+.co-section-sub { font-size: 0.8rem; color: #999; margin-top: 2px; }
+.co-section-body { padding: 18px 22px 20px; }
+
+/* ── Labels ── */
+.co-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--brown-dark);
+  margin-bottom: 7px;
+}
+.co-label svg { color: var(--caramel); flex-shrink: 0; }
+.co-required { color: var(--caramel); font-weight: 700; }
+.co-label-opt { color: #aaa; font-weight: 400; }
+.co-field-error {
+  display: block;
+  color: var(--red-accent);
+  font-size: 0.8rem;
+  margin-top: 4px;
+}
+
+/* ── Order-type cards ── */
+.co-type-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.co-type-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 16px 10px 14px;
+  border: 2px solid var(--cream);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: center;
+  transition: var(--transition);
+  background: var(--cream-white);
+  user-select: none;
+}
+.co-type-card input[type="radio"] { display: none; }
+.co-type-icon {
+  width: 32px;
+  height: 32px;
+  color: var(--brown-warm);
+  stroke: var(--brown-warm);
+  transition: var(--transition);
+}
+.co-type-label {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--brown-dark);
+}
+.co-type-desc {
+  font-size: 0.72rem;
+  color: #aaa;
+  line-height: 1.3;
+}
+.co-type-check {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--caramel);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: scale(0.6);
+  transition: var(--transition);
+}
+.co-type-card:hover { border-color: var(--caramel); background: rgba(193,122,59,0.04); }
+.co-type-card.active {
+  border-color: var(--caramel);
+  background: rgba(193,122,59,0.06);
+}
+.co-type-card.active .co-type-check {
+  opacity: 1;
+  transform: scale(1);
+}
+.co-type-card.active .co-type-icon { color: var(--caramel); stroke: var(--caramel); }
+.co-type-card.active .co-type-label { color: var(--caramel); }
+
+/* ── Delivery fields two-column grid ── */
+.co-delivery-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 16px;
+}
+.co-delivery-grid .form-group { margin-bottom: 14px; }
+.co-delivery-grid-full { grid-column: 1 / -1; }
+
+/* ── Payment-method cards ── */
+.co-pay-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.co-pay-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 14px 14px;
+  border: 2px solid var(--cream);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: center;
+  transition: var(--transition);
+  background: var(--cream-white);
+  user-select: none;
+}
+.co-pay-card input[type="radio"] { display: none; }
+.co-pay-icon {
+  width: 30px;
+  height: 30px;
+  color: var(--brown-warm);
+  stroke: var(--brown-warm);
+  transition: var(--transition);
+}
+.co-pay-label {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--brown-dark);
+}
+.co-pay-desc { font-size: 0.72rem; color: #aaa; }
+.co-pay-card:hover { border-color: var(--caramel); background: rgba(193,122,59,0.04); }
+.co-pay-card.active {
+  border-color: var(--caramel);
+  background: rgba(193,122,59,0.06);
+}
+.co-pay-card.active .co-type-check { opacity: 1; transform: scale(1); }
+.co-pay-card.active .co-pay-icon   { color: var(--caramel); stroke: var(--caramel); }
+.co-pay-card.active .co-pay-label  { color: var(--caramel); }
+
+/* GCash hint */
+.co-gcash-hint {
+  margin-top: 12px;
+  background: rgba(74, 44, 42, 0.05);
+  border: 1.5px solid rgba(74, 44, 42, 0.14);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  font-size: 0.84rem;
+  color: var(--brown-mid);
+  line-height: 1.6;
+}
+
+/* ── Desktop Place Order button ── */
+.co-submit-desktop { margin-top: 4px; }
+.co-place-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px 24px;
+  background: var(--brown-dark);
+  color: var(--cream);
+  border: none;
+  border-radius: var(--radius-sm);
+  font-family: 'DM Sans', sans-serif;
+  font-size: 1.05rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: var(--transition);
+}
+.co-place-btn:hover {
+  background: var(--caramel);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hover);
+}
+.co-place-btn:active { transform: translateY(0); }
+
+/* ── Order summary card (desktop right column) ── */
+.co-summary-col { position: sticky; top: 72px; }
+.co-summary-card {
+  background: var(--cream-white);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.co-summary-header {
+  background: var(--brown-dark);
+  color: var(--cream);
+  padding: 14px 20px;
+  font-weight: 700;
+  font-size: 0.95rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.co-summary-items { padding: 4px 0; }
+.co-summary-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--cream);
+}
+.co-summary-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.co-summary-item-name {
+  font-weight: 600;
+  font-size: 0.88rem;
+  color: var(--brown-dark);
+  line-height: 1.3;
+}
+.co-summary-item-size {
+  font-size: 0.74rem;
+  color: #aaa;
+}
+.co-summary-item-qty {
+  font-size: 0.78rem;
+  color: #aaa;
+}
+.co-summary-item-price {
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--caramel);
+  flex-shrink: 0;
+}
+.co-summary-totals {
+  padding: 14px 20px 16px;
+  border-top: 2px solid var(--cream);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.co-summary-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.88rem;
+  color: #666;
+}
+.co-summary-row-price { font-weight: 600; color: var(--brown-dark); }
+.co-summary-row--total {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--brown-dark);
+  border-top: 1.5px solid var(--cream);
+  padding-top: 10px;
+  margin-top: 4px;
+}
+.co-total-price {
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--caramel);
+}
+.co-fee-note { display: block; font-size: 0.72rem; color: #aaa; margin-top: 1px; }
+.co-payment-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  font-size: 0.8rem;
+  color: #888;
+  line-height: 1.5;
+  border-top: 1.5px solid var(--cream);
+}
+.co-payment-note svg { flex-shrink: 0; color: var(--green-success); margin-top: 2px; }
+
+/* ── Mobile collapsible summary (hidden on desktop) ── */
+.co-mobile-summary { display: none; }
+
+/* ── Sticky mobile CTA (hidden on desktop) ── */
+.co-sticky-cta { display: none; }
+
+/* ── Bottom padding so sticky CTA never covers form fields ── */
+.co-bottom-pad { height: 0; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   MENU PAGE REDESIGN
+   All rules scoped under .mn-* prefixes or tightly targeted selectors so
+   they cannot bleed into staff/admin pages. Existing .menu-hero, .menu-nav,
+   .menu-cat-btn, .products-grid, .product-card, .add-btn rules in the block
+   above remain untouched for backward compat; these rules layer on top.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── Customer navigation bar ── */
+.mn-nav {
+  background: var(--cream-white);
+  border-bottom: 2px solid var(--cream);
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  gap: 12px;
+}
+.mn-nav-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: 'Playfair Display', serif;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--brown-dark);
+  text-decoration: none;
+  flex-shrink: 0;
+  line-height: 1;
+}
+.mn-nav-brand:hover { color: var(--brown-dark); }
+.mn-nav-icon { font-size: 1.1rem; line-height: 1; }
+.mn-nav-actions { display: flex; align-items: center; gap: 10px; }
+.mn-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.82rem;
+}
+
+/* ── Hero tagline ── */
+.mn-hero-title {
+  font-size: clamp(2rem, 5vw, 3.5rem);
+  color: var(--gold);
+  text-shadow: 0 2px 12px rgba(26, 14, 9, 0.6);
+}
+.mn-hero-sub {
+  font-size: 1rem;
+  color: rgba(245, 237, 216, 0.9);
+  margin-top: 10px;
+  text-shadow: 0 1px 6px rgba(26, 14, 9, 0.5);
+}
+.mn-hero-tagline {
+  margin-top: 14px;
+  font-size: 0.72rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(212, 168, 83, 0.75);  /* gold, faded */
+  font-family: 'DM Sans', sans-serif;
+  font-weight: 500;
+}
+
+/* ── Category nav: chip style for active state ── */
+/* Override the underline-only active style to a filled chip */
+.menu-cat-btn.active {
+  background: var(--brown-dark);
+  color: var(--cream) !important;
+  border-bottom-color: transparent !important;
+  border-radius: 20px;
+}
+.menu-cat-btn:hover:not(.active) {
+  background: var(--cream);
+  color: var(--caramel);
+  border-radius: 20px;
+}
+/* Category icon sizing */
+.mn-cat-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  fill: currentColor;
+}
+.mn-cat-emoji { font-size: 0.95em; }
+
+/* ── Search bar with icon ── */
+.mn-search-bar {
+  max-width: 520px;
+  margin-bottom: 28px;
+}
+.mn-search-wrap {
+  position: relative;
+  width: 100%;
+}
+.mn-search-icon {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  color: #aaa;
+  pointer-events: none;
+  flex-shrink: 0;
+}
+.mn-search-input {
+  width: 100%;
+  padding-left: 42px !important; /* make room for icon */
+}
+
+/* ── Section title: slightly warmer, with icon separation ── */
+.mn-section-title {
+  font-family: 'Playfair Display', serif;
+  font-size: 1.4rem;
+  color: var(--brown-dark);
+}
+.mn-section-icon {
+  font-size: 1.1em;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+/* ── Product card: image taller, crisper footer ── */
+.mn-card-img {
+  height: 180px !important;  /* taller than the base 160px */
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.mn-card-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.35s ease;
+}
+.mn-product-card:hover .mn-card-img img {
+  transform: scale(1.04);
+}
+
+/* Size selector wrapper */
+.mn-size-wrap { margin-top: 8px; }
+.mn-size-select {
+  font-size: 0.8rem !important;
+  padding: 6px 10px !important;
+  border-radius: var(--radius-sm) !important;
+}
+
+/* Footer: price in Playfair, add button caramel */
+.mn-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  background: var(--cream);
+  border-top: 1px solid #e8ddd0;
+  margin-top: auto;
+}
+/* Add button: filled caramel on the menu cards */
+.mn-add-btn {
+  background: var(--caramel) !important;
+  color: #fff !important;
+}
+.mn-add-btn:hover {
+  background: #a8692e !important;
+  transform: scale(1.1);
+}
+
+/* ── Desktop grid: 4 columns at ≥1024px ── */
+@media (min-width: 1024px) {
+  .products-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 22px;
+  }
+}
+
+/* ── Tablet: 3 columns 768–1023px ── */
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  .products-grid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+  }
+}
+
+/* ==========================================================================
    FINANCE UI REFINEMENT
    Scoped to .finance-page and finance-specific classes.
    Accounting behavior is unchanged; this block only controls presentation.

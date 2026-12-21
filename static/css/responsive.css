@@ -327,7 +327,12 @@
   }
 
   /* ── Hero compact ── */
-  .menu-hero   { padding: 30px 16px; background-position: 60% center; }
+  /* background-position: 40% keeps the cup/branding focal point centred on
+     narrow mobile viewports. The banner image (831 × 163 px) has its main
+     content in the left-centre third; 60% (the previous value) shifted the
+     visible slice too far right, cutting off the logo. Desktop keeps the
+     base rule (center center in main.css). */
+  .menu-hero   { padding: 30px 16px; background-position: 40% center; }
   .menu-hero h1 { font-size: clamp(1.5rem, 7vw, 2.5rem); }
   .menu-hero p  { font-size: 0.85rem; }
 
@@ -2148,17 +2153,21 @@
     width: 100%;
   }
   .page-header form[method="get"] input[type="date"] {
-    flex: 1;
+    flex: 1 1 auto;
     width: auto !important;   /* override the inline width:160px */
-    min-width: 0;
+    min-width: 110px;         /* keep the date value readable */
     min-height: 44px;
+    padding: 6px 8px;
     font-size: 0.95rem;
+    box-sizing: border-box;
   }
   .page-header form[method="get"] button {
-    flex-shrink: 0;
+    flex: 0 0 auto;
+    width: auto;              /* beat the global 100% submit-button rule */
     min-height: 44px;
     min-width: 52px;
     padding: 0 14px;
+    white-space: nowrap;
   }
 
   /* Full History button: full-width below the date row */
@@ -3547,6 +3556,7 @@
 }
 /* END INVENTORY LOG PAGE — Desktop filter-bar single-row layout */
 
+/* ==========================================================================
    FINANCE UI REFINEMENT — RESPONSIVE
    Layout refinements for desktop, laptop, tablet, and mobile Finance pages.
    ========================================================================== */
