@@ -3,421 +3,665 @@
 {% block page_title %}Finance{% endblock %}
 
 {% block content %}
+<div class="finance-page">
 
-{# ── SECTION 1: Page Header ── #}
-<div class="page-header">
-  <div>
-    <h1 class="page-title">Finance</h1>
-    <p class="page-subtitle">Daily Cash Reconciliation</p>
-  </div>
-  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-    {# Date selector #}
-    <form method="get" style="display:flex;gap:8px;align-items:center">
-      <input type="date" name="date" value="{{ selected_date|date:'Y-m-d' }}"
-             class="form-control" style="width:160px">
-      <button type="submit" class="btn btn-primary btn-sm">Go</button>
-    </form>
-    <a href="{% url 'finance:history' %}" class="btn btn-outline btn-sm"><i data-lucide="clipboard-list" class="btn-icon" aria-hidden="true"></i> Full History</a>
-  </div>
-</div>
-
-{# ── SECTION 2: Finance Entry ── #}
-<form method="post" id="finance-form"
-      data-previous-coh="{{ prev_coh_display }}"
-      data-cash-sales="{{ cash_sales }}"
-      data-gcash-sales="{{ gcash_sales }}">
-  {% csrf_token %}
-  {# Hidden date field always submitted #}
-  <input type="hidden" name="date" value="{{ selected_date|date:'Y-m-d' }}">
-
-  <div class="finance-form-grid">
-
-    {# ── LEFT: Entry Form ── #}
-    <div>
-      <div class="card">
-        <div class="card-header">
-          <h3>Cash Reconciliation — {{ selected_date|date:"F j, Y" }}</h3>
-          {% if existing_record %}
-            {% if existing_record.is_auto_generated %}
-            <span class="finance-saved-badge" style="background:rgba(255,140,0,0.12);color:#b36200;border-color:rgba(255,140,0,0.35)"><i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i> Auto-generated</span>
-            {% else %}
-            <span class="finance-saved-badge">✓ Saved</span>
-            {% endif %}
-          {% endif %}
-        </div>
-        {% if existing_record.is_auto_generated %}
-        <div style="background:rgba(255,140,0,0.08);border-left:4px solid #f90;padding:12px 16px;font-size:0.83rem;color:#7a4800;display:flex;gap:10px;align-items:flex-start">
-            <span style="font-size:1.1rem;line-height:1"><i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i></span>
-          <div>
-            <strong>This record was auto-generated</strong> because no finance entry was saved for this day.
-            GCash payments have been auto-filled from order data.
-            Please review and fill in <strong>Expenses, Coins, Cash Advance, and Floating Cash</strong>, then save.
-          </div>
-        </div>
-        {% endif %}
-        <div class="card-body">
-
-          {# Field 1: Previous COH #}
-          <div class="form-group">
-            <label class="form-label">Previous Cash on Hand</label>
-            {% if previous_coh_is_auto %}
-              {# Read-only display — auto from yesterday #}
-              <div class="finance-coh-display">₱{{ prev_coh_display|floatformat:2 }}</div>
-              <div class="finance-source-label">✓ {{ previous_coh_source }}</div>
-              <input type="hidden" name="previous_coh" value="{{ prev_coh_display }}">
-            {% else %}
-              {# Editable input — no auto record found #}
-              {{ form.previous_coh }}
-              <div class="finance-warning-label"><i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i> {{ previous_coh_source }}</div>
-            {% endif %}
-          </div>
-
-          {# Field 2: Cash Sales (read-only) #}
-          <div class="form-group">
-            <label class="form-label">Sales Overview (Today)</label>
-            <div class="finance-coh-display">₱{{ cash_sales|floatformat:2 }}
-              <span style="font-size:0.75rem;font-weight:400;color:#888;margin-left:6px">({{ order_count }} order{{ order_count|pluralize }})</span>
-            </div>
-            <div style="font-size:0.75rem;color:var(--green-success);margin-top:4px;font-weight:600">
-              Cash Sales &nbsp;—&nbsp; included in Running Total
-            </div>
-            {% if gcash_order_count %}
-            <div class="finance-coh-display" style="margin-top:8px;background:rgba(13,110,253,0.05);border-color:rgba(13,110,253,0.2)">
-              ₱{{ gcash_sales|floatformat:2 }}
-              <span style="font-size:0.75rem;font-weight:400;color:#888;margin-left:6px">({{ gcash_order_count }} order{{ gcash_order_count|pluralize }})</span>
-            </div>
-            <div style="font-size:0.75rem;color:#0d6efd;margin-top:4px;font-weight:600">
-              <i data-lucide="smartphone" class="status-icon" aria-hidden="true"></i> GCash Sales &nbsp;—&nbsp; included in Running Total, enter below as deduction
-            </div>
-            {% endif %}
-            <div style="font-size:0.72rem;color:#aaa;margin-top:6px">
-              <a href="?date={{ selected_date|date:'Y-m-d' }}" style="color:var(--caramel)">↺ Refresh</a>
-            </div>
-          </div>
-
-          {# Running Total display #}
-          <div class="form-group">
-            <label class="form-label">Running Total</label>
-            <div class="finance-coh-display" id="running-total-display"
-                 style="font-size:1.2rem;color:var(--caramel);font-family:'Playfair Display',serif">
-              ₱<span id="rt-value">{{ running_total|floatformat:2 }}</span>
-            </div>
-            <div style="font-size:0.72rem;color:#aaa;margin-top:4px">Previous COH + Total Sales (Cash + GCash)</div>
-          </div>
-
-          <hr style="border:none;border-top:2px dashed var(--cream);margin:20px 0 16px">
-          <div style="font-size:0.75rem;font-weight:700;color:var(--red-accent);text-transform:uppercase;letter-spacing:0.08em;margin-bottom:16px">Less Deductions</div>
-
-          {# Field 3: Expenses #}
-          <div class="form-group">
-            <label class="form-label">Expenses</label>
-            {{ form.expenses }}
-            {% if form.expenses.errors %}<small style="color:var(--red-accent)">{{ form.expenses.errors.0 }}</small>{% endif %}
-            <div style="margin-top:8px">{{ form.expenses_notes }}</div>
-            {% if form.expenses_notes.errors %}<small style="color:var(--red-accent)">{{ form.expenses_notes.errors.0 }}</small>{% endif %}
-          </div>
-
-          {# Field 4: GCash #}
-          <div class="form-group">
-            <label class="form-label">GCash Payments</label>
-            {{ form.gcash_payments }}
-            {% if form.gcash_payments.errors %}<small style="color:var(--red-accent)">{{ form.gcash_payments.errors.0 }}</small>{% endif %}
-            <small class="finance-gcash-suggestion" id="gcash-suggestion"
-                   style="display:none;color:var(--caramel);font-size:0.78rem;margin-top:4px;cursor:pointer">
-              📱 System total: <strong id="gcash-suggestion-value">₱0.00</strong>
-              — <span style="text-decoration:underline">Use this amount</span>
-            </small>
-          </div>
-
-          {# Field 5: Coins #}
-          <div class="form-group">
-            <label class="form-label">Coins</label>
-            {{ form.coins }}
-            {% if form.coins.errors %}<small style="color:var(--red-accent)">{{ form.coins.errors.0 }}</small>{% endif %}
-          </div>
-
-          {# Field 6: Cash Advance #}
-          <div class="form-group">
-            <label class="form-label">Cash Advance</label>
-            {{ form.cash_advance }}
-            {% if form.cash_advance.errors %}<small style="color:var(--red-accent)">{{ form.cash_advance.errors.0 }}</small>{% endif %}
-          </div>
-
-          {# Field 7: Floating Cash #}
-          <div class="form-group">
-            <label class="form-label">Floating Cash</label>
-            {{ form.floating_cash }}
-            {% if form.floating_cash.errors %}<small style="color:var(--red-accent)">{{ form.floating_cash.errors.0 }}</small>{% endif %}
-          </div>
-
-          <button type="submit" class="btn btn-caramel btn-block btn-lg" style="margin-top:8px">
-            <i data-lucide="save" class="btn-icon" aria-hidden="true"></i> Save Finance Record
-          </button>
-
-        </div>
-      </div>
+  {# ── Page Header ── #}
+  <div class="page-header finance-page-header">
+    <div class="finance-title-block">
+      <h1 class="page-title">Finance</h1>
+      <p class="page-subtitle">Daily Cash Reconciliation</p>
     </div>
+    <div class="finance-header-actions">
+      <form method="get" class="finance-date-form">
+        <label for="finance-date-select" class="finance-date-label">Date</label>
+        <input type="date" id="finance-date-select" name="date"
+               value="{{ selected_date|date:'Y-m-d' }}"
+               class="form-control finance-date-input">
+        <button type="submit" class="btn btn-primary btn-sm">Go</button>
+      </form>
+      <a href="{% url 'finance:history' %}" class="btn btn-outline btn-sm finance-history-link">
+        <i data-lucide="clipboard-list" class="btn-icon" aria-hidden="true"></i> Full History
+      </a>
+    </div>
+  </div>
 
-    {# ── RIGHT: Live Summary ── #}
-    <div>
-      <div class="card" style="position:sticky;top:80px">
-        <div class="card-header">
-          <h3>Summary</h3>
-          {% if existing_record %}
-          <span style="font-size:0.75rem;color:#aaa">
-            Updated {{ existing_record.updated_at|date:"g:i A" }}
-          </span>
-          {% endif %}
-        </div>
-        <div class="card-body" style="padding:0">
-          <div class="finance-summary-box">
+  {# ── Finance Entry ── #}
+  <form method="post" id="finance-form"
+        data-cash-sales="{{ cash_sales }}"
+        data-gcash-sales="{{ gcash_sales }}">
+    {% csrf_token %}
+    <input type="hidden" name="date" value="{{ selected_date|date:'Y-m-d' }}">
 
-            <div class="finance-summary-row">
-              <span>Previous COH</span>
-              <span>₱<span id="sum-prev-coh">{{ prev_coh_display|floatformat:2 }}</span></span>
-            </div>
-            <div class="finance-summary-row">
-              <span style="color:var(--green-success)">+ Cash Sales</span>
-              <span style="color:var(--green-success)">₱{{ cash_sales|floatformat:2 }}</span>
-            </div>
-            <div class="finance-summary-row">
-              <span style="color:#0d6efd">+ GCash Sales</span>
-              <span style="color:#0d6efd">₱<span id="sum-gcash-sales">{{ gcash_sales|floatformat:2 }}</span></span>
-            </div>
-            <div class="finance-summary-row total-row">
-              <span>Running Total</span>
-              <span>₱<span id="sum-running">{{ running_total|floatformat:2 }}</span></span>
-            </div>
-
-            <div style="margin:8px 0 4px;font-size:0.72rem;font-weight:700;color:var(--red-accent);text-transform:uppercase;letter-spacing:0.08em">Deductions</div>
-
-            <div class="finance-summary-row">
-              <span>− Expenses</span>
-              <span>₱<span id="sum-expenses">{{ existing_record.expenses|default:"0.00"|floatformat:2 }}</span></span>
-            </div>
-            <div class="finance-summary-row">
-              <span>− GCash</span>
-              <span>₱<span id="sum-gcash">{{ existing_record.gcash_payments|default:"0.00"|floatformat:2 }}</span></span>
-            </div>
-            <div class="finance-summary-row">
-              <span>− Coins</span>
-              <span>₱<span id="sum-coins">{{ existing_record.coins|default:"0.00"|floatformat:2 }}</span></span>
-            </div>
-            <div class="finance-summary-row">
-              <span>− Cash Advance</span>
-              <span>₱<span id="sum-ca">{{ existing_record.cash_advance|default:"0.00"|floatformat:2 }}</span></span>
-            </div>
-            <div class="finance-summary-row">
-              <span>− Floating</span>
-              <span>₱<span id="sum-floating">{{ existing_record.floating_cash|default:"0.00"|floatformat:2 }}</span></span>
-            </div>
-
-            <div class="finance-summary-row ending-row" id="ending-row">
-              <span style="font-size:0.85rem">ENDING COH</span>
-              <span class="finance-ending-value" id="sum-ending">
-                ₱<span id="sum-ending-value">0.00</span>
+    {# ── Verification Status ── #}
+    {% if existing_record %}
+      {% if not existing_record.inputs_verified %}
+      <section class="finance-status-card finance-status-card--warning" aria-label="Verification status">
+        <div class="finance-status-main">
+          <div class="finance-status-icon" aria-hidden="true">
+            <i data-lucide="triangle-alert" class="status-icon"></i>
+          </div>
+          <div class="finance-status-copy">
+            <div class="finance-status-title-row">
+              <h2>Verification Required</h2>
+              <span class="finance-badge finance-badge--unverified">
+                <i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i> Unverified
               </span>
             </div>
+            <p>
+              {% if existing_record.is_auto_generated %}
+              This record is auto-generated and requires cashier verification.
+              {% else %}
+              This record has unverified amounts and requires cashier verification.
+              {% endif %}
+              One or more amounts are <strong>not verified</strong>
+              (not treated as zero). Some amounts still need to be reviewed and
+              confirmed. Enter the missing amounts and save to verify this record.
+            </p>
+          </div>
+        </div>
+        <div class="finance-status-meta">
+          <div class="finance-status-meta-item">
+            <span>Record status</span>
+            <strong>{% if existing_record.is_auto_generated %}Auto-generated{% else %}Saved{% endif %}</strong>
+          </div>
+          <div class="finance-status-meta-item">
+            <span>Prepared by</span>
+            <strong>{{ existing_record.prepared_by.username|default:"—" }}</strong>
+          </div>
+          <div class="finance-status-meta-item">
+            <span>Verification status</span>
+            <strong>Unverified</strong>
+          </div>
+          <div class="finance-status-meta-item">
+            <span>Review warnings</span>
+            <strong>{% if previous_mismatch_warning %}Mismatch detected{% else %}Unverified amounts{% endif %}</strong>
+          </div>
+        </div>
+      </section>
+      {% else %}
+      <section class="finance-status-card finance-status-card--verified" aria-label="Verification status">
+        <div class="finance-status-main">
+          <div class="finance-status-icon" aria-hidden="true">
+            <i data-lucide="shield-check" class="status-icon"></i>
+          </div>
+          <div class="finance-status-copy">
+            <div class="finance-status-title-row">
+              <h2>Record Verified</h2>
+              <span class="finance-badge finance-badge--verified">✓ Saved</span>
+            </div>
+            <p>All required amounts in this record are verified and confirmed.</p>
+          </div>
+        </div>
+        <div class="finance-status-meta">
+          <div class="finance-status-meta-item">
+            <span>Record status</span>
+            <strong>Saved</strong>
+          </div>
+          <div class="finance-status-meta-item">
+            <span>Prepared by</span>
+            <strong>{{ existing_record.prepared_by.username|default:"—" }}</strong>
+          </div>
+          <div class="finance-status-meta-item">
+            <span>Verification status</span>
+            <strong>Verified</strong>
+          </div>
+          <div class="finance-status-meta-item">
+            <span>Review warnings</span>
+            <strong>{% if previous_mismatch_warning %}Mismatch detected{% else %}None{% endif %}</strong>
+          </div>
+        </div>
+      </section>
+      {% endif %}
+    {% else %}
+      <section class="finance-status-card finance-status-card--neutral" aria-label="Verification status">
+        <div class="finance-status-main">
+          <div class="finance-status-icon" aria-hidden="true">
+            <i data-lucide="clipboard-list" class="status-icon"></i>
+          </div>
+          <div class="finance-status-copy">
+            <div class="finance-status-title-row">
+              <h2>New Daily Record</h2>
+              <span class="finance-badge finance-badge--neutral">Not saved yet</span>
+            </div>
+            <p>Enter the counted amounts for {{ selected_date|date:"F j, Y" }} and save to verify this day.</p>
+          </div>
+        </div>
+        <div class="finance-status-meta">
+          <div class="finance-status-meta-item">
+            <span>Record status</span>
+            <strong>New record</strong>
+          </div>
+          <div class="finance-status-meta-item">
+            <span>Prepared by</span>
+            <strong>Not saved yet</strong>
+          </div>
+          <div class="finance-status-meta-item">
+            <span>Verification status</span>
+            <strong>Not saved yet</strong>
+          </div>
+          <div class="finance-status-meta-item">
+            <span>Review warnings</span>
+            <strong>{% if previous_mismatch_warning %}Mismatch detected{% else %}None{% endif %}</strong>
+          </div>
+        </div>
+      </section>
+    {% endif %}
 
-            <div id="negative-warning" style="display:none;color:var(--red-accent);font-size:0.8rem;margin-top:8px;text-align:center">
-              <i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i> Ending COH is negative. Please review.
+    {% if previous_mismatch_warning %}
+    <div class="finance-mismatch-alert" role="alert">
+      <i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i>
+      <div>
+        <strong>Previous Retained Coins needs attention.</strong>
+        <p>{{ previous_mismatch_warning }} The stored snapshot is not changed automatically. Review the amount and save a correction if needed.</p>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="finance-form-grid">
+
+      {# ── LEFT: Cashier Inputs ── #}
+      <div class="finance-entry-column">
+        <div class="card finance-entry-card">
+          <div class="card-header finance-card-header">
+            <div>
+              <h3>Cash Reconciliation</h3>
+              <p class="finance-card-subtitle">{{ selected_date|date:"F j, Y" }}</p>
+            </div>
+            {% if existing_record %}
+              {% if not existing_record.inputs_verified %}
+              <span class="finance-badge finance-badge--unverified">
+                <i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i> Unverified
+              </span>
+              {% else %}
+              <span class="finance-badge finance-badge--verified">✓ Saved</span>
+              {% endif %}
+            {% endif %}
+          </div>
+          <div class="card-body finance-entry-body">
+
+            {% if form.non_field_errors %}
+            <div role="alert" class="finance-error-banner">
+              <i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i>
+              <span>{{ form.non_field_errors.0 }}</span>
+            </div>
+            {% endif %}
+            {% if form.date.errors %}
+            <div role="alert" class="finance-error-banner">
+              <i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i>
+              <span>{{ form.date.errors.0 }}</span>
+            </div>
+            {% endif %}
+
+            {# Opening cash group #}
+            <section class="finance-form-section">
+              <div class="finance-section-heading">
+                <h4>Opening Cash</h4>
+                <p>Starting cash available before sales.</p>
+              </div>
+              <div class="finance-field-grid">
+                <div class="form-group finance-field">
+                  <label class="form-label" for="{{ form.previous_retained_coins.id_for_label }}">Previous Retained Coins</label>
+                  {{ form.previous_retained_coins }}
+                  {% if form.previous_retained_coins.errors %}
+                  <small class="finance-field-error" role="alert">{{ form.previous_retained_coins.errors.0 }}</small>
+                  {% endif %}
+                  {% if previous_retained_is_verified %}
+                    <div class="finance-source-label">✓ {{ previous_retained_source }}</div>
+                  {% else %}
+                    <div class="finance-warning-label"><i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i> {{ previous_retained_source }} — type the counted amount to verify.</div>
+                  {% endif %}
+                  <div class="finance-field-help">Cash left in the drawer from the previous day. You can correct the suggested amount before saving.</div>
+                </div>
+
+                <div class="form-group finance-field">
+                  <label class="form-label" for="{{ form.additional_starting_cash.id_for_label }}">Additional Starting Cash</label>
+                  {{ form.additional_starting_cash }}
+                  {% if form.additional_starting_cash.errors %}
+                  <small class="finance-field-error" role="alert">{{ form.additional_starting_cash.errors.0 }}</small>
+                  {% endif %}
+                  <div class="finance-field-help">Starting cash provided by the owner for this shift. This is not sales.</div>
+                </div>
+
+                <div class="form-group finance-field finance-field--wide">
+                  <label class="form-label">Opening COH</label>
+                  <div class="finance-coh-display finance-coh-display--result">
+                    <span class="{% if opening_coh is None %}is-pending{% endif %}" id="opening-value">{% if opening_coh is not None %}₱{{ opening_coh|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                  </div>
+                  <div class="finance-field-help">Previous Retained Coins + Additional Starting Cash</div>
+                </div>
+              </div>
+            </section>
+
+            {# Sales group #}
+            <section class="finance-form-section">
+              <div class="finance-section-heading">
+                <h4>Sales</h4>
+                <p>Totals from completed paid orders for this date.</p>
+              </div>
+              <div class="finance-field-grid">
+                <div class="form-group finance-field">
+                  <label class="form-label">Cash Sales</label>
+                  <div class="finance-coh-display finance-coh-display--sales">
+                    ₱{{ cash_sales|floatformat:2 }}
+                    <span class="finance-count-note">({{ order_count }} cash order{{ order_count|pluralize }})</span>
+                  </div>
+                  <div class="finance-field-help finance-field-help--green">Physical cash received. Included in Physical Cash Available.</div>
+                </div>
+
+                <div class="form-group finance-field">
+                  <label class="form-label">GCash Sales</label>
+                  <div class="finance-coh-display finance-coh-display--gcash">
+                    ₱{{ gcash_sales|floatformat:2 }}
+                    <span class="finance-count-note">({{ gcash_order_count }} GCash order{{ gcash_order_count|pluralize }})</span>
+                  </div>
+                  <div class="finance-field-help finance-field-help--blue">
+                    <i data-lucide="smartphone" class="status-icon" aria-hidden="true"></i> Goes directly to the owner's GCash account. Not included in physical cash.
+                  </div>
+                </div>
+
+                <div class="form-group finance-field">
+                  <label class="form-label">Total Sales</label>
+                  <div class="finance-coh-display">
+                    <span id="total-sales-value">₱{{ total_sales|floatformat:2 }}</span>
+                  </div>
+                  <div class="finance-field-help">Cash Sales + GCash Sales</div>
+                </div>
+
+                <div class="form-group finance-field">
+                  <label class="form-label">Physical Cash Available</label>
+                  <div class="finance-coh-display finance-coh-display--result">
+                    <span class="{% if physical_cash_available is None %}is-pending{% endif %}" id="physical-value">{% if physical_cash_available is not None %}₱{{ physical_cash_available|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                  </div>
+                  <div class="finance-field-help">Opening COH + Cash Sales</div>
+                  <div class="finance-refresh-row">
+                    <a href="?date={{ selected_date|date:'Y-m-d' }}" class="finance-refresh-link">↺ Refresh sales</a>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {# Deductions group #}
+            <section class="finance-form-section finance-form-section--last">
+              <div class="finance-section-heading">
+                <h4>Deductions</h4>
+                <p>Cash removed from the physical drawer during the shift.</p>
+              </div>
+              <div class="finance-field-grid">
+                <div class="form-group finance-field finance-field--wide">
+                  <label class="form-label" for="{{ form.expenses.id_for_label }}">Expenses</label>
+                  {{ form.expenses }}
+                  {% if form.expenses.errors %}
+                  <small class="finance-field-error" role="alert">{{ form.expenses.errors.0 }}</small>
+                  {% endif %}
+                  <div class="finance-field-help">Cash spent during the shift. Add a short note about what it was for.</div>
+                  <div class="finance-notes-field">
+                    <label class="form-label finance-notes-label" for="{{ form.expenses_notes.id_for_label }}">Expenses Notes</label>
+                    {{ form.expenses_notes }}
+                    {% if form.expenses_notes.errors %}
+                    <small class="finance-field-error" role="alert">{{ form.expenses_notes.errors.0 }}</small>
+                    {% endif %}
+                  </div>
+                </div>
+
+                <div class="form-group finance-field">
+                  <label class="form-label" for="{{ form.cash_advance.id_for_label }}">Cash Advance</label>
+                  {{ form.cash_advance }}
+                  {% if form.cash_advance.errors %}
+                  <small class="finance-field-error" role="alert">{{ form.cash_advance.errors.0 }}</small>
+                  {% endif %}
+                  <div class="finance-field-help">Cash released to staff as an advance. Deducted from physical cash.</div>
+                </div>
+
+                <div class="form-group finance-field">
+                  <label class="form-label" for="{{ form.floating_cash.id_for_label }}">Floating Cash</label>
+                  {{ form.floating_cash }}
+                  {% if form.floating_cash.errors %}
+                  <small class="finance-field-error" role="alert">{{ form.floating_cash.errors.0 }}</small>
+                  {% endif %}
+                  <div class="finance-field-help">Cash kept aside for change or petty use. Deducted from physical cash.</div>
+                </div>
+
+                <div class="form-group finance-field finance-field--wide">
+                  <label class="form-label" for="{{ form.retained_coins.id_for_label }}">Retained Coins</label>
+                  {{ form.retained_coins }}
+                  {% if form.retained_coins.errors %}
+                  <small class="finance-field-error" role="alert">{{ form.retained_coins.errors.0 }}</small>
+                  {% endif %}
+                  <div class="finance-field-help">Coins kept for the next shift's Opening COH. Coins given to the owner are part of Cash Remitted to Owner.</div>
+                </div>
+              </div>
+            </section>
+
+            <button type="submit" class="btn btn-caramel btn-block btn-lg finance-save-btn">
+              <i data-lucide="save" class="btn-icon" aria-hidden="true"></i> Save Finance Record
+            </button>
+
+          </div>
+        </div>
+      </div>
+
+      {# ── RIGHT: Daily Summary ── #}
+      <div class="finance-summary-column">
+        <div class="card finance-summary-card">
+          <div class="card-header finance-card-header">
+            <div>
+              <h3>Daily Summary</h3>
+              <p class="finance-card-subtitle">{{ selected_date|date:"F j, Y" }}</p>
+            </div>
+            {% if existing_record %}
+            <span class="finance-updated-note">Updated {{ existing_record.updated_at|date:"g:i A" }}</span>
+            {% endif %}
+          </div>
+          <div class="card-body finance-summary-body">
+            <div class="finance-summary-box">
+
+              <div class="finance-summary-section">
+                <div class="finance-summary-heading">Opening</div>
+                <div class="finance-summary-row">
+                  <span>Previous Retained Coins</span>
+                  <span class="finance-summary-amount{% if prev_retained_display is None %} is-pending{% endif %}" id="sum-prev-retained">{% if prev_retained_display is not None %}₱{{ prev_retained_display|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                </div>
+                <div class="finance-summary-row">
+                  <span>+ Additional Starting Cash</span>
+                  <span class="finance-summary-amount{% if additional_starting_cash_display is None %} is-pending{% endif %}" id="sum-addl">{% if additional_starting_cash_display is not None %}₱{{ additional_starting_cash_display|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                </div>
+                <div class="finance-summary-row total-row">
+                  <span>= Opening COH</span>
+                  <span class="finance-summary-amount{% if opening_coh is None %} is-pending{% endif %}" id="sum-opening">{% if opening_coh is not None %}₱{{ opening_coh|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                </div>
+              </div>
+
+              <div class="finance-summary-section">
+                <div class="finance-summary-heading">Sales</div>
+                <div class="finance-summary-row">
+                  <span class="finance-summary-label--sales">+ Cash Sales</span>
+                  <span class="finance-summary-amount finance-summary-amount--sales">₱{{ cash_sales|floatformat:2 }}</span>
+                </div>
+                <div class="finance-summary-row">
+                  <span class="finance-summary-label--gcash">GCash Sales</span>
+                  <span class="finance-summary-amount">₱{{ gcash_sales|floatformat:2 }}</span>
+                </div>
+                <div class="finance-gcash-note">Goes directly to the owner's GCash account. Not included in physical cash.</div>
+                <div class="finance-summary-row total-row">
+                  <span>= Total Sales</span>
+                  <span class="finance-summary-amount" id="sum-total-sales">₱{{ total_sales|floatformat:2 }}</span>
+                </div>
+              </div>
+
+              <div class="finance-summary-section">
+                <div class="finance-summary-heading">Physical Cash</div>
+                <div class="finance-summary-row total-row finance-summary-row--physical">
+                  <span>Physical Cash Available</span>
+                  <span class="finance-summary-amount{% if physical_cash_available is None %} is-pending{% endif %}" id="sum-physical">{% if physical_cash_available is not None %}₱{{ physical_cash_available|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                </div>
+              </div>
+
+              <div class="finance-summary-section">
+                <div class="finance-summary-heading finance-summary-heading--deductions">Deductions</div>
+                <div class="finance-summary-row">
+                  <span>− Expenses</span>
+                  <span class="finance-summary-amount{% if expenses_display is None %} is-pending{% endif %}" id="sum-expenses">{% if expenses_display is not None %}₱{{ expenses_display|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                </div>
+                <div class="finance-summary-row">
+                  <span>− Cash Advance</span>
+                  <span class="finance-summary-amount{% if cash_advance_display is None %} is-pending{% endif %}" id="sum-ca">{% if cash_advance_display is not None %}₱{{ cash_advance_display|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                </div>
+                <div class="finance-summary-row">
+                  <span>− Floating Cash</span>
+                  <span class="finance-summary-amount{% if floating_cash_display is None %} is-pending{% endif %}" id="sum-floating">{% if floating_cash_display is not None %}₱{{ floating_cash_display|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                </div>
+                <div class="finance-summary-row">
+                  <span>− Retained Coins</span>
+                  <span class="finance-summary-amount{% if retained_coins_display is None %} is-pending{% endif %}" id="sum-retained">{% if retained_coins_display is not None %}₱{{ retained_coins_display|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                </div>
+                <div class="finance-summary-row">
+                  <span>− Additional Starting Cash</span>
+                  <span class="finance-summary-amount{% if additional_starting_cash_display is None %} is-pending{% endif %}" id="sum-addl-deduction">{% if additional_starting_cash_display is not None %}₱{{ additional_starting_cash_display|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                </div>
+              </div>
+
+              <div class="finance-summary-final">
+                <div class="finance-summary-final-label">Final Result</div>
+                <div class="finance-summary-row ending-row" id="remitted-row">
+                  <span class="finance-ending-label">CASH REMITTED TO OWNER</span>
+                  <span class="finance-ending-value" id="sum-remitted">
+                    <span class="{% if cash_remitted_to_owner is None %}is-pending{% endif %}" id="sum-remitted-value">{% if cash_remitted_to_owner is not None %}₱{{ cash_remitted_to_owner|floatformat:2 }}{% else %}Pending verification{% endif %}</span>
+                  </span>
+                </div>
+                <div id="negative-warning" class="finance-negative-warning" style="display:none">
+                  <i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i>
+                  Cash remitted to owner is negative. Please review.
+                </div>
+              </div>
+
             </div>
 
-          </div>
-
-          {% if existing_record %}
-          <div style="padding:16px;border-top:1px solid var(--cream)">
-            <a href="{% url 'finance:print' existing_record.pk %}" target="_blank"
-               class="btn btn-outline btn-block btn-sm"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i> Print Report</a>
-          </div>
-          {% endif %}
-
-        </div>
-      </div>
-    </div>
-
-  </div><!-- /.finance-form-grid -->
-</form>
-
-{# ── SECTION 3: Finance History ── #}
-<div class="card" style="margin-top:28px">
-  <div class="card-header">
-    <h3>Finance History</h3>
-    <a href="{% url 'finance:history' %}" class="btn btn-sm btn-outline">View All</a>
-  </div>
-
-  {# Desktop table #}
-  <div class="table-wrapper finance-history-table-wrapper">
-    <table>
-      <thead>
-        <tr>
-          <th data-role="primary">Date</th>
-          <th data-role="secondary">Prev COH</th>
-          <th data-role="secondary">Cash Sales</th>
-          <th data-role="secondary">Expenses</th>
-          <th data-role="secondary">GCash</th>
-          <th data-role="secondary">Coins</th>
-          <th data-role="secondary">Cash Adv</th>
-          <th data-role="secondary">Floating</th>
-          <th data-role="amount">Ending COH</th>
-          <th data-role="secondary">By</th>
-          <th data-role="actions">Action</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for rec in finance_history %}
-        <tr {% if rec.is_auto_generated %}style="background:rgba(255,140,0,0.05)"{% endif %}>
-          <td style="font-weight:600;white-space:nowrap">
-            {{ rec.date }}
-            {% if rec.is_auto_generated %}
-            <span style="display:inline-block;font-size:0.65rem;font-weight:700;color:#b36200;background:rgba(255,140,0,0.15);border:1px solid rgba(255,140,0,0.35);border-radius:4px;padding:1px 5px;margin-left:4px;vertical-align:middle">AUTO</span>
-            {% endif %}
-          </td>
-          <td>₱{{ rec.previous_coh|floatformat:2 }}</td>
-          <td style="color:var(--green-success)">₱{{ rec.annotated_cash_sales|default:"0.00"|floatformat:2 }}</td>
-          <td>₱{{ rec.expenses|floatformat:2 }}</td>
-          <td>₱{{ rec.gcash_payments|floatformat:2 }}</td>
-          <td>₱{{ rec.coins|floatformat:2 }}</td>
-          <td>₱{{ rec.cash_advance|floatformat:2 }}</td>
-          <td>₱{{ rec.floating_cash|floatformat:2 }}</td>
-          <td style="font-weight:700;color:var(--caramel)">
-            {% with ec=rec.annotated_ending_coh %}
-            <span {% if ec < 0 %}style="color:var(--red-accent)"{% endif %}>
-              ₱{{ ec|floatformat:2 }}
-            </span>
-            {% endwith %}
-          </td>
-          <td style="font-size:0.8rem;color:#aaa">{{ rec.prepared_by.username|default:"—" }}</td>
-          <td>
-            <a href="{% url 'finance:print' rec.pk %}" target="_blank" class="btn btn-sm btn-outline"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
-            <a href="?date={{ rec.date|date:'Y-m-d' }}" class="btn btn-sm btn-outline">Edit</a>
-          </td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="11" style="text-align:center;padding:32px;color:#aaa">No finance records yet.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-
-  {# Mobile cards #}
-  <div class="finance-history-card">
-    {% for rec in finance_history %}
-    <div style="padding:14px 16px;border-bottom:1px solid var(--cream){% if rec.is_auto_generated %};background:rgba(255,140,0,0.05){% endif %}">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px">
-        <div>
-          <div style="font-weight:700;font-size:0.95rem">
-            {{ rec.date }}
-            {% if rec.is_auto_generated %}
-            <span style="display:inline-block;font-size:0.65rem;font-weight:700;color:#b36200;background:rgba(255,140,0,0.15);border:1px solid rgba(255,140,0,0.35);border-radius:4px;padding:1px 5px;margin-left:4px;vertical-align:middle">AUTO</span>
+            {% if existing_record %}
+            <div class="finance-print-action">
+              <a href="{% url 'finance:print' existing_record.pk %}" target="_blank"
+                 class="btn btn-outline btn-block btn-sm">
+                <i data-lucide="printer" class="btn-icon" aria-hidden="true"></i> Print Report
+              </a>
+            </div>
             {% endif %}
           </div>
-          <div style="font-size:0.75rem;color:#aaa;margin-top:2px">
-            Cash Sales ₱{{ rec.annotated_cash_sales|default:"0.00"|floatformat:2 }}
-            &nbsp;·&nbsp;
-            Expenses ₱{{ rec.expenses|floatformat:2 }}
-          </div>
-        </div>
-        <div style="text-align:right">
-          <div style="font-family:'Playfair Display',serif;font-weight:700;font-size:1.1rem;
-            {% if rec.annotated_ending_coh < 0 %}color:var(--red-accent){% else %}color:var(--caramel){% endif %}">
-            ₱{{ rec.annotated_ending_coh|floatformat:2 }}
-          </div>
-          <div style="font-size:0.7rem;color:#aaa">Ending COH</div>
         </div>
       </div>
-      <div style="display:flex;gap:8px">
-        <a href="?date={{ rec.date|date:'Y-m-d' }}" class="btn btn-sm btn-outline" style="flex:1;justify-content:center">Edit</a>
-        <a href="{% url 'finance:print' rec.pk %}" target="_blank" class="btn btn-sm btn-outline"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
+
+    </div><!-- /.finance-form-grid -->
+  </form>
+
+  {# ── Finance History Preview ── #}
+  <div class="card finance-history-card-container">
+    <div class="card-header finance-card-header">
+      <div>
+        <h3>Recent Finance History</h3>
+        <p class="finance-card-subtitle">Latest daily reconciliation records</p>
       </div>
+      <a href="{% url 'finance:history' %}" class="btn btn-sm btn-outline">View All</a>
     </div>
-    {% empty %}
-    <div class="empty-state" style="padding:40px"><div class="empty-icon"><i data-lucide="wallet" class="action-icon" aria-hidden="true"></i></div><p>No finance records yet.</p></div>
-    {% endfor %}
+
+    <div class="table-wrapper finance-history-table-wrapper">
+      <table class="finance-table">
+        <thead>
+          <tr>
+            <th data-role="primary">Date</th>
+            <th data-role="secondary">Prev Retained</th>
+            <th data-role="secondary">Addl Start</th>
+            <th data-role="secondary">Cash Sales</th>
+            <th data-role="secondary">GCash Sales</th>
+            <th data-role="secondary">Expenses</th>
+            <th data-role="secondary">Cash Adv</th>
+            <th data-role="secondary">Floating</th>
+            <th data-role="secondary">Retained</th>
+            <th data-role="amount">Remitted</th>
+            <th data-role="secondary">By</th>
+            <th data-role="actions">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for rec in finance_history %}
+          <tr class="{% if not rec.inputs_verified %}finance-row--unverified{% endif %}">
+            <td class="finance-cell-date">
+              {{ rec.date }}
+              {% if not rec.inputs_verified %}
+              <span class="finance-badge finance-badge--unverified finance-badge--compact">UNVERIFIED</span>
+              {% endif %}
+            </td>
+            <td class="finance-cell-amount">{% if rec.previous_retained_coins is not None %}₱{{ rec.previous_retained_coins|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+            <td class="finance-cell-amount">{% if rec.additional_starting_cash is not None %}₱{{ rec.additional_starting_cash|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+            <td class="finance-cell-amount finance-cell-sales">₱{{ rec.annotated_cash_sales|default:"0.00"|floatformat:2 }}</td>
+            <td class="finance-cell-amount">₱{{ rec.annotated_gcash_sales|default:"0.00"|floatformat:2 }}</td>
+            <td class="finance-cell-amount">{% if rec.expenses is not None %}₱{{ rec.expenses|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+            <td class="finance-cell-amount">{% if rec.cash_advance is not None %}₱{{ rec.cash_advance|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+            <td class="finance-cell-amount">{% if rec.floating_cash is not None %}₱{{ rec.floating_cash|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+            <td class="finance-cell-amount">{% if rec.retained_coins is not None %}₱{{ rec.retained_coins|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+            <td class="finance-cell-amount finance-cell-remitted">
+              {% if rec.annotated_cash_remitted is not None %}
+              <span {% if rec.annotated_cash_remitted < 0 %}class="finance-amount-negative"{% endif %}>
+                ₱{{ rec.annotated_cash_remitted|floatformat:2 }}
+              </span>
+              {% else %}
+              <span class="finance-pending-text">Pending verification</span>
+              {% endif %}
+            </td>
+            <td class="finance-cell-by">{{ rec.prepared_by.username|default:"—" }}</td>
+            <td class="finance-cell-actions">
+              <a href="{% url 'finance:print' rec.pk %}" target="_blank" class="btn btn-sm btn-outline" aria-label="Print finance record for {{ rec.date }}"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
+              <a href="?date={{ rec.date|date:'Y-m-d' }}" class="btn btn-sm btn-outline">Edit</a>
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="12" class="finance-empty-cell">No finance records yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {# Mobile cards #}
+    <div class="finance-history-card">
+      {% for rec in finance_history %}
+      <div class="finance-history-mobile-item{% if not rec.inputs_verified %} finance-history-mobile-item--unverified{% endif %}">
+        <div class="finance-history-mobile-head">
+          <div>
+            <div class="finance-history-mobile-date">
+              {{ rec.date }}
+              {% if not rec.inputs_verified %}
+              <span class="finance-badge finance-badge--unverified finance-badge--compact">UNVERIFIED</span>
+              {% endif %}
+            </div>
+            <div class="finance-history-mobile-meta">
+              Cash Sales ₱{{ rec.annotated_cash_sales|default:"0.00"|floatformat:2 }}
+              &nbsp;·&nbsp;
+              Expenses {% if rec.expenses is not None %}₱{{ rec.expenses|floatformat:2 }}{% else %}Pending{% endif %}
+            </div>
+          </div>
+          <div class="finance-history-mobile-remitted">
+            <div class="finance-history-mobile-amount{% if rec.annotated_cash_remitted is not None and rec.annotated_cash_remitted < 0 %} finance-amount-negative{% endif %}">
+              {% if rec.annotated_cash_remitted is not None %}₱{{ rec.annotated_cash_remitted|floatformat:2 }}{% else %}Pending{% endif %}
+            </div>
+            <div class="finance-history-mobile-label">Cash Remitted</div>
+          </div>
+        </div>
+        <div class="finance-history-mobile-actions">
+          <a href="?date={{ rec.date|date:'Y-m-d' }}" class="btn btn-sm btn-outline">Edit</a>
+          <a href="{% url 'finance:print' rec.pk %}" target="_blank" class="btn btn-sm btn-outline" aria-label="Print finance record for {{ rec.date }}"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
+        </div>
+      </div>
+      {% empty %}
+      <div class="empty-state finance-history-empty"><div class="empty-icon"><i data-lucide="wallet" class="action-icon" aria-hidden="true"></i></div><p>No finance records yet.</p></div>
+      {% endfor %}
+    </div>
   </div>
 
-</div>
+</div><!-- /.finance-page -->
 {% endblock %}
 
 {% block extra_js %}
 <script>
 (function() {
-  const form      = document.getElementById('finance-form');
+  const form = document.getElementById('finance-form');
   if (!form) return;
 
-  const prevCoh   = parseFloat(form.dataset.previousCoh) || 0;
-  const cashSales = parseFloat(form.dataset.cashSales)   || 0;
-  const gcashSalesData = parseFloat(form.dataset.gcashSales) || 0;
+  const cashSales  = parseFloat(form.dataset.cashSales)  || 0;
+  const gcashSales = parseFloat(form.dataset.gcashSales) || 0;
 
-  // Summary span refs
-  const sumPrevCoh    = document.getElementById('sum-prev-coh');
-  const sumRunning    = document.getElementById('sum-running');
-  const sumGcashSales = document.getElementById('sum-gcash-sales');
-  const rtDisplay     = document.getElementById('rt-value');
-  const sumExpenses = document.getElementById('sum-expenses');
-  const sumGcash    = document.getElementById('sum-gcash');
-  const sumCoins    = document.getElementById('sum-coins');
-  const sumCa       = document.getElementById('sum-ca');
-  const sumFloating = document.getElementById('sum-floating');
-  const sumEndingVal= document.getElementById('sum-ending-value');
-  const endingRow   = document.getElementById('ending-row');
-  const endingSpan  = document.getElementById('sum-ending');
-  const negWarn     = document.getElementById('negative-warning');
+  const el = {
+    openingValue:     document.getElementById('opening-value'),
+    totalSalesValue:  document.getElementById('total-sales-value'),
+    physicalValue:    document.getElementById('physical-value'),
+    sumPrev:          document.getElementById('sum-prev-retained'),
+    sumAddl:          document.getElementById('sum-addl'),
+    sumOpening:       document.getElementById('sum-opening'),
+    sumTotalSales:    document.getElementById('sum-total-sales'),
+    sumPhysical:      document.getElementById('sum-physical'),
+    sumExpenses:      document.getElementById('sum-expenses'),
+    sumCa:            document.getElementById('sum-ca'),
+    sumFloating:      document.getElementById('sum-floating'),
+    sumRetained:      document.getElementById('sum-retained'),
+    sumAddlDeduction: document.getElementById('sum-addl-deduction'),
+    sumRemittedValue: document.getElementById('sum-remitted-value'),
+    remittedRow:      document.getElementById('remitted-row'),
+    remittedSpan:     document.getElementById('sum-remitted'),
+    negWarn:          document.getElementById('negative-warning'),
+  };
+
+  function rawValue(selector) {
+    const input = document.querySelector(selector);
+    if (!input) return null;
+    const text = String(input.value == null ? '' : input.value).trim();
+    if (text === '') return null;
+    const n = parseFloat(text);
+    return isNaN(n) ? null : n;
+  }
 
   function fmt(n) { return n.toFixed(2); }
 
-  function recompute() {
-    const expenses  = parseFloat(document.querySelector('[name=expenses]')?.value)       || 0;
-    const gcash     = parseFloat(document.querySelector('[name=gcash_payments]')?.value) || 0;
-    const coins     = parseFloat(document.querySelector('[name=coins]')?.value)           || 0;
-    const ca        = parseFloat(document.querySelector('[name=cash_advance]')?.value)    || 0;
-    const floating  = parseFloat(document.querySelector('[name=floating_cash]')?.value)   || 0;
-    const pcohInput = document.querySelector('[name=previous_coh]');
-    const pcoh      = pcohInput ? (parseFloat(pcohInput.value) || 0) : prevCoh;
-
-    const rt        = pcoh + cashSales + gcashSalesData;
-    const deductions= expenses + gcash + coins + ca + floating;
-    const ending    = rt - deductions;
-
-    if (sumPrevCoh)    sumPrevCoh.textContent    = fmt(pcoh);
-    if (sumGcashSales) sumGcashSales.textContent = fmt(gcashSalesData);
-    if (sumRunning)    sumRunning.textContent     = fmt(rt);
-    if (rtDisplay)     rtDisplay.textContent      = fmt(rt);
-    if (sumExpenses)  sumExpenses.textContent   = fmt(expenses);
-    if (sumGcash)     sumGcash.textContent      = fmt(gcash);
-    if (sumCoins)     sumCoins.textContent      = fmt(coins);
-    if (sumCa)        sumCa.textContent         = fmt(ca);
-    if (sumFloating)  sumFloating.textContent   = fmt(floating);
-    if (sumEndingVal) sumEndingVal.textContent  = fmt(ending);
-
-    if (ending < 0) {
-      endingRow  && endingRow.classList.add('negative');
-      endingSpan && endingSpan.classList.add('negative');
-      negWarn    && (negWarn.style.display = 'block');
-    } else {
-      endingRow  && endingRow.classList.remove('negative');
-      endingSpan && endingSpan.classList.remove('negative');
-      negWarn    && (negWarn.style.display = 'none');
-    }
+  function money(n, pending) {
+    return n === null ? pending : '₱' + fmt(n);
   }
 
-  // Listen on all deduction + prev_coh inputs
-  ['[name=expenses]','[name=gcash_payments]','[name=coins]',
-   '[name=cash_advance]','[name=floating_cash]','[name=previous_coh]',
+  function recompute() {
+    const prev     = rawValue('[name=previous_retained_coins]');
+    const addl     = rawValue('[name=additional_starting_cash]');
+    const expenses = rawValue('[name=expenses]');
+    const ca       = rawValue('[name=cash_advance]');
+    const floating = rawValue('[name=floating_cash]');
+    const retained = rawValue('[name=retained_coins]');
+
+    const opening = (prev === null || addl === null)
+      ? null
+      : prev + addl;
+    const physical = opening === null ? null : opening + cashSales;
+    const totalSales = cashSales + gcashSales;
+    const deductions = (
+      expenses === null || ca === null || floating === null || retained === null
+    ) ? null : expenses + ca + floating + retained;
+    const remitted = (opening === null || deductions === null)
+      ? null
+      : opening + cashSales - expenses - ca - floating - retained - addl;
+
+    const pending = 'Pending verification';
+
+    function setMoney(target, n) {
+      if (!target) return;
+      target.textContent = money(n, pending);
+      target.classList.toggle('is-pending', n === null);
+    }
+
+    setMoney(el.sumPrev, prev);
+    setMoney(el.sumAddl, addl);
+    setMoney(el.sumAddlDeduction, addl);
+    setMoney(el.openingValue, opening);
+    setMoney(el.sumOpening, opening);
+    if (el.totalSalesValue)  el.totalSalesValue.textContent = '₱' + fmt(totalSales);
+    if (el.sumTotalSales)    el.sumTotalSales.textContent = '₱' + fmt(totalSales);
+    setMoney(el.physicalValue, physical);
+    setMoney(el.sumPhysical, physical);
+    setMoney(el.sumExpenses, expenses);
+    setMoney(el.sumCa, ca);
+    setMoney(el.sumFloating, floating);
+    setMoney(el.sumRetained, retained);
+    setMoney(el.sumRemittedValue, remitted);
+
+    const isNegative = remitted !== null && remitted < 0;
+    if (el.remittedRow)  el.remittedRow.classList.toggle('negative', isNegative);
+    if (el.remittedSpan) el.remittedSpan.classList.toggle('negative', isNegative);
+    if (el.negWarn)      el.negWarn.style.display = isNegative ? 'flex' : 'none';
+  }
+
+  ['[name=previous_retained_coins]', '[name=additional_starting_cash]',
+   '[name=expenses]', '[name=cash_advance]', '[name=floating_cash]',
+   '[name=retained_coins]',
   ].forEach(sel => {
-    const el = document.querySelector(sel);
-    if (el) el.addEventListener('input', recompute);
+    document.querySelectorAll(sel).forEach(input => {
+      input.addEventListener('input', recompute);
+    });
   });
 
   recompute();
 
-  // ── Double-click / rapid-resubmit protection ─────────────────────────────
-  // Disable the Save button the moment the form is submitted so a second click
-  // (double-click, slow network, impatient retry) cannot fire a second POST.
-  // The button is NOT re-enabled here — the page will reload via the server's
-  // PRG redirect, giving the button its normal enabled state again.
-  // If Django re-renders the page with form errors (no redirect), the page
-  // reloads from scratch so the button is naturally re-enabled.
+  // Double-click / rapid-resubmit protection.
   form.addEventListener('submit', function() {
     const btn = form.querySelector('button[type="submit"]');
     if (btn) {
@@ -425,34 +669,6 @@
       btn.textContent = '💾 Saving…';
     }
   });
-
-  // ── GCash suggestion via API ──────────────────────────────────────────────
-  const selectedDate = '{{ selected_date|date:"Y-m-d" }}';
-  const gcashSuggestionEl    = document.getElementById('gcash-suggestion');
-  const gcashSuggestionValue = document.getElementById('gcash-suggestion-value');
-  const gcashInput           = document.querySelector('[name=gcash_payments]');
-
-  if (gcashSuggestionEl && gcashSuggestionValue && gcashInput) {
-    // Fetch sales data including GCash
-    const cashSalesUrl = '{% url "finance:api_cash_sales" %}';
-    fetch(`${cashSalesUrl}?date=${selectedDate}`)
-      .then(r => r.json())
-      .then(data => {
-        if (data.gcash_sales && data.gcash_order_count > 0) {
-          gcashSuggestionValue.textContent = `₱${parseFloat(data.gcash_sales).toFixed(2)}`;
-          gcashSuggestionEl.style.display  = 'block';
-
-          // Click to fill in the suggested value
-          gcashSuggestionEl.addEventListener('click', function() {
-            gcashInput.value = parseFloat(data.gcash_sales).toFixed(2);
-            recompute();
-            gcashInput.focus();
-          });
-        }
-      })
-      .catch(() => {/* silently ignore — suggestion is optional */});
-  }
-
 })();
 </script>
 {% endblock %}

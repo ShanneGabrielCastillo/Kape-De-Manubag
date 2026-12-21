@@ -271,10 +271,11 @@ class FinanceAuditTests(TestCase):
     def _finance_data(self, **overrides):
         data = {
             'date': timezone.now().date().isoformat(),
-            'previous_coh': '1000.00',
+            'previous_retained_coins': '1000.00',
+            'additional_starting_cash': '0.00',
             'expenses': '0.00', 'expenses_notes': '',
-            'gcash_payments': '0.00', 'coins': '0.00',
             'cash_advance': '0.00', 'floating_cash': '0.00',
+            'retained_coins': '0.00',
         }
         data.update(overrides)
         return data

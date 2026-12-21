@@ -2505,7 +2505,8 @@
 @media (max-width: 430px) {
 
   .finance-source-label,
-  .finance-warning-label {
+  .finance-warning-label,
+  .finance-mismatch-warning {
     font-size: 0.72rem;
     word-break: break-word;
     overflow-wrap: anywhere;
@@ -3545,3 +3546,175 @@
 
 }
 /* END INVENTORY LOG PAGE — Desktop filter-bar single-row layout */
+
+   FINANCE UI REFINEMENT — RESPONSIVE
+   Layout refinements for desktop, laptop, tablet, and mobile Finance pages.
+   ========================================================================== */
+
+/* History filter labels are visible only in the stacked mobile layout. */
+@media (min-width: 576px) {
+  .fh-filter__form .finance-filter-label { display: none; }
+}
+
+/* Laptop and tablet: keep two balanced columns, protect summary width. */
+@media (max-width: 1200px) {
+  .finance-form-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(335px, 0.82fr);
+    gap: 20px;
+  }
+  .finance-entry-body { padding: 18px; }
+  .finance-card-header { padding: 14px 18px; }
+  .finance-summary-box { padding: 14px; }
+  .finance-field-grid { gap: 12px 14px; }
+  .finance-status-card { padding: 14px 16px; }
+  .finance-status-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Smaller tablet / split view: stack the entry form above the summary. */
+@media (max-width: 900px) {
+  .finance-form-grid { grid-template-columns: 1fr; }
+  .finance-summary-card { position: static; top: auto; }
+  .finance-summary-box { padding: 16px 18px 18px; }
+}
+
+/* Mobile header and form layout. */
+@media (max-width: 767.98px) {
+  .finance-page-header { align-items: flex-start; }
+  .finance-header-actions {
+    width: 100%;
+    align-items: stretch;
+  }
+  .finance-date-form {
+    flex: 1 1 220px;
+    min-width: 0;
+    padding-left: 10px;
+  }
+  .finance-date-input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  .finance-header-actions .finance-history-link {
+    flex: 0 0 auto;
+  }
+  .finance-card-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    padding: 14px 16px;
+  }
+  .finance-entry-body { padding: 16px; }
+  .finance-form-section { padding-bottom: 16px; margin-bottom: 16px; }
+  .finance-section-heading { margin-bottom: 10px; }
+  .finance-summary-final { padding: 13px 14px; }
+}
+
+@media (max-width: 640px) {
+  .finance-field-grid { grid-template-columns: 1fr; }
+  .finance-field--wide { grid-column: auto; }
+  .finance-header-actions { flex-direction: column; }
+  .finance-date-form { flex: 0 0 auto; width: 100%; }
+  .finance-header-actions .finance-history-link {
+    width: 100%;
+    justify-content: center;
+  }
+  .finance-status-card { padding: 13px 14px; }
+  .finance-status-main { gap: 10px; }
+  .finance-status-icon { width: 30px; height: 30px; font-size: 0.9rem; }
+  .finance-status-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+  }
+  .finance-summary-row { gap: 8px; }
+  .finance-summary-row > span:first-child { overflow-wrap: anywhere; }
+  .finance-summary-amount { font-size: 0.82rem; }
+  .finance-table tbody td { font-size: 0.78rem; }
+}
+
+@media (max-width: 430px) {
+  .finance-summary-meta { grid-template-columns: 1fr 1fr; }
+  .finance-ending-value { font-size: 1.18rem; }
+  .finance-summary-final .finance-summary-row.ending-row { gap: 3px; }
+  .finance-status-title-row { gap: 6px; }
+  .finance-status-title-row h2 { font-size: 0.9rem; }
+}
+
+/* History mobile cards refined status and metadata. */
+@media (max-width: 575.98px) {
+  .fh-card--unverified { background: rgba(230, 138, 0, 0.05); }
+  .fh-card__date {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .fh-card__prepared {
+    flex-basis: 100%;
+    font-size: 0.7rem;
+    font-weight: 500;
+    color: #857565;
+    margin-top: 2px;
+  }
+  .finance-history-filters { padding: 10px; }
+  .finance-filter-label { margin-bottom: 3px; }
+  .finance-history-list-card .fh-card { padding: 14px; }
+}
+
+/* Finance date controls: date input takes the free space, Go stays compact. */
+@media (max-width: 767.98px) {
+  .finance-page .finance-header-actions .finance-date-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .finance-page .finance-header-actions .finance-date-form .finance-date-label {
+    flex: 0 0 auto;
+  }
+  .finance-page .finance-header-actions .finance-date-form .finance-date-input {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 110px;
+    max-width: none;
+    min-height: 44px;
+    padding: 6px 8px;
+    font-size: 0.95rem;
+    box-sizing: border-box;
+  }
+  .finance-page .finance-header-actions .finance-date-form .btn[type="submit"] {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 52px;
+    min-height: 44px;
+    padding: 0 14px;
+    white-space: nowrap;
+  }
+}
+
+/* Full History button on mobile: compact row, no vertical flex stretch. */
+@media (max-width: 640px) {
+  .finance-page .finance-header-actions a.finance-history-link.btn {
+    flex: 0 0 auto;
+    align-self: stretch;
+    width: 100%;
+    height: 48px;
+    min-height: 48px;
+    max-height: 48px;
+    padding: 0 12px;
+    line-height: 1.2;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+/* Keep the print report usable when previewed on screen at tablet/mobile. */
+@media print {
+  .finance-page-header,
+  .finance-status-card,
+  .finance-mismatch-alert,
+  .finance-history-card-container,
+  .finance-print-action { break-inside: avoid; }
+}

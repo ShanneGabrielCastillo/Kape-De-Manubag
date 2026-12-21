@@ -2,152 +2,178 @@
 {% block page_title %}Finance History{% endblock %}
 
 {% block content %}
-<div class="page-header">
-  <div>
-    <h1 class="page-title">Finance History</h1>
-    <p class="page-subtitle">All daily cash reconciliation records</p>
+<div class="finance-page finance-history-page">
+  <div class="page-header finance-page-header">
+    <div class="finance-title-block">
+      <h1 class="page-title">Finance History</h1>
+      <p class="page-subtitle">All daily cash reconciliation records</p>
+    </div>
+    <div class="finance-header-actions">
+      <a href="{% url 'finance:index' %}" class="btn btn-primary">
+        <i data-lucide="arrow-left" class="btn-icon" aria-hidden="true"></i> Back to Finance
+      </a>
+    </div>
   </div>
-  <a href="{% url 'finance:index' %}" class="btn btn-primary">← Back to Finance</a>
-</div>
 
-{# Filter bar #}
-<div class="filter-bar finance-history-filters">
-  <form method="get" class="fh-filter__form">
-    <div class="fh-filter__search">
-      <input type="text" name="q" id="fh-search" value="{{ search }}"
-             placeholder="Search by date (YYYY-MM-DD)…"
-             class="form-control">
-    </div>
-    <div class="fh-filter__month">
-      <input type="month" name="month" id="fh-month" value="{{ month_filter }}" class="form-control">
-    </div>
-    <div class="fh-filter__buttons">
-      <button type="submit" class="btn btn-primary fh-filter__btn">Filter</button>
-      <a href="{% url 'finance:history' %}" class="btn btn-outline fh-filter__btn">Clear</a>
-    </div>
-  </form>
-</div>
+  {# Filter bar #}
+  <div class="filter-bar finance-history-filters">
+    <form method="get" class="fh-filter__form">
+      <div class="fh-filter__search">
+        <label for="fh-search" class="finance-filter-label">Search date</label>
+        <input type="text" name="q" id="fh-search" value="{{ search }}"
+               placeholder="Search by date (YYYY-MM-DD)…"
+               class="form-control">
+      </div>
+      <div class="fh-filter__month">
+        <label for="fh-month" class="finance-filter-label">Month</label>
+        <input type="month" name="month" id="fh-month" value="{{ month_filter }}" class="form-control">
+      </div>
+      <div class="fh-filter__buttons">
+        <button type="submit" class="btn btn-primary fh-filter__btn">Filter</button>
+        <a href="{% url 'finance:history' %}" class="btn btn-outline fh-filter__btn">Clear</a>
+      </div>
+    </form>
+  </div>
 
-<div id="results-region">
-{% if search or month_filter %}
-<div class="filter-chips" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;font-size:0.8rem">
-  {% if search %}
-  <span style="background:var(--cream);border:1px solid var(--caramel);color:var(--brown-mid);padding:3px 10px;border-radius:20px">
-    <i data-lucide="search" class="status-icon" aria-hidden="true"></i> &ldquo;{{search}}&rdquo;
-  </span>
-  {% endif %}
-  {% if month_filter %}
-  <span style="background:var(--cream);border:1px solid var(--caramel);color:var(--brown-mid);padding:3px 10px;border-radius:20px">
-    <i data-lucide="calendar" class="status-icon" aria-hidden="true"></i> {{month_filter}}
-  </span>
-  {% endif %}
-</div>
-{% endif %}
+  <div id="results-region">
+    {% if search or month_filter %}
+    <div class="filter-chips finance-filter-chips">
+      {% if search %}
+      <span class="finance-filter-chip">
+        <i data-lucide="search" class="status-icon" aria-hidden="true"></i> &ldquo;{{ search }}&rdquo;
+      </span>
+      {% endif %}
+      {% if month_filter %}
+      <span class="finance-filter-chip">
+        <i data-lucide="calendar" class="status-icon" aria-hidden="true"></i> {{ month_filter }}
+      </span>
+      {% endif %}
+    </div>
+    {% endif %}
 
-<div class="card">
-  <div class="table-wrapper finance-history-table-wrapper">
-    <table>
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Prev COH</th>
-          <th>Cash Sales</th>
-          <th>Expenses</th>
-          <th>GCash</th>
-          <th>Coins</th>
-          <th>Cash Adv</th>
-          <th>Floating</th>
-          <th>Ending COH</th>
-          <th>By</th>
-          <th>Action</th>
-        </tr>
-      </thead>
-      <tbody>
+    <div class="card finance-history-list-card">
+      <div class="table-wrapper finance-history-table-wrapper">
+        <table class="finance-table">
+          <thead>
+            <tr>
+              <th data-role="primary">Date</th>
+              <th data-role="secondary">Prev Retained</th>
+              <th data-role="secondary">Addl Start</th>
+              <th data-role="secondary">Cash Sales</th>
+              <th data-role="secondary">GCash Sales</th>
+              <th data-role="secondary">Expenses</th>
+              <th data-role="secondary">Cash Adv</th>
+              <th data-role="secondary">Floating</th>
+              <th data-role="secondary">Retained</th>
+              <th data-role="amount">Remitted</th>
+              <th data-role="secondary">By</th>
+              <th data-role="actions">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for rec in records %}
+            <tr class="{% if not rec.inputs_verified %}finance-row--unverified{% endif %}">
+              <td class="finance-cell-date">
+                {{ rec.date }}
+                {% if not rec.inputs_verified %}
+                <span class="finance-badge finance-badge--unverified finance-badge--compact">UNVERIFIED</span>
+                {% endif %}
+              </td>
+              <td class="finance-cell-amount">{% if rec.previous_retained_coins is not None %}₱{{ rec.previous_retained_coins|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+              <td class="finance-cell-amount">{% if rec.additional_starting_cash is not None %}₱{{ rec.additional_starting_cash|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+              <td class="finance-cell-amount finance-cell-sales">₱{{ rec.annotated_cash_sales|default:"0.00"|floatformat:2 }}</td>
+              <td class="finance-cell-amount">₱{{ rec.annotated_gcash_sales|default:"0.00"|floatformat:2 }}</td>
+              <td class="finance-cell-amount">{% if rec.expenses is not None %}₱{{ rec.expenses|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+              <td class="finance-cell-amount">{% if rec.cash_advance is not None %}₱{{ rec.cash_advance|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+              <td class="finance-cell-amount">{% if rec.floating_cash is not None %}₱{{ rec.floating_cash|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+              <td class="finance-cell-amount">{% if rec.retained_coins is not None %}₱{{ rec.retained_coins|floatformat:2 }}{% else %}<span class="finance-pending-text">Pending</span>{% endif %}</td>
+              <td class="finance-cell-amount finance-cell-remitted">
+                {% if rec.annotated_cash_remitted is not None %}
+                <span {% if rec.annotated_cash_remitted < 0 %}class="finance-amount-negative"{% endif %}>
+                  ₱{{ rec.annotated_cash_remitted|floatformat:2 }}
+                </span>
+                {% else %}
+                <span class="finance-pending-text">Pending verification</span>
+                {% endif %}
+              </td>
+              <td class="finance-cell-by">{{ rec.prepared_by.username|default:"—" }}</td>
+              <td class="finance-cell-actions">
+                <a href="{% url 'finance:print' rec.pk %}" target="_blank" class="btn btn-sm btn-outline" aria-label="Print finance record for {{ rec.date }}"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
+                <a href="{% url 'finance:index' %}?date={{ rec.date|date:'Y-m-d' }}" class="btn btn-sm btn-outline">Edit</a>
+              </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="12" class="finance-empty-cell">No finance records found.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {# Mobile cards #}
+      <div class="finance-history-card">
         {% for rec in records %}
-        <tr>
-          <td style="font-weight:600;white-space:nowrap">{{ rec.date }}</td>
-          <td>₱{{ rec.previous_coh|floatformat:2 }}</td>
-          <td style="color:var(--green-success)">₱{{ rec.annotated_cash_sales|default:"0.00"|floatformat:2 }}</td>
-          <td>₱{{ rec.expenses|floatformat:2 }}</td>
-          <td>₱{{ rec.gcash_payments|floatformat:2 }}</td>
-          <td>₱{{ rec.coins|floatformat:2 }}</td>
-          <td>₱{{ rec.cash_advance|floatformat:2 }}</td>
-          <td>₱{{ rec.floating_cash|floatformat:2 }}</td>
-          <td style="font-weight:700">
-            {% with ec=rec.annotated_ending_coh %}
-            <span {% if ec < 0 %}style="color:var(--red-accent)"{% else %}style="color:var(--caramel)"{% endif %}>
-              ₱{{ ec|floatformat:2 }}
+        <div class="fh-card{% if not rec.inputs_verified %} fh-card--unverified{% endif %}">
+          <div class="fh-card__header">
+            <div class="fh-card__date">
+              {{ rec.date }}
+              {% if not rec.inputs_verified %}
+              <span class="finance-badge finance-badge--unverified finance-badge--compact">UNVERIFIED</span>
+              {% endif %}
+              <div class="fh-card__prepared">
+                {% if rec.prepared_by %}Prepared by {{ rec.prepared_by.username }}{% else %}Not prepared yet{% endif %}
+              </div>
+            </div>
+            <div class="fh-card__coh{% if rec.annotated_cash_remitted is not None and rec.annotated_cash_remitted < 0 %} fh-card__coh--neg{% endif %}">
+              <div class="fh-card__coh-amount">{% if rec.annotated_cash_remitted is not None %}₱{{ rec.annotated_cash_remitted|floatformat:2 }}{% else %}Pending verification{% endif %}</div>
+              <div class="fh-card__coh-label">Cash Remitted</div>
+            </div>
+          </div>
+          <div class="fh-card__details">
+            <span class="fh-card__detail-item fh-card__detail--sales">
+              Cash Sales <strong>₱{{ rec.annotated_cash_sales|default:"0.00"|floatformat:2 }}</strong>
             </span>
-            {% endwith %}
-          </td>
-          <td style="font-size:0.8rem;color:#aaa">{{ rec.prepared_by.username|default:"—" }}</td>
-          <td>
-            <a href="{% url 'finance:print' rec.pk %}" target="_blank" class="btn btn-sm btn-outline"><i data-lucide="printer" class="btn-icon" aria-hidden="true"></i></a>
-            <a href="{% url 'finance:index' %}?date={{ rec.date|date:'Y-m-d' }}" class="btn btn-sm btn-outline">Edit</a>
-          </td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="11" style="text-align:center;padding:32px;color:#aaa">No finance records found.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-
-  {# Mobile cards #}
-  <div class="finance-history-card">
-    {% for rec in records %}
-    <div class="fh-card">
-      <!-- Header row: date left, Ending COH right -->
-      <div class="fh-card__header">
-        <div class="fh-card__date">{{ rec.date }}</div>
-        <div class="fh-card__coh{% if rec.annotated_ending_coh < 0 %} fh-card__coh--neg{% endif %}">
-          <div class="fh-card__coh-amount">₱{{ rec.annotated_ending_coh|floatformat:2 }}</div>
-          <div class="fh-card__coh-label">Ending COH</div>
+            <span class="fh-card__detail-sep" aria-hidden="true">·</span>
+            <span class="fh-card__detail-item">
+              Expenses <strong>{% if rec.expenses is not None %}₱{{ rec.expenses|floatformat:2 }}{% else %}Pending{% endif %}</strong>
+            </span>
+            <span class="fh-card__detail-sep" aria-hidden="true">·</span>
+            <span class="fh-card__detail-item">
+              GCash <strong>₱{{ rec.annotated_gcash_sales|default:"0.00"|floatformat:2 }}</strong>
+            </span>
+          </div>
+          <div class="fh-card__actions">
+            <a href="{% url 'finance:index' %}?date={{ rec.date|date:'Y-m-d' }}"
+               class="btn btn-sm btn-outline fh-card__edit-btn"
+               aria-label="Edit record for {{ rec.date }}">Edit</a>
+            <a href="{% url 'finance:print' rec.pk %}"
+               target="_blank"
+               class="btn btn-sm btn-outline fh-card__print-btn"
+               aria-label="Print record for {{ rec.date }}"
+               title="Print {{ rec.date }}">
+              <i data-lucide="printer" class="btn-icon" aria-hidden="true"></i>
+              <span class="fh-print-label">Print</span>
+            </a>
+          </div>
         </div>
-      </div>
-      <!-- Details row: cash sales + expenses -->
-      <div class="fh-card__details">
-        <span class="fh-card__detail-item fh-card__detail--sales">
-          Cash Sales <strong>₱{{ rec.annotated_cash_sales|default:"0.00"|floatformat:2 }}</strong>
-        </span>
-        <span class="fh-card__detail-sep" aria-hidden="true">·</span>
-        <span class="fh-card__detail-item">
-          Expenses <strong>₱{{ rec.expenses|floatformat:2 }}</strong>
-        </span>
-      </div>
-      <!-- Actions row: Edit wide, Print narrow -->
-      <div class="fh-card__actions">
-        <a href="{% url 'finance:index' %}?date={{ rec.date|date:'Y-m-d' }}"
-           class="btn btn-sm btn-outline fh-card__edit-btn"
-           aria-label="Edit record for {{ rec.date }}">Edit</a>
-        <a href="{% url 'finance:print' rec.pk %}"
-           target="_blank"
-           class="btn btn-sm btn-outline fh-card__print-btn"
-           aria-label="Print record for {{ rec.date }}"
-           title="Print {{ rec.date }}">
-          <i data-lucide="printer" class="btn-icon" aria-hidden="true"></i>
-          <span class="fh-print-label">Print</span>
-        </a>
+        {% empty %}
+        <div class="empty-state finance-history-empty"><div class="empty-icon"><i data-lucide="wallet" class="action-icon" aria-hidden="true"></i></div><p>No records found.</p></div>
+        {% endfor %}
       </div>
     </div>
-    {% empty %}
-    <div class="empty-state" style="padding:40px"><div class="empty-icon"><i data-lucide="wallet" class="action-icon" aria-hidden="true"></i></div><p>No records found.</p></div>
-    {% endfor %}
-  </div>
-</div>
 
-{% if records.has_other_pages %}
-<div class="pagination">
-  {% if records.has_previous %}<a href="?page={{ records.previous_page_number }}{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&q={{ search }}{% endif %}" class="page-link" data-page="{{ records.previous_page_number }}">‹ Prev</a>{% endif %}
-  {% for num in records.paginator.page_range %}
-    {% if records.number == num %}<span class="page-link active">{{ num }}</span>
-    {% elif num > records.number|add:'-3' and num < records.number|add:'3' %}
-    <a href="?page={{ num }}{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&q={{ search }}{% endif %}" class="page-link" data-page="{{ num }}">{{ num }}</a>{% endif %}
-  {% endfor %}
-  {% if records.has_next %}<a href="?page={{ records.next_page_number }}{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&q={{ search }}{% endif %}" class="page-link" data-page="{{ records.next_page_number }}">Next ›</a>{% endif %}
+    {% if records.has_other_pages %}
+    <div class="pagination finance-pagination">
+      {% if records.has_previous %}<a href="?page={{ records.previous_page_number }}{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&q={{ search }}{% endif %}" class="page-link" data-page="{{ records.previous_page_number }}">‹ Prev</a>{% endif %}
+      {% for num in records.paginator.page_range %}
+        {% if records.number == num %}<span class="page-link active">{{ num }}</span>
+        {% elif num > records.number|add:'-3' and num < records.number|add:'3' %}
+        <a href="?page={{ num }}{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&q={{ search }}{% endif %}" class="page-link" data-page="{{ num }}">{{ num }}</a>{% endif %}
+      {% endfor %}
+      {% if records.has_next %}<a href="?page={{ records.next_page_number }}{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&q={{ search }}{% endif %}" class="page-link" data-page="{{ records.next_page_number }}">Next ›</a>{% endif %}
+    </div>
+    {% endif %}
+  </div>{# /results-region #}
 </div>
-{% endif %}
-</div>{# /results-region #}
 {% endblock %}
 
 {% block extra_js %}

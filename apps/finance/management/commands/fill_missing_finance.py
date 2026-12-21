@@ -17,10 +17,8 @@ Usage:
 """
 
 import datetime
-from decimal import Decimal
 
 from django.core.management.base import BaseCommand
-from django.db.models import Sum
 from django.utils import timezone
 
 from apps.finance.services import fill_missing_finance_records
@@ -29,8 +27,8 @@ from apps.finance.services import fill_missing_finance_records
 class Command(BaseCommand):
     help = (
         "Auto-fill DailyFinance records for past dates that were never saved. "
-        "gcash_payments is set to the day's GCash sales total so it nets out. "
-        "All other deductions default to zero. "
+        "All cashier inputs are stored as NULL (unverified); previous retained "
+        "coins is carried from the latest earlier record (or NULL if unknown). "
         "Records are flagged is_auto_generated=True for cashier review. "
         "The finance page already runs this automatically on every load; "
         "this command is for manual / historical backfills."
@@ -71,7 +69,6 @@ class Command(BaseCommand):
         if dry_run:
             # For dry-run we replicate the logic manually so we never touch the DB.
             from apps.finance.models import DailyFinance
-            from apps.orders.models import Order
 
             start_date = None
             if options['start_date']:
@@ -115,15 +112,11 @@ class Command(BaseCommand):
                     .order_by('-date')
                     .first()
                 )
-                prev_coh = prior.ending_coh if prior else Decimal('0.00')
-                gcash = Order.objects.filter(
-                    created_at__date=d,
-                    is_paid=True,
-                    payment_method='gcash',
-                    status='completed',
-                ).aggregate(total=Sum('total'))['total'] or Decimal('0.00')
+                prev_retained = prior.retained_coins if prior else None
                 self.stdout.write(
-                    f"  {d}: prev_coh={prev_coh}, gcash_payments={gcash}"
+                    f"  {d}: previous_retained_coins="
+                    f"{prev_retained if prev_retained is not None else 'unverified'}, "
+                    "all other inputs=unverified"
                 )
             self.stdout.write(
                 self.style.WARNING(f"\nDry run complete. No records written.")
