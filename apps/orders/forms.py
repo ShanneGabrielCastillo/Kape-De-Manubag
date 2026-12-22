@@ -91,6 +91,14 @@ class CheckoutForm(forms.Form):
             'placeholder': 'Special instructions...',
         })
     )
+    # Phase 3: optional saved-address selector for authenticated customers.
+    # Ownership is never validated here — that happens in checkout_view where
+    # request.user is available.  Guests and staff will never submit this
+    # field, but it must be safe to ignore when it is absent or zero.
+    saved_address_id = forms.IntegerField(
+        required=False,
+        widget=forms.HiddenInput(),
+    )
 
     def clean(self):
         cleaned = super().clean()

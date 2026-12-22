@@ -4,6 +4,53 @@
 {% block body_class %}kdm-customer-body{% endblock %}
 {% block title %}Checkout — Kape De Manubag{% endblock %}
 
+{% block extra_css %}
+<style>
+/* ── Phase 3: Saved-address selector ─────────────────────────────────────── */
+.co-saved-addr-wrap { margin-bottom: 1.25rem; }
+.co-saved-addr-hint { font-size: 0.82rem; color: var(--text-muted, #6c757d); margin-bottom: 0.6rem; }
+.co-saved-addr-cards { display: flex; flex-direction: column; gap: 0.5rem; }
+.co-addr-card {
+  display: flex; align-items: center; gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border: 1.5px solid var(--border-color, #dee2e6);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  background: #fff;
+  position: relative;
+}
+.co-addr-card input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
+.co-addr-card.active,
+.co-addr-card:has(input:checked) {
+  border-color: var(--primary-color, #4a90d9);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color,#4a90d9) 20%, transparent);
+}
+.co-addr-card-body { flex: 1; min-width: 0; }
+.co-addr-card-top { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.2rem; }
+.co-addr-label-badge {
+  font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  padding: 1px 6px; border-radius: 4px;
+  background: var(--light-bg, #f0f4f8); color: var(--text-secondary, #555);
+}
+.co-addr-default-badge {
+  font-size: 0.7rem; font-weight: 600; padding: 1px 6px; border-radius: 4px;
+  background: color-mix(in srgb, var(--primary-color,#4a90d9) 15%, transparent);
+  color: var(--primary-color, #4a90d9);
+}
+.co-addr-recipient { font-size: 0.88rem; font-weight: 600; color: var(--text-primary,#1a1a1a); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.co-addr-line { font-size: 0.8rem; color: var(--text-secondary,#555); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.co-addr-card--manual .co-addr-recipient { font-weight: 400; color: var(--text-secondary,#555); }
+.co-addr-card .co-type-check { margin-left: auto; flex-shrink: 0; opacity: 0; transition: opacity 0.15s; }
+.co-addr-card.active .co-type-check,
+.co-addr-card:has(input:checked) .co-type-check { opacity: 1; }
+@media (min-width: 480px) {
+  .co-saved-addr-cards { flex-direction: row; flex-wrap: wrap; }
+  .co-addr-card { flex: 1 1 220px; max-width: 320px; }
+}
+</style>
+{% endblock %}
+
 {% block body %}
 {# ── Sticky navigation ─────────────────────────────────────────────────── #}
 <nav class="co-nav" aria-label="Checkout navigation">
@@ -156,7 +203,69 @@
           </div>
         </div>
         <div class="co-section-body">
-          <div class="co-delivery-grid">
+
+          {# ── Phase 3: Saved-address selector (customers only) ──────── #}
+          {% if saved_addresses %}
+          {# Hidden field that carries the selected address PK on submit.   #}
+          {# JS clears it to "" when the customer switches to manual entry. #}
+          {{ form.saved_address_id }}
+
+          <div class="co-saved-addr-wrap" id="co-saved-addr-wrap">
+            <p class="co-saved-addr-hint">Select a saved address or enter a new one below.</p>
+
+            <div class="co-saved-addr-cards" id="co-saved-addr-cards" role="radiogroup" aria-label="Saved delivery addresses">
+              {% for addr in saved_addresses %}
+              <label class="co-addr-card{% if addr.is_default %} co-addr-card--default{% endif %}"
+                     data-addr-id="{{ addr.pk }}"
+                     data-recipient="{{ addr.recipient_name }}"
+                     data-mobile="{{ addr.mobile_number }}"
+                     data-delivery="{{ addr.delivery_address }}"
+                     data-barangay="{{ addr.barangay }}"
+                     data-landmark="{{ addr.landmark|default:'' }}"
+                     id="co-addr-card-{{ addr.pk }}">
+                <input type="radio" name="_saved_addr_radio" value="{{ addr.pk }}"
+                       class="co-addr-radio" aria-labelledby="co-addr-label-{{ addr.pk }}"
+                       {% if addr.is_default %}checked{% endif %}>
+                <div class="co-addr-card-body" id="co-addr-label-{{ addr.pk }}">
+                  <div class="co-addr-card-top">
+                    <span class="co-addr-label-badge">{{ addr.get_label_display }}</span>
+                    {% if addr.is_default %}<span class="co-addr-default-badge">Default</span>{% endif %}
+                  </div>
+                  <div class="co-addr-recipient">{{ addr.recipient_name }}</div>
+                  <div class="co-addr-line">{{ addr.delivery_address }}</div>
+                  <div class="co-addr-line">{{ addr.barangay }}{% if addr.landmark %} · {{ addr.landmark }}{% endif %}</div>
+                </div>
+                <span class="co-type-check" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </span>
+              </label>
+              {% endfor %}
+
+              {# "Enter a different address" option #}
+              <label class="co-addr-card co-addr-card--manual" id="co-addr-card-manual">
+                <input type="radio" name="_saved_addr_radio" value=""
+                       class="co-addr-radio" id="co-addr-radio-manual"
+                       aria-label="Enter a different address">
+                <div class="co-addr-card-body">
+                  <div class="co-addr-card-top">
+                    <span class="co-addr-label-badge">New address</span>
+                  </div>
+                  <div class="co-addr-recipient">Enter a different address</div>
+                </div>
+                <span class="co-type-check" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          {# Manual fields — hidden when a saved address is selected, shown for manual entry #}
+          <div class="co-delivery-grid" id="co-manual-delivery-fields"
+               style="{% if saved_addresses %}display:none{% endif %}">
+          {% else %}
+          {# No saved addresses or guest: show manual fields unconditionally #}
+          <div class="co-delivery-grid" id="co-manual-delivery-fields">
+          {% endif %}
             <div class="form-group">
               <label class="co-label" for="{{ form.customer_phone.id_for_label }}">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.69 12 19.79 19.79 0 0 1 1.61 3.35 2 2 0 0 1 3.59 1h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L7.91 8.6a16 16 0 0 0 5.49 5.49l.96-.96a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 21 16.92z"/></svg>
@@ -399,6 +508,80 @@
     r.addEventListener('change', syncDelivery);
   });
   syncDelivery();
+})();
+
+// ── 3b. Phase 3: Saved-address selector ─────────────────────────────────────
+// Only present when saved_addresses rendered the selector block.
+(function () {
+  var radios   = document.querySelectorAll('.co-addr-radio');
+  var cards    = document.querySelectorAll('.co-addr-card');
+  var manual   = document.getElementById('co-manual-delivery-fields');
+  var hiddenId = document.getElementById('{{ form.saved_address_id.id_for_label }}');
+  var nameField = document.getElementById('{{ form.customer_name.id_for_label }}');
+
+  if (!radios.length) return;  // guests / no saved addresses — nothing to do
+
+  function fillField(id, value) {
+    var el = document.getElementById(id);
+    if (el) el.value = value;
+  }
+
+  function applySelection(radio) {
+    var addrId = radio.value;
+    // Update card active states.
+    cards.forEach(function (card) {
+      var r = card.querySelector('.co-addr-radio');
+      card.classList.toggle('active', r && r === radio);
+    });
+    if (addrId) {
+      // A saved address is selected: hide manual fields, populate hidden ID,
+      // and pre-fill the delivery inputs from the card's data attributes so
+      // that form validation always receives valid values.
+      // The server ignores these client-submitted values and reads the Order
+      // snapshot from the database directly, so tampering has no effect.
+      if (manual) manual.style.display = 'none';
+      if (hiddenId) hiddenId.value = addrId;
+      var card = document.querySelector('.co-addr-card[data-addr-id="' + addrId + '"]');
+      if (card) {
+        // Pre-fill customer name from recipient_name for convenience (editable).
+        if (nameField && card.dataset.recipient) {
+          nameField.value = card.dataset.recipient;
+        }
+        // Populate delivery inputs so the form's presence / format validation
+        // has real values to check.
+        fillField('{{ form.customer_phone.id_for_label }}',   card.dataset.mobile   || '');
+        fillField('{{ form.delivery_address.id_for_label }}', card.dataset.delivery || '');
+        fillField('{{ form.barangay.id_for_label }}',         card.dataset.barangay || '');
+        fillField('{{ form.landmark.id_for_label }}',         card.dataset.landmark || '');
+      }
+    } else {
+      // Manual entry selected: show manual fields, clear the hidden address ID
+      // and wipe any values that were pre-filled by a saved-address selection
+      // so the customer starts from a blank, editable slate.
+      if (manual) manual.style.display = '';
+      if (hiddenId) hiddenId.value = '';
+      fillField('{{ form.customer_phone.id_for_label }}',   '');
+      fillField('{{ form.delivery_address.id_for_label }}', '');
+      fillField('{{ form.barangay.id_for_label }}',         '');
+      fillField('{{ form.landmark.id_for_label }}',         '');
+    }
+  }
+
+  radios.forEach(function (radio) {
+    radio.addEventListener('change', function () {
+      if (radio.checked) applySelection(radio);
+    });
+  });
+
+  // Apply initial state on page load.
+  var checked = document.querySelector('.co-addr-radio:checked');
+  if (checked) {
+    applySelection(checked);
+  } else {
+    // Nothing pre-checked (no default address) → start with manual fields.
+    if (manual) manual.style.display = '';
+    if (hiddenId) hiddenId.value = '';
+  }
 })();
 
 // ── 4. Payment hint & GCash instructions ────────────────────────────────────

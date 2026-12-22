@@ -23,6 +23,7 @@ from decimal import Decimal, InvalidOperation
 from .models import Order, OrderItem, Cart, CartItem, DeliveryZone, DeliveryQuotation
 from .forms import CheckoutForm, DeliveryZoneForm, DeliveryQuotationForm
 from apps.menu.models import Category, Product
+from apps.customers.models import CustomerAddress
 from apps.accounts.decorators import (
     cashier_or_admin_required,
     admin_required,
@@ -364,6 +365,22 @@ def clear_cart(request):
     return redirect('menu:index')
 
 
+def _get_saved_addresses(user):
+    """Return a list of CustomerAddress objects for a verified customer account.
+
+    Returns an empty list for guests, staff, and any user that is not an
+    active customer account.  The list is ordered so that the default address
+    comes first, making it easy for the template to pre-select it.
+    """
+    if not (user.is_authenticated and user.is_customer_account):
+        return []
+    return list(
+        CustomerAddress.objects
+        .filter(user=user)
+        .order_by('-is_default', '-updated_at', 'pk')
+    )
+
+
 def checkout_view(request):
     cart = get_or_create_cart(request)
 
@@ -490,16 +507,65 @@ def checkout_view(request):
                     'items': items,
                     'form': form,
                     'request_token': request_token,
+                    'saved_addresses': _get_saved_addresses(request.user),
                 })
 
             try:
                 with transaction.atomic():
+                    # ── Phase 3: resolve saved address ──────────────────────
+                    # Only authenticated customers may use a saved address.
+                    # If the PK is submitted but not found under request.user,
+                    # it means the address is deleted, stale, or belongs to
+                    # another customer. All three cases are treated identically:
+                    # fall back to the manual form fields.
+                    # We re-read from the database (not the client's submitted
+                    # text values) so the order snapshot reflects the
+                    # server-authoritative address data.
+                    resolved_address = None
+                    addr_id = form.cleaned_data.get('saved_address_id')
+                    if (
+                        addr_id
+                        and request.user.is_authenticated
+                        and request.user.is_customer_account
+                    ):
+                        try:
+                            resolved_address = CustomerAddress.objects.get(
+                                pk=addr_id,
+                                user=request.user,
+                            )
+                        except CustomerAddress.DoesNotExist:
+                            # Address gone or cross-customer attempt — the
+                            # form already required delivery fields (manual
+                            # entry validation still ran), so we raise a
+                            # descriptive error and let the customer retry.
+                            raise ValueError(
+                                'The selected delivery address is no longer '
+                                'available. Please select another address or '
+                                'enter your delivery details manually.'
+                            )
+
+                    # Determine the delivery field values for the Order
+                    # snapshot.  When a saved address was successfully
+                    # resolved, its database values are used; otherwise the
+                    # validated form fields are used.
+                    is_delivery = form.cleaned_data.get('order_type') == 'delivery'
+                    if resolved_address is not None and is_delivery:
+                        snap_phone    = resolved_address.mobile_number
+                        snap_address  = resolved_address.delivery_address
+                        snap_barangay = resolved_address.barangay
+                        snap_landmark = resolved_address.landmark
+                    else:
+                        snap_phone    = form.cleaned_data.get('customer_phone', '')
+                        snap_address  = form.cleaned_data.get('delivery_address', '')
+                        snap_barangay = form.cleaned_data.get('barangay', '')
+                        snap_landmark = form.cleaned_data.get('landmark', '')
+
                     order = Order.objects.create(
                         customer_name=form.cleaned_data['customer_name'],
-                        customer_phone=form.cleaned_data.get('customer_phone', ''),
-                        delivery_address=form.cleaned_data.get('delivery_address', ''),
-                        barangay=form.cleaned_data.get('barangay', ''),
-                        landmark=form.cleaned_data.get('landmark', ''),
+                        customer_phone=snap_phone,
+                        delivery_address=snap_address,
+                        barangay=snap_barangay,
+                        landmark=snap_landmark,
                         table_number=form.cleaned_data.get('table_number', ''),
                         order_type=form.cleaned_data['order_type'],
                         notes=form.cleaned_data.get('notes', ''),
@@ -719,6 +785,7 @@ def checkout_view(request):
     return render(request, 'orders/checkout.html', {
         'cart': cart, 'items': items, 'form': form,
         'request_token': request_token,
+        'saved_addresses': _get_saved_addresses(request.user),
     })
 
 
