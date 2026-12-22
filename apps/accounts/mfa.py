@@ -65,11 +65,13 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
+from django.db import DatabaseError, transaction
+from django.db.models import Case, F, Value, When
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 from django_otp.oath import TOTP
 
+from . import client_ip
 from .models import MFARecoveryCode, MFAVerificationAttempt, StaffMFADevice
 
 STAFF_ROLES = ('admin', 'cashier', 'kitchen_staff')
@@ -341,8 +343,8 @@ def _threshold(scope):
 
 
 def _client_ip(request):
-    """Direct peer address; ``X-Forwarded-For`` is ignored (see Phase 5B)."""
-    return (request.META.get('REMOTE_ADDR') or '').strip()
+    """Return the reliable client IP, or '' when no IP bucket is safe."""
+    return client_ip.get_client_ip(request)
 
 
 def _attempt_pairs(request, user):
@@ -369,29 +371,56 @@ def throttle_remaining(request, user):
     return remaining
 
 
-def register_failure(request, user):
-    """Count one failed code/recovery attempt for the member and the IP."""
-    now = timezone.now()
-    for scope, value in _attempt_pairs(request, user):
-        if not value:
-            continue
+def _increment_counter(scope, value, now, duration):
+    """Atomically increment one counter, resetting an expired window.
+
+    The conditional UPDATE runs in one SQL statement, so concurrent failures
+    cannot lose increments. A missing row is retried a bounded number of
+    times.
+    """
+    cutoff = now - duration
+    for _ in range(3):
         row, _ = MFAVerificationAttempt.objects.get_or_create(
             scope=scope, value=value,
             defaults={'attempts': 0, 'last_attempt_at': now},
         )
-        if now - row.last_attempt_at >= _window():
-            row.attempts = 1
-        else:
-            row.attempts += 1
-        row.last_attempt_at = now
-        row.save(update_fields=['attempts', 'last_attempt_at'])
+        updated = MFAVerificationAttempt.objects.filter(pk=row.pk).update(
+            attempts=Case(
+                When(last_attempt_at__lte=cutoff, then=Value(1)),
+                default=F('attempts') + 1,
+            ),
+            last_attempt_at=now,
+        )
+        if updated:
+            return
+    raise DatabaseError('Could not update MFA verification counter.')
+
+
+def register_failure(request, user):
+    """Count one failed code/recovery attempt for the member and reliable IP.
+
+    Both counters update in one transaction; a database error rolls both
+    back.
+    """
+    now = timezone.now()
+    duration = _window()
+    with transaction.atomic():
+        for scope, value in _attempt_pairs(request, user):
+            if not value:
+                continue
+            _increment_counter(scope, value, now, duration)
 
 
 def clear_failures(request, user):
-    """Forget MFA failures after a successful verification."""
-    for scope, value in _attempt_pairs(request, user):
-        if value:
-            MFAVerificationAttempt.objects.filter(scope=scope, value=value).delete()
+    """Forget only this member's MFA failures after a successful verification.
+
+    Other users' counters and the shared IP counter remain intact.
+    """
+    if user is None:
+        return
+    MFAVerificationAttempt.objects.filter(
+        scope=MFAVerificationAttempt.SCOPE_USER, value=str(user.pk),
+    ).delete()
 
 
 # ── Safe redirects ────────────────────────────────────────────────────────────

@@ -26,8 +26,11 @@ Configuration (Django settings, all optional):
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import DatabaseError, transaction
+from django.db.models import Case, F, Value, When
 from django.utils import timezone
 
+from . import client_ip
 from .models import FailedLoginAttempt
 
 
@@ -47,48 +50,61 @@ def normalize_username(raw):
 
 
 def _client_ip(request):
-    """The direct peer address. ``X-Forwarded-For`` is deliberately ignored:
-    trusting it would let attackers spoof their way around the IP lockout.
+    """Return the reliable client IP, or '' when no IP bucket is safe.
 
-    Note: behind a reverse proxy that does not pass the real peer through to
-    REMOTE_ADDR, every user would share one IP and the (deliberately higher)
-    per-IP threshold could block them all. The project's deployment
-    (PythonAnywhere, single process) passes the client IP through, so this is
-    only relevant if a proxy layer is added later.
+    Uses the shared resolver (``client_ip``): no forwarded header is trusted
+    by default, and on Render production the shared proxy address is not used
+    as a global bucket.
     """
-    return (request.META.get('REMOTE_ADDR') or '').strip()
+    return client_ip.get_client_ip(request)
 
 
-def register_failed_attempt(request):
-    """Record one failed login for the submitted username and client IP.
+def _increment_counter(scope, value, now, duration):
+    """Atomically increment one counter, resetting an expired window.
 
-    Counters reset automatically once older than the lockout window, so a
-    handful of mistakes spread over days never adds up to a lockout.
+    The conditional UPDATE runs in one SQL statement, so concurrent failures
+    cannot lose increments. A missing row (for example, removed by cleanup
+    between get_or_create and update) is retried a bounded number of times.
     """
-    username = normalize_username(request.POST.get('username'))
-    ip = _client_ip(request)
-    now = timezone.now()
-
-    for scope, value in (
-        (FailedLoginAttempt.SCOPE_USERNAME, username),
-        (FailedLoginAttempt.SCOPE_IP, ip),
-    ):
-        if not value:
-            continue
-        # The read-modify-write below is not atomic under concurrency (two
-        # simultaneous failures could both read the same count). At single-
-        # store scale with SQLite this is acceptable; swapping in F()
-        # expressions would harden it if the app ever runs multi-process.
+    cutoff = now - duration
+    for _ in range(3):
         row, _ = FailedLoginAttempt.objects.get_or_create(
             scope=scope, value=value,
             defaults={'attempts': 0, 'last_attempt_at': now},
         )
-        if now - row.last_attempt_at >= _lockout_duration():
-            row.attempts = 1          # fresh window: forget the stale count
-        else:
-            row.attempts += 1
-        row.last_attempt_at = now
-        row.save(update_fields=['attempts', 'last_attempt_at'])
+        updated = FailedLoginAttempt.objects.filter(pk=row.pk).update(
+            attempts=Case(
+                When(last_attempt_at__lte=cutoff, then=Value(1)),
+                default=F('attempts') + 1,
+            ),
+            last_attempt_at=now,
+        )
+        if updated:
+            return
+    raise DatabaseError('Could not update failed-login counter.')
+
+
+def register_failed_attempt(request):
+    """Record one failed login for the submitted username and reliable IP.
+
+    Counters reset automatically once older than the lockout window, so a
+    handful of mistakes spread over days never adds up to a lockout. Both
+    counters update in one transaction; a database error rolls both back.
+    """
+    username = normalize_username(request.POST.get('username'))
+    ip = _client_ip(request)
+    now = timezone.now()
+    duration = _lockout_duration()
+
+    pairs = (
+        (FailedLoginAttempt.SCOPE_USERNAME, username),
+        (FailedLoginAttempt.SCOPE_IP, ip),
+    )
+    with transaction.atomic():
+        for scope, value in pairs:
+            if not value:
+                continue
+            _increment_counter(scope, value, now, duration)
 
 
 def get_lockout_remaining(request):
@@ -120,20 +136,32 @@ def get_lockout_remaining(request):
 
 
 def clear_failed_attempts_for(username, ip):
-    """Reset counters for a known username/IP (e.g. after an MFA challenge)."""
-    values = [normalize_username(username), (ip or '').strip()]
-    FailedLoginAttempt.objects.filter(value__in=[v for v in values if v]).delete()
+    """Reset only the known username's counter (e.g. after MFA success).
+
+    ``ip`` is kept for caller compatibility and is deliberately not cleared:
+    a successful login must not erase the shared IP counter or another
+    username's protection.
+    """
+    del ip
+    normalized = normalize_username(username)
+    if not normalized:
+        return
+    FailedLoginAttempt.objects.filter(
+        scope=FailedLoginAttempt.SCOPE_USERNAME, value=normalized,
+    ).delete()
 
 
 def clear_failed_attempts(request):
-    """Reset counters for a successful login (username and IP rows).
+    """Reset only the submitted username's counter after a successful login.
 
-    Deleting the IP row also forgives failed attempts made by *other*
-    usernames from that IP. That is intentional: a genuine user successfully
-    logging in is good evidence the IP is legitimate.
+    The shared IP counter and every other username's counter remain intact.
     """
-    values = [normalize_username(request.POST.get('username')), _client_ip(request)]
-    FailedLoginAttempt.objects.filter(value__in=[v for v in values if v]).delete()
+    normalized = normalize_username(request.POST.get('username'))
+    if not normalized:
+        return
+    FailedLoginAttempt.objects.filter(
+        scope=FailedLoginAttempt.SCOPE_USERNAME, value=normalized,
+    ).delete()
 
 
 def lockout_message(remaining_seconds):

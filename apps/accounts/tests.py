@@ -27,21 +27,27 @@ import io
 import os
 import shutil
 import tempfile
+import threading
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from unittest import skipUnless
 from urllib.parse import urlencode
 
 from PIL import Image
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import transaction
+from django.db import connection, transaction
 from django.template.context import Context
-from django.test import TestCase, override_settings
+from django.test import (
+    RequestFactory, TestCase, TransactionTestCase, override_settings,
+)
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts import bruteforce, client_ip, reset_throttle
 from apps.accounts.models import CustomUser, FailedLoginAttempt
 
 
@@ -210,14 +216,80 @@ class LoginWorkflowTests(TestCase):
         self.assertEqual(response.url, '/accounts/login/')
 
 
+class AuthClientIpTests(TestCase):
+    """Shared client-IP resolver for login, password reset, and MFA."""
+
+    def _request(self, **meta):
+        request = RequestFactory().post('/')
+        request.META.update(meta)
+        return request
+
+    @override_settings(
+        TRUSTED_CLIENT_IP_HEADER='', AUTH_IP_FALLBACK='disabled',
+    )
+    def test_disabled_fallback_returns_no_ip_and_ignores_forwarded_headers(self):
+        request = self._request(
+            REMOTE_ADDR='198.51.100.10',
+            HTTP_X_FORWARDED_FOR='203.0.113.99',
+            HTTP_X_REAL_IP='203.0.113.98',
+            HTTP_FORWARDED='for=203.0.113.97',
+            HTTP_CF_CONNECTING_IP='203.0.113.96',
+        )
+        self.assertEqual(client_ip.get_client_ip(request), '')
+
+    @override_settings(
+        TRUSTED_CLIENT_IP_HEADER='', AUTH_IP_FALLBACK='remote_addr',
+    )
+    def test_remote_addr_fallback_works_when_enabled(self):
+        request = self._request(
+            REMOTE_ADDR='198.51.100.10',
+            HTTP_X_FORWARDED_FOR='203.0.113.99',
+        )
+        self.assertEqual(client_ip.get_client_ip(request), '198.51.100.10')
+
+    @override_settings(
+        TRUSTED_CLIENT_IP_HEADER='CF-Connecting-IP',
+        AUTH_IP_FALLBACK='disabled',
+    )
+    def test_valid_allowlisted_header_accepted_and_bad_values_rejected(self):
+        request = self._request(REMOTE_ADDR='10.0.0.5')
+        request.META['HTTP_CF_CONNECTING_IP'] = '203.0.113.77'
+        self.assertEqual(client_ip.get_client_ip(request), '203.0.113.77')
+
+        request.META['HTTP_CF_CONNECTING_IP'] = 'not-an-ip'
+        self.assertEqual(client_ip.get_client_ip(request), '')
+
+        request.META['HTTP_CF_CONNECTING_IP'] = '203.0.113.77, 10.0.0.5'
+        self.assertEqual(client_ip.get_client_ip(request), '')
+
+        request.META.pop('HTTP_CF_CONNECTING_IP')
+        self.assertEqual(client_ip.get_client_ip(request), '')
+
+    def test_unsupported_header_names_raise(self):
+        request = self._request(REMOTE_ADDR='198.51.100.10')
+        for header in ('X-Forwarded-For', 'Forwarded', 'X-Real-IP', 'CF-Ray'):
+            with self.subTest(header=header):
+                with override_settings(TRUSTED_CLIENT_IP_HEADER=header):
+                    with self.assertRaises(ImproperlyConfigured):
+                        client_ip.get_client_ip(request)
+
+    def test_invalid_ip_fallback_raises(self):
+        request = self._request(REMOTE_ADDR='198.51.100.10')
+        with override_settings(
+            TRUSTED_CLIENT_IP_HEADER='', AUTH_IP_FALLBACK='make_it_up',
+        ):
+            with self.assertRaises(ImproperlyConfigured):
+                client_ip.get_client_ip(request)
+
+
 class BruteForceTests(TestCase):
     """Brute-force protection: counters, lockout, and cooldown recovery.
 
     Lockout semantics under test:
-    * Failed logins are counted per username AND per client IP.
+    * Failed logins are counted per username AND per reliable client IP.
     * Reaching a threshold locks that entity for the cooldown window, and a
       lockout blocks *all* further attempts -- even with the right password.
-    * The lockout message and behaviour are identical for known and unknown
+    * The lockout message and behaviour is identical for known and unknown
       usernames (no account enumeration).
     * A lockout expires on its own; after the cooldown the legitimate user
       can log in again.
@@ -313,7 +385,10 @@ class BruteForceTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, self.LOCKED_MSG)
 
-    @override_settings(LOGIN_MAX_ATTEMPTS_PER_USERNAME=100, LOGIN_MAX_ATTEMPTS_PER_IP=3)
+    @override_settings(
+        LOGIN_MAX_ATTEMPTS_PER_USERNAME=100, LOGIN_MAX_ATTEMPTS_PER_IP=3,
+        AUTH_IP_FALLBACK='remote_addr',
+    )
     def test_ip_lockout_blocks_every_username_from_that_ip(self):
         # One machine trying many accounts: the per-IP counter (3) trips and
         # blocks every username from that IP, while other IPs stay free.
@@ -355,15 +430,41 @@ class BruteForceTests(TestCase):
         response = self._post('brute_user', PASSWORD)
         self.assertEqual(response.status_code, 302)
         self.assertIn('_auth_user_id', self.client.session)
-        # Counters are cleared on success.
-        self.assertEqual(FailedLoginAttempt.objects.count(), 0)
+        # Only the username counter is cleared on success; the IP row stays.
+        self.assertFalse(FailedLoginAttempt.objects.filter(
+            scope='username', value='brute_user').exists())
+        self.assertTrue(FailedLoginAttempt.objects.filter(scope='ip').exists())
 
-    def test_successful_login_clears_counters(self):
-        self._fail(3)
-        self.assertEqual(FailedLoginAttempt.objects.count(), 2)  # user + IP rows
-        response = self._post('brute_user', PASSWORD)
+    def test_successful_login_clears_only_matching_username_counter(self):
+        other = _create_user('other_user', 'customer')
+        self._fail(3, username='brute_user', ip='10.0.0.5')
+        self._fail(2, username='other_user', ip='10.0.0.5')
+        response = self._post('brute_user', PASSWORD, ip='10.0.0.5')
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(FailedLoginAttempt.objects.count(), 0)
+        # The successful user's row is gone; the other user's row and the IP
+        # counter remain intact.
+        self.assertFalse(FailedLoginAttempt.objects.filter(
+            scope='username', value='brute_user').exists())
+        self.assertEqual(self._row('username', 'other_user').attempts, 2)
+        self.assertEqual(self._row('ip', '10.0.0.5').attempts, 5)
+
+    @override_settings(AUTH_IP_FALLBACK='disabled')
+    def test_username_lockout_active_without_ip_bucket(self):
+        self._fail(5, ip='198.51.100.60')
+        self.assertFalse(FailedLoginAttempt.objects.filter(scope='ip').exists())
+        response = self._post('brute_user', PASSWORD, ip='198.51.100.60')
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.LOCKED_MSG)
+
+    @override_settings(AUTH_IP_FALLBACK='disabled')
+    def test_shared_remote_addr_does_not_share_lockout_on_render(self):
+        other = _create_user('shared_ip_other', 'customer')
+        self._fail(5, username='brute_user', ip='198.51.100.61')
+        # A different username from the same shared proxy address is free.
+        response = self._post('shared_ip_other', PASSWORD, ip='198.51.100.61')
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('_auth_user_id', self.client.session)
+        self.assertFalse(FailedLoginAttempt.objects.filter(scope='ip').exists())
 
 
 class AdminLoginBruteForceTests(TestCase):
@@ -407,7 +508,7 @@ class AdminLoginBruteForceTests(TestCase):
         self.assertContains(response, self.LOCKED_MSG, status_code=429)
         self.assertNotIn('_auth_user_id', self.client.session)
 
-    def test_successful_admin_login_clears_counters(self):
+    def test_successful_admin_login_clears_only_username_counter(self):
         self._post('admin_login_user', 'wrong-password')
         self._post('admin_login_user', 'wrong-password')
         self.assertEqual(FailedLoginAttempt.objects.count(), 2)  # user + IP rows
@@ -418,7 +519,27 @@ class AdminLoginBruteForceTests(TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertIn('_auth_user_id', self.client.session)
-        self.assertEqual(FailedLoginAttempt.objects.count(), 0)
+        self.assertFalse(FailedLoginAttempt.objects.filter(
+            scope='username', value='admin_login_user').exists())
+        self.assertEqual(self._row('ip', '127.0.0.1').attempts, 2)
+
+    @override_settings(AUTH_IP_FALLBACK='disabled')
+    def test_admin_username_lockout_without_ip_bucket(self):
+        for _ in range(5):
+            self._post('admin_login_user', 'wrong-password', ip='198.51.100.70')
+        locked = self._post('admin_login_user', PASSWORD, ip='198.51.100.70')
+        self.assertEqual(locked.status_code, 429)
+        self.assertFalse(FailedLoginAttempt.objects.filter(scope='ip').exists())
+
+        # Another admin account from the same shared IP is not locked.
+        CustomUser.objects.create_superuser(
+            username='admin_login_other', password=PASSWORD, role='admin',
+        )
+        other = self._post(
+            'admin_login_other', PASSWORD, ip='198.51.100.70',
+        )
+        self.assertEqual(other.status_code, 302)
+        self.assertIn('_auth_user_id', self.client.session)
 
     def test_unknown_username_locks_out_like_known_username(self):
         for _ in range(5):
@@ -1531,8 +1652,30 @@ class PasswordResetThrottleTests(TestCase):
         self.assertEqual(throttled.url, self.DONE_URL)
         self.assertEqual(self.send_mock.call_count, 3)
 
+    @override_settings(AUTH_IP_FALLBACK='disabled')
+    def test_per_email_limit_remains_without_ip_bucket(self):
+        for _ in range(3):
+            self._post('reset.admin@example.com', ip='198.51.100.80')
+        throttled = self._post('reset.admin@example.com', ip='198.51.100.80')
+        self.assertEqual(throttled.status_code, 302)
+        self.assertEqual(throttled.url, self.DONE_URL)
+        self.assertEqual(self.send_mock.call_count, 3)
+        self.assertFalse(PasswordResetAttempt.objects.filter(scope='ip').exists())
+
+    @override_settings(AUTH_IP_FALLBACK='disabled')
+    def test_shared_remote_addr_does_not_share_lockout_on_render(self):
+        for i in range(10):
+            self._post(f'bulk{i}@example.com', ip='198.51.100.81')
+        # A fresh eligible address from the same shared IP can still reset.
+        response = self._post('reset.admin@example.com', ip='198.51.100.81')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, self.DONE_URL)
+        self.assertEqual(self.send_mock.call_count, 1)
+        self.assertFalse(PasswordResetAttempt.objects.filter(scope='ip').exists())
+
     # 5. Repeated requests from one IP eventually stop reset-email sends.
 
+    @override_settings(AUTH_IP_FALLBACK='remote_addr')
     def test_per_ip_limit_stops_emails(self):
         for i in range(10):                    # exactly the per-IP limit
             self._post(f'staff{i}@example.com', ip='203.0.113.9')
@@ -1547,6 +1690,7 @@ class PasswordResetThrottleTests(TestCase):
 
     # 6. Different email addresses from one IP share the IP limit.
 
+    @override_settings(AUTH_IP_FALLBACK='remote_addr')
     def test_ip_limit_applies_across_emails(self):
         for i in range(10):
             self._post(f'other{i}@example.com', ip='198.51.100.7')
@@ -2203,6 +2347,76 @@ class MFATests(TestCase):
         self.assertEqual(response.status_code, 429)   # even the valid code waits
         self.assertNotIn('_auth_user_id', self.client.session)
 
+    @override_settings(AUTH_IP_FALLBACK='disabled')
+    def test_per_user_throttle_active_without_ip_bucket(self):
+        _device, _secret, codes = self._enroll()
+        self._login('mfa_admin')
+        for _ in range(5):
+            self._challenge(recovery='AAAA-BBBB-CCCC-DDDD')
+        response = self._challenge(recovery=codes[0])
+        self.assertEqual(response.status_code, 429)
+        self.assertFalse(MFAVerificationAttempt.objects.filter(scope='ip').exists())
+
+    @override_settings(AUTH_IP_FALLBACK='disabled')
+    def test_shared_remote_addr_does_not_share_lockout_between_users(self):
+        self._enroll(self.admin)
+        _cashier_device, cashier_secret, _cashier_codes = self._enroll(self.cashier)
+        self._login('mfa_admin', ip='198.51.100.90')
+        for _ in range(5):
+            self._challenge(recovery='AAAA-BBBB-CCCC-DDDD', ip='198.51.100.90')
+        blocked = self._challenge(recovery='AAAA-BBBB-CCCC-DDDD', ip='198.51.100.90')
+        self.assertEqual(blocked.status_code, 429)
+
+        # A different staff user from the same shared proxy IP is not blocked.
+        self._login('mfa_cashier', ip='198.51.100.90')
+        ok = self._challenge(
+            code=self._code(cashier_secret), ip='198.51.100.90',
+        )
+        self.assertEqual(ok.status_code, 302)
+        self.assertIn('_auth_user_id', self.client.session)
+        self.assertFalse(MFAVerificationAttempt.objects.filter(scope='ip').exists())
+
+    @override_settings(AUTH_IP_FALLBACK='remote_addr')
+    def test_ip_limit_remains_outside_render(self):
+        third = _create_user('mfa_ip_third', 'cashier')
+        request = RequestFactory().post('/')
+        request.META['REMOTE_ADDR'] = '203.0.113.55'
+        for user in (self.admin, self.cashier):
+            for _ in range(5):
+                mfa.register_failure(request, user)
+        ip_row = MFAVerificationAttempt.objects.get(
+            scope='ip', value='203.0.113.55')
+        self.assertEqual(ip_row.attempts, 10)
+        self.assertIsNotNone(mfa.throttle_remaining(request, third))
+
+    @override_settings(AUTH_IP_FALLBACK='remote_addr')
+    def test_successful_mfa_clears_only_matching_user_counter(self):
+        _device, secret, _codes = self._enroll()
+        self._enroll(self.cashier)
+        now = timezone.now()
+        MFAVerificationAttempt.objects.create(
+            scope='user', value=str(self.admin.pk), attempts=2,
+            last_attempt_at=now,
+        )
+        MFAVerificationAttempt.objects.create(
+            scope='user', value=str(self.cashier.pk), attempts=2,
+            last_attempt_at=now,
+        )
+        MFAVerificationAttempt.objects.create(
+            scope='ip', value='192.0.2.10', attempts=4, last_attempt_at=now,
+        )
+
+        self._login('mfa_admin')
+        response = self._challenge(code=self._code(secret))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(MFAVerificationAttempt.objects.filter(
+            scope='user', value=str(self.admin.pk)).exists())
+        self.assertEqual(MFAVerificationAttempt.objects.get(
+            scope='user', value=str(self.cashier.pk)).attempts, 2)
+        self.assertEqual(MFAVerificationAttempt.objects.get(
+            scope='ip', value='192.0.2.10').attempts, 4)
+
     def test_recovery_codes_are_hashed_at_rest(self):
         _device, _secret, codes = self._enroll()
         stored = list(MFARecoveryCode.objects.filter(user=self.admin))
@@ -2512,3 +2726,88 @@ class MFAEncryptionKeyTests(SimpleTestCase):
         with self.assertRaises(ImproperlyConfigured):
             mfa.encrypt_secret(self.SECRET)
         self.assertEqual([e.id for e in self._check()], ['accounts.E002'])
+
+
+@skipUnless(
+    connection.vendor == 'postgresql',
+    'PostgreSQL concurrency is required; SQLite does not verify it.',
+)
+class PostgresAuthThrottleConcurrencyTests(TransactionTestCase):
+    """Concurrent failed attempts must not lose increments.
+
+    Each test fires parallel failed attempts for the same identifier and IP.
+    The final counters must equal the exact number of accepted attempts.
+    These tests are skipped on SQLite.
+    """
+
+    WORKERS = 8
+
+    def _run_parallel(self, callback):
+        barrier = threading.Barrier(self.WORKERS)
+        errors = []
+        errors_lock = threading.Lock()
+
+        def worker(_index):
+            from django.db import connections
+            request = RequestFactory().post('/')
+            request.META['REMOTE_ADDR'] = '203.0.113.120'
+            request.POST = {'username': 'race_user'}
+            barrier.wait()
+            try:
+                callback(request)
+            except Exception as exc:
+                with errors_lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
+            list(pool.map(worker, range(self.WORKERS)))
+        if errors:
+            raise errors[0]
+
+    @override_settings(AUTH_IP_FALLBACK='remote_addr')
+    def test_concurrent_login_failures_count_every_attempt(self):
+        self._run_parallel(bruteforce.register_failed_attempt)
+        self.assertEqual(
+            FailedLoginAttempt.objects.get(
+                scope='username', value='race_user').attempts,
+            self.WORKERS,
+        )
+        self.assertEqual(
+            FailedLoginAttempt.objects.get(
+                scope='ip', value='203.0.113.120').attempts,
+            self.WORKERS,
+        )
+
+    @override_settings(AUTH_IP_FALLBACK='remote_addr')
+    def test_concurrent_reset_requests_count_every_attempt(self):
+        self._run_parallel(
+            lambda request: reset_throttle.register_reset_request(
+                request, 'race@example.com'))
+        key = reset_throttle.keyed_email_identifier('race@example.com')
+        self.assertEqual(
+            PasswordResetAttempt.objects.get(scope='email', value=key).attempts,
+            self.WORKERS,
+        )
+        self.assertEqual(
+            PasswordResetAttempt.objects.get(
+                scope='ip', value='203.0.113.120').attempts,
+            self.WORKERS,
+        )
+
+    @override_settings(AUTH_IP_FALLBACK='remote_addr')
+    def test_concurrent_mfa_failures_count_every_attempt(self):
+        user = _create_user('mfa_race_user', 'cashier')
+        self._run_parallel(
+            lambda request: mfa.register_failure(request, user))
+        self.assertEqual(
+            MFAVerificationAttempt.objects.get(
+                scope='user', value=str(user.pk)).attempts,
+            self.WORKERS,
+        )
+        self.assertEqual(
+            MFAVerificationAttempt.objects.get(
+                scope='ip', value='203.0.113.120').attempts,
+            self.WORKERS,
+        )

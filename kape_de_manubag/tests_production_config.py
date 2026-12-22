@@ -62,6 +62,8 @@ _ENV_KEYS = (
     'CLOUDINARY_API_KEY',
     'CLOUDINARY_API_SECRET',
     'RENDER',
+    'AUTH_IP_FALLBACK',
+    'TRUSTED_CLIENT_IP_HEADER',
     'GUNICORN_TIMEOUT',
     'WEB_CONCURRENCY',
     'PORT',
@@ -375,6 +377,93 @@ class StaticFilesAndProxyHeaderTests(SimpleTestCase):
         # Django's global default (None) applies.
         settings = _load_settings({'DEBUG': 'True'})
         self.assertFalse(hasattr(settings, 'SECURE_PROXY_SSL_HEADER'))
+
+
+class AuthIpFallbackSettingsTests(SimpleTestCase):
+    """AUTH_IP_FALLBACK defaults and validation for auth limiters."""
+
+    _CLOUDINARY_ENV = {
+        'CLOUDINARY_CLOUD_NAME': 'test-cloud-name',
+        'CLOUDINARY_API_KEY': 'test-api-key',
+        'CLOUDINARY_API_SECRET': 'test-api-secret',
+    }
+
+    def test_render_production_default_is_disabled(self):
+        settings = _load_settings({
+            **_PROD_SQLITE_ENV,
+            'RENDER': 'true',
+            **self._CLOUDINARY_ENV,
+        })
+        self.assertEqual(settings.AUTH_IP_FALLBACK, 'disabled')
+
+    def test_non_render_production_default_is_remote_addr(self):
+        settings = _load_settings(_PROD_SQLITE_ENV)
+        self.assertEqual(settings.AUTH_IP_FALLBACK, 'remote_addr')
+
+    def test_development_default_is_remote_addr(self):
+        settings = _load_settings({'DEBUG': 'True'})
+        self.assertEqual(settings.AUTH_IP_FALLBACK, 'remote_addr')
+
+    def test_explicit_disabled_works_everywhere(self):
+        for env in (
+            {'DEBUG': 'True', 'AUTH_IP_FALLBACK': 'disabled'},
+            {
+                **_PROD_SQLITE_ENV,
+                'RENDER': 'true',
+                'AUTH_IP_FALLBACK': 'disabled',
+                **self._CLOUDINARY_ENV,
+            },
+        ):
+            with self.subTest(env=env):
+                settings = _load_settings(env)
+                self.assertEqual(settings.AUTH_IP_FALLBACK, 'disabled')
+
+    def test_explicit_remote_addr_on_render_production_raises(self):
+        with self.assertRaises(ImproperlyConfigured):
+            _load_settings({
+                **_PROD_SQLITE_ENV,
+                'RENDER': 'true',
+                'AUTH_IP_FALLBACK': 'remote_addr',
+                **self._CLOUDINARY_ENV,
+            })
+
+    def test_explicit_auto_resolves_by_environment(self):
+        render_settings = _load_settings({
+            **_PROD_SQLITE_ENV,
+            'RENDER': 'true',
+            'AUTH_IP_FALLBACK': 'auto',
+            **self._CLOUDINARY_ENV,
+        })
+        self.assertEqual(render_settings.AUTH_IP_FALLBACK, 'disabled')
+        local_settings = _load_settings({
+            **_PROD_SQLITE_ENV,
+            'AUTH_IP_FALLBACK': 'auto',
+        })
+        self.assertEqual(local_settings.AUTH_IP_FALLBACK, 'remote_addr')
+
+    def test_invalid_auth_ip_fallback_raises(self):
+        with self.assertRaises(ImproperlyConfigured):
+            _load_settings({
+                'DEBUG': 'True', 'AUTH_IP_FALLBACK': 'make_it_up',
+            })
+
+    def test_unsafe_trusted_client_ip_header_still_rejected(self):
+        for header in ('X-Forwarded-For', 'Forwarded', 'X-Real-IP'):
+            with self.subTest(header=header):
+                with self.assertRaises(ImproperlyConfigured):
+                    _load_settings({
+                        'DEBUG': 'True',
+                        'TRUSTED_CLIENT_IP_HEADER': header,
+                    })
+
+    def test_allowlisted_trusted_header_is_accepted(self):
+        settings = _load_settings({
+            'DEBUG': 'True',
+            'TRUSTED_CLIENT_IP_HEADER': 'CF-Connecting-IP',
+        })
+        self.assertEqual(
+            settings.TRUSTED_CLIENT_IP_HEADER, 'CF-Connecting-IP',
+        )
 
 
 class CloudinaryStorageConfigurationTests(SimpleTestCase):

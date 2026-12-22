@@ -398,6 +398,35 @@ if _render_production and REGISTRATION_IP_FALLBACK == 'remote_addr':
         'configure the verified TRUSTED_CLIENT_IP_HEADER.'
     )
 
+# IP fallback for login, password-reset, and MFA throttling (shared resolver in
+# apps/accounts/client_ip.py).
+#   auto (default): disabled on Render production, remote_addr elsewhere
+#   disabled: no IP bucket anywhere
+#   remote_addr: use the direct peer address (rejected on Render production)
+# TRUSTED_CLIENT_IP_HEADER above applies to all limiters; leave it empty until
+# a proxy that overwrites the header is verified for the deployment.
+_AUTH_IP_FALLBACK_RAW = os.environ.get('AUTH_IP_FALLBACK', 'auto').strip().lower()
+if _AUTH_IP_FALLBACK_RAW not in {'auto', 'disabled', 'remote_addr'}:
+    raise ImproperlyConfigured(
+        'AUTH_IP_FALLBACK must be "auto", "disabled" or "remote_addr".'
+    )
+if (
+    _AUTH_IP_FALLBACK_RAW == 'remote_addr'
+    and _render_production
+    and not DEBUG
+):
+    raise ImproperlyConfigured(
+        'AUTH_IP_FALLBACK=remote_addr is not allowed on Render production: '
+        'REMOTE_ADDR is the shared proxy address. Leave it disabled or '
+        'configure the verified TRUSTED_CLIENT_IP_HEADER.'
+    )
+if _AUTH_IP_FALLBACK_RAW == 'auto':
+    AUTH_IP_FALLBACK = (
+        'disabled' if (_render_production and not DEBUG) else 'remote_addr'
+    )
+else:
+    AUTH_IP_FALLBACK = _AUTH_IP_FALLBACK_RAW
+
 # ── Multi-factor authentication (Phase 5D) ────────────────────────────────────
 # TOTP for staff accounts. Secrets are Fernet-encrypted at rest; set
 # MFA_ENCRYPTION_KEY in production (generate it with:

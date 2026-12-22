@@ -39,8 +39,11 @@ import hmac
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import DatabaseError, transaction
+from django.db.models import Case, F, Value, When
 from django.utils import timezone
 
+from . import client_ip
 from .models import PasswordResetAttempt
 
 
@@ -78,9 +81,8 @@ def keyed_email_identifier(email):
 
 
 def _client_ip(request):
-    """The direct peer address (``X-Forwarded-For`` deliberately ignored —
-    same rationale as the login limiter)."""
-    return (request.META.get('REMOTE_ADDR') or '').strip()
+    """Return the reliable client IP, or '' when no IP bucket is safe."""
+    return client_ip.get_client_ip(request)
 
 
 def throttle_remaining(request, email):
@@ -111,29 +113,49 @@ def throttle_remaining(request, email):
     return remaining
 
 
-def register_reset_request(request, email):
-    """Record one request submission for the hashed email + IP counters.
+def _increment_counter(scope, value, now, duration):
+    """Atomically increment one counter, resetting an expired window.
 
-    Called for every accepted submission — eligible or not — so attackers
-    probing unknown addresses hit exactly the same counters as real ones.
-    The counter write is a read-modify-write like the login limiter's: not
-    atomic under concurrency, acceptable at single-store SQLite scale."""
-    now = timezone.now()
-    email_value = keyed_email_identifier(email) if email else None
-
-    for scope, value in (
-        (PasswordResetAttempt.SCOPE_EMAIL, email_value),
-        (PasswordResetAttempt.SCOPE_IP, _client_ip(request)),
-    ):
-        if not value:
-            continue
+    The conditional UPDATE runs in one SQL statement, so concurrent requests
+    cannot lose increments. A missing row is retried a bounded number of
+    times (for example, if cleanup removed a stale row concurrently).
+    """
+    cutoff = now - duration
+    for _ in range(3):
         row, _ = PasswordResetAttempt.objects.get_or_create(
             scope=scope, value=value,
             defaults={'attempts': 0, 'last_attempt_at': now},
         )
-        if now - row.last_attempt_at >= _window():
-            row.attempts = 1          # fresh window: forget the stale count
-        else:
-            row.attempts += 1
-        row.last_attempt_at = now
-        row.save(update_fields=['attempts', 'last_attempt_at'])
+        updated = PasswordResetAttempt.objects.filter(pk=row.pk).update(
+            attempts=Case(
+                When(last_attempt_at__lte=cutoff, then=Value(1)),
+                default=F('attempts') + 1,
+            ),
+            last_attempt_at=now,
+        )
+        if updated:
+            return
+    raise DatabaseError('Could not update password-reset counter.')
+
+
+def register_reset_request(request, email):
+    """Record one accepted request for the hashed email + reliable IP.
+
+    Called for every accepted submission — eligible or not — so attackers
+    probing unknown addresses hit exactly the same counters as real ones.
+    Both counters update in one transaction; a database error rolls both
+    back.
+    """
+    now = timezone.now()
+    duration = _window()
+    email_value = keyed_email_identifier(email) if email else None
+
+    pairs = (
+        (PasswordResetAttempt.SCOPE_EMAIL, email_value),
+        (PasswordResetAttempt.SCOPE_IP, _client_ip(request)),
+    )
+    with transaction.atomic():
+        for scope, value in pairs:
+            if not value:
+                continue
+            _increment_counter(scope, value, now, duration)
