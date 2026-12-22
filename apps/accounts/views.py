@@ -9,6 +9,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.core.exceptions import ValidationError
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import Q
 from django.http import JsonResponse
 from django.template.loader import render_to_string
@@ -16,15 +17,20 @@ from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode, url_has_allowed_host_and_scheme
 from django.conf import settings
 from django.views.decorators.http import require_POST
-from . import bruteforce, mfa, reset_throttle
+from . import bruteforce, mfa, registration_throttle, reset_throttle
 from .forms import (
-    LoginForm, StaffCreateForm, ProfileUpdateForm,
-    StaffPasswordChangeForm, PasswordResetRequestForm,
+    CustomerRegistrationForm, LoginForm, StaffCreateForm,
+    ProfileUpdateForm, StaffPasswordChangeForm, PasswordResetRequestForm,
+    REGISTRATION_DUPLICATE_MESSAGE,
 )
 from .models import CustomUser
 from .validators import validate_password_strength
 from apps.accounts.decorators import admin_required
 from apps.audit.services import log_action
+from apps.orders.cart import (
+    preserve_guest_cart_after_login,
+    queue_guest_cart_recovery,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +60,29 @@ def _get_safe_next_url(request):
     ):
         return next_url
     return ''
+
+
+def login_and_keep_guest_cart(request, user):
+    """Log in and move any guest-session cart to the rotated session key.
+
+    Cart recovery failure must not undo or hide a successful login. The old
+    cart remains intact under its previous key, and a session marker lets a
+    later page retry the move safely.
+    """
+    previous_session_key = request.session.session_key
+    login(request, user)
+    try:
+        preserve_guest_cart_after_login(request, previous_session_key)
+    except Exception:
+        logger.exception('Guest cart preservation failed after login')
+        queue_guest_cart_recovery(request, previous_session_key)
+        if previous_session_key:
+            messages.warning(
+                request,
+                'You are signed in, but your cart could not be restored yet. '
+                'Your items are saved and will be restored when you open '
+                'your cart.',
+            )
 
 
 def login_view(request):
@@ -92,7 +121,7 @@ def login_view(request):
                 mfa.start_pending(request, user, next_url=next_url, mode='login')
                 return redirect('accounts:mfa_challenge')
 
-            login(request, user)
+            login_and_keep_guest_cart(request, user)
             bruteforce.clear_failed_attempts(request)
             messages.success(request, f'Welcome back, {user.first_name or user.username}!')
             # Only ever follow a validated internal 'next'; anything else falls
@@ -105,6 +134,66 @@ def login_view(request):
             messages.error(request, 'Invalid username or password.')
 
     return render(request, 'accounts/login.html', {'form': form})
+
+
+def register_view(request):
+    """Public customer registration with persistent attempt throttling."""
+    if request.user.is_authenticated:
+        return redirect(_default_login_redirect(request.user))
+
+    form = CustomerRegistrationForm(request.POST or None)
+
+    if request.method == 'POST':
+        email = request.POST.get('email', '')
+        try:
+            remaining = registration_throttle.claim_registration_attempt(
+                request, email,
+            )
+        except DatabaseError:
+            logger.exception('Registration throttle unavailable')
+            form.add_error(
+                None,
+                'Registration is temporarily unavailable. Please try again shortly.',
+            )
+            return render(
+                request, 'accounts/register.html', {'form': form}, status=503,
+            )
+
+        if remaining is not None:
+            form.add_error(None, registration_throttle.lockout_message(remaining))
+            return render(request, 'accounts/register.html', {'form': form}, status=429)
+
+        if form.is_valid():
+            next_url = _get_safe_next_url(request)
+            try:
+                with transaction.atomic():
+                    user = form.save()
+            except (ValidationError, IntegrityError):
+                # A concurrent registration can pass form validation and then
+                # hit the database uniqueness constraint. Keep the response
+                # useful and generic, and never expose whether the existing
+                # account is a customer or staff member.
+                logger.warning('Registration duplicate conflict', exc_info=True)
+                form.add_error(None, REGISTRATION_DUPLICATE_MESSAGE)
+                return render(request, 'accounts/register.html', {'form': form})
+            except DatabaseError:
+                logger.exception('Customer registration save failed')
+                form.add_error(
+                    None,
+                    'Registration is temporarily unavailable. Please try again shortly.',
+                )
+                return render(
+                    request, 'accounts/register.html', {'form': form}, status=503,
+                )
+
+            login_and_keep_guest_cart(request, user)
+            messages.success(
+                request,
+                'Welcome to Kape De Manubag! Your customer account is ready.',
+            )
+            return redirect(next_url or 'menu:index')
+
+    return render(request, 'accounts/register.html', {'form': form})
 
 
 def logout_view(request):
@@ -207,6 +296,7 @@ def profile_view(request):
     return render(request, 'accounts/profile.html', {
         'form': form,
         'mfa_enabled': mfa.has_confirmed_device(request.user),
+        'mfa_eligible': mfa.can_enroll(request.user),
     })
 
 
@@ -336,12 +426,11 @@ def change_password(request):
 
 
 def password_reset_request(request):
-    """Step 1 — staff member submits their email address.
+    """Step 1 — user submits their email address.
 
-    Sends a password-reset link to the address if it belongs to an active
-    staff account (admin or cashier).  The response is always the same
-    success page whether or not a match is found (anti-enumeration: the
-    user cannot tell whether an email address is registered).
+    Sends a password-reset link to an active staff or customer account. The
+    response is always the same success page whether or not a match is found
+    (anti-enumeration: the user cannot tell whether an email is registered).
 
     Phase 5C: submissions are throttled per keyed-email-hash and per IP
     (see ``reset_throttle``).  The check runs before any account lookup or
@@ -368,13 +457,12 @@ def password_reset_request(request):
         # stale counter must never extend its own window.)
         reset_throttle.register_reset_request(request, email)
 
-        # Look up active staff only — customers do not use this portal.
+        # Look up any active account — staff and customers share this flow.
         # Use filter().first() rather than get() to avoid DoesNotExist
         # leaking account existence through exception timing.
         user = CustomUser.objects.filter(
             email__iexact=email,
             is_active=True,
-            role__in=['admin', 'cashier', 'kitchen_staff'],
         ).first()
 
         if user:
@@ -433,7 +521,7 @@ def password_reset_done(request):
 
 
 def password_reset_confirm(request, uidb64, token):
-    """Step 3 — staff member clicks the link and sets a new password.
+    """Step 3 — user clicks the link and sets a new password.
 
     The uidb64/token pair is validated by Django's built-in token generator.
     An invalid or expired link shows a clear error and never processes a
@@ -450,6 +538,7 @@ def password_reset_confirm(request, uidb64, token):
     # Check the token is valid and unused for this user.
     token_valid = (
         user is not None
+        and user.is_active
         and default_token_generator.check_token(user, token)
     )
 

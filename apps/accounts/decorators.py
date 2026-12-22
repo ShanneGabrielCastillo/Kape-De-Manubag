@@ -59,6 +59,24 @@ def kitchen_or_admin_required(view_func):
     return wrapper
 
 
+def customer_required(view_func):
+    """Allow only active, non-staff accounts with the customer role.
+
+    Anonymous users go to login with a safe ``next`` parameter. Staff,
+    superusers, inactive accounts, conflicting-flag accounts, and other
+    non-customer accounts are sent back to the public menu.
+    """
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return redirect_to_login(request.get_full_path())
+        if request.user.is_customer_account:
+            return view_func(request, *args, **kwargs)
+        messages.error(request, 'Access denied. Customer account required.')
+        return redirect('menu:index')
+    return wrapper
+
+
 def poll_kitchen_staff_required(view_func):
     """Kitchen-staff-only view whose failures are JSON for marked polls.
 

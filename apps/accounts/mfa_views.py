@@ -21,6 +21,7 @@ from django.views.decorators.http import require_POST
 from apps.audit.services import log_action
 
 from . import bruteforce, mfa
+from .views import login_and_keep_guest_cart
 
 logger = logging.getLogger(__name__)
 
@@ -229,7 +230,7 @@ def mfa_challenge(request):
                     _clear_password_counters(request, user)
                     return redirect(next_url or MANAGE_URL)
 
-                login(request, user)
+                login_and_keep_guest_cart(request, user)
                 mfa.mark_session_verified(request, user)
                 _clear_password_counters(request, user)
                 if mode == 'admin':

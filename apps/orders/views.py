@@ -130,6 +130,8 @@ def get_or_create_cart(request):
     """Get or create cart for current session"""
     if not request.session.session_key:
         request.session.create()
+    from apps.orders.cart import retry_pending_guest_cart_recovery
+    retry_pending_guest_cart_recovery(request)
     cart, _ = Cart.objects.get_or_create(session_key=request.session.session_key)
     return cart
 

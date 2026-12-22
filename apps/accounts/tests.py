@@ -1496,9 +1496,10 @@ class PasswordResetThrottleTests(TestCase):
         self.assertEqual(self.send_mock.call_args.args[0]['to'],
                          [self.admin.email])
 
-    # 3. Ineligible / inactive accounts receive the same outward response.
+    # 3. Active customers are eligible; inactive accounts stay ineligible and
+    #    every address still receives the same outward response.
 
-    def test_ineligible_and_inactive_same_response_and_no_email(self):
+    def test_active_customer_eligible_and_inactive_ineligible_same_response(self):
         CustomUser.objects.create_user(
             username='reset_customer', password=PASSWORD, role='customer',
             email='customer@example.com',
@@ -1507,11 +1508,16 @@ class PasswordResetThrottleTests(TestCase):
             username='reset_inactive', password=PASSWORD, role='cashier',
             email='inactive@example.com', is_active=False,
         )
-        for email in ('customer@example.com', 'inactive@example.com'):
-            response = self._post(email)
-            self.assertEqual(response.status_code, 302)
-            self.assertEqual(response.url, self.DONE_URL)
-        self.assertEqual(self.send_mock.call_count, 0)
+
+        customer_response = self._post('customer@example.com')
+        inactive_response = self._post('inactive@example.com')
+        self.assertEqual(customer_response.status_code, 302)
+        self.assertEqual(customer_response.url, self.DONE_URL)
+        self.assertEqual(inactive_response.status_code, 302)
+        self.assertEqual(inactive_response.url, self.DONE_URL)
+        self.assertEqual(self.send_mock.call_count, 1)
+        self.assertEqual(self.send_mock.call_args.args[0]['to'],
+                         ['customer@example.com'])
 
     # 4. Repeated requests for one email eventually stop sending emails.
 

@@ -195,6 +195,24 @@ These Render settings are validated locally (YAML parse and
 `gunicorn --check-config`); an actual Render deploy and the platform's own
 request logging still have to be verified in the Render Dashboard.
 
+Customer-registration IP throttling is disabled by default because Render's
+`REMOTE_ADDR` is the shared proxy address. To use an IP bucket, set
+`TRUSTED_CLIENT_IP_HEADER=CF-Connecting-IP` only after verifying that the
+header is overwritten by the proxy for your deployment. `X-Forwarded-For`,
+`Forwarded` and other arbitrary header names are rejected. For a direct
+non-Render deployment, `REGISTRATION_IP_FALLBACK=remote_addr` explicitly
+opts into using the direct peer address; it is rejected on Render.
+
+Expired registration-throttle rows can be removed manually (or from a future
+scheduled job) with:
+
+```bash
+python manage.py cleanup_registration_attempts
+```
+
+The command deletes rows older than the active throttle window in bounded
+batches. Active counters are kept.
+
 ### PythonAnywhere
 Historical only; it is **not** the office deployment procedure. See
 [DEPLOY_PYTHONANYWHERE.md](DEPLOY_PYTHONANYWHERE.md).

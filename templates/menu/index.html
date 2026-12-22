@@ -33,14 +33,29 @@
   </a>
   <div class="mn-nav-actions">
     {% if user.is_authenticated %}
-      <a href="{% url 'dashboard:index' %}" class="btn btn-sm btn-outline mn-nav-btn">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
-        Dashboard
-      </a>
+      {% if user.is_customer_account %}
+        <a href="{% url 'customers:home' %}" class="btn btn-sm btn-outline mn-nav-btn">
+          My Account
+        </a>
+        <a href="{% url 'accounts:logout' %}" class="btn btn-sm btn-outline mn-nav-btn">
+          Logout
+        </a>
+      {% elif user.is_admin_user or user.is_cashier %}
+        <a href="{% url 'dashboard:index' %}" class="btn btn-sm btn-outline mn-nav-btn">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
+          Dashboard
+        </a>
+      {% elif user.is_kitchen_staff %}
+        <a href="{% url 'kitchen:orders' %}" class="btn btn-sm btn-outline mn-nav-btn">
+          Kitchen Board
+        </a>
+      {% endif %}
     {% else %}
       <a href="{% url 'accounts:login' %}" class="btn btn-sm btn-outline mn-nav-btn">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-        Staff Login
+        Login
+      </a>
+      <a href="{% url 'accounts:register' %}" class="btn btn-sm btn-primary mn-nav-btn">
+        Register
       </a>
     {% endif %}
   </div>

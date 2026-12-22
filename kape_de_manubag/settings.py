@@ -113,6 +113,7 @@ INSTALLED_APPS = [
     'cloudinary',
     # Custom apps
     'apps.accounts',
+    'apps.customers',
     'apps.audit',
     'apps.menu',
     'apps.orders',
@@ -359,6 +360,43 @@ LOGIN_LOCKOUT_MINUTES = 15
 RESET_MAX_PER_EMAIL = 3
 RESET_MAX_PER_IP = 10
 RESET_THROTTLE_MINUTES = 15
+
+# Customer registration throttling (Phase 1 customer accounts).
+# Counters live in the database so they are shared across Gunicorn workers.
+# The email counter stores a keyed hash. IP counters are disabled by default
+# because REMOTE_ADDR is a shared proxy address on Render; enable an IP bucket
+# only with a verified proxy header or an explicitly confirmed direct peer.
+# See apps/accounts/registration_throttle.py for details.
+REGISTRATION_MAX_PER_EMAIL = int(os.environ.get('REGISTRATION_MAX_PER_EMAIL', '3'))
+REGISTRATION_MAX_PER_IP = int(os.environ.get('REGISTRATION_MAX_PER_IP', '10'))
+REGISTRATION_THROTTLE_MINUTES = int(
+    os.environ.get('REGISTRATION_THROTTLE_MINUTES', '15')
+)
+TRUSTED_CLIENT_IP_HEADER = os.environ.get('TRUSTED_CLIENT_IP_HEADER', '').strip()
+REGISTRATION_IP_FALLBACK = (
+    os.environ.get('REGISTRATION_IP_FALLBACK', 'disabled').strip().lower()
+)
+
+# Only verified, proxy-owned single-value headers are allowed. In particular,
+# X-Forwarded-For, Forwarded and X-Real-IP are rejected.
+_ALLOWED_TRUSTED_IP_HEADERS = {'cf-connecting-ip'}
+if TRUSTED_CLIENT_IP_HEADER and (
+    TRUSTED_CLIENT_IP_HEADER.lower() not in _ALLOWED_TRUSTED_IP_HEADERS
+):
+    raise ImproperlyConfigured(
+        'TRUSTED_CLIENT_IP_HEADER must be empty or CF-Connecting-IP. '
+        'X-Forwarded-For, Forwarded and other arbitrary headers are not trusted.'
+    )
+if REGISTRATION_IP_FALLBACK not in {'disabled', 'remote_addr'}:
+    raise ImproperlyConfigured(
+        'REGISTRATION_IP_FALLBACK must be "disabled" or "remote_addr".'
+    )
+if _render_production and REGISTRATION_IP_FALLBACK == 'remote_addr':
+    raise ImproperlyConfigured(
+        'REGISTRATION_IP_FALLBACK=remote_addr is not allowed on Render: '
+        'REMOTE_ADDR is the shared proxy address. Leave it disabled or '
+        'configure the verified TRUSTED_CLIENT_IP_HEADER.'
+    )
 
 # ── Multi-factor authentication (Phase 5D) ────────────────────────────────────
 # TOTP for staff accounts. Secrets are Fernet-encrypted at rest; set

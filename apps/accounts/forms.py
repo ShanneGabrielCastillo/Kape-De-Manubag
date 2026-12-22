@@ -10,6 +10,15 @@ from .validators import (
 )
 
 
+# Public registration does not say whether a matching account belongs to a
+# customer or staff member. Keep this message generic for both duplicate
+# usernames and duplicate email addresses.
+REGISTRATION_DUPLICATE_MESSAGE = (
+    'An account with these details already exists. '
+    'Please sign in or use different details.'
+)
+
+
 class LoginForm(AuthenticationForm):
     username = forms.CharField(widget=forms.TextInput(attrs={
         'class': 'form-control',
@@ -24,6 +33,91 @@ class LoginForm(AuthenticationForm):
         'placeholder': 'Password',
         'autocomplete': 'current-password',
     }))
+
+
+class CustomerRegistrationForm(UserCreationForm):
+    """Public self-service registration for customer accounts only.
+
+    Role and permission fields are intentionally absent from the form. The
+    save path forces the safe customer values regardless of any extra POST
+    data.
+    """
+
+    first_name = forms.CharField(
+        required=True,
+        max_length=150,
+        widget=forms.TextInput(attrs={
+            'class': 'form-control',
+            'placeholder': 'First name',
+            'autocomplete': 'given-name',
+        }),
+    )
+    last_name = forms.CharField(
+        required=True,
+        max_length=150,
+        widget=forms.TextInput(attrs={
+            'class': 'form-control',
+            'placeholder': 'Last name',
+            'autocomplete': 'family-name',
+        }),
+    )
+    email = forms.EmailField(
+        required=True,
+        widget=forms.EmailInput(attrs={
+            'class': 'form-control',
+            'placeholder': 'Email address',
+            'autocomplete': 'email',
+        }),
+    )
+
+    class Meta:
+        model = CustomUser
+        fields = ['username', 'first_name', 'last_name', 'email', 'password1', 'password2']
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['username'].widget.attrs.update({
+            'class': 'form-control',
+            'placeholder': 'Username',
+            'autocomplete': 'username',
+            'autocapitalize': 'none',
+            'autocorrect': 'off',
+        })
+        self.fields['password1'].widget.attrs.update({
+            'class': 'form-control',
+            'placeholder': 'Password',
+            'autocomplete': 'new-password',
+        })
+        self.fields['password2'].widget.attrs.update({
+            'class': 'form-control',
+            'placeholder': 'Confirm password',
+            'autocomplete': 'new-password',
+        })
+
+    def clean_username(self):
+        username = self.cleaned_data.get('username')
+        if username and CustomUser.objects.filter(username=username).exists():
+            raise forms.ValidationError(REGISTRATION_DUPLICATE_MESSAGE)
+        return username
+
+    def clean_email(self):
+        email = normalize_email(self.cleaned_data.get('email'))
+        if email and CustomUser.objects.filter(email__iexact=email).exists():
+            raise forms.ValidationError(REGISTRATION_DUPLICATE_MESSAGE)
+        return email
+
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        user.email = normalize_email(user.email)
+        # Never trust posted role/permission values. These assignments are
+        # authoritative for every public registration.
+        user.role = 'customer'
+        user.is_staff = False
+        user.is_superuser = False
+        user.is_active = True
+        if commit:
+            user.save()
+        return user
 
 
 class StaffCreateForm(UserCreationForm):

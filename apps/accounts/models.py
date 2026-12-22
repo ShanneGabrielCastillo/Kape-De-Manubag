@@ -78,6 +78,16 @@ class CustomUser(AbstractUser):
     def is_customer(self):
         return self.role == 'customer'
 
+    @property
+    def is_customer_account(self):
+        """True only for an active, non-staff customer account."""
+        return (
+            self.is_active
+            and self.role == 'customer'
+            and not self.is_staff
+            and not self.is_superuser
+        )
+
     # ── Soft-deactivation workflow ──────────────────────────────────────────
     # Accounts are deactivated, never deleted, so every historical record
     # (orders, finance records, reports) keeps its reference to this user.
@@ -293,6 +303,40 @@ class PasswordResetAttempt(models.Model):
             models.UniqueConstraint(
                 fields=['scope', 'value'],
                 name='unique_password_reset_scope_value',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.get_scope_display()}: {self.value[:12]}… ({self.attempts})'
+
+
+class RegistrationAttempt(models.Model):
+    """Throttle counters for public customer registration (Phase 1).
+
+    Counters are stored in the database so every Gunicorn worker sees the
+    same values. Email keys are HMAC-SHA256 digests and never store the raw
+    address; IP keys store the resolved client IP string.
+    """
+
+    SCOPE_EMAIL = 'email'
+    SCOPE_IP = 'ip'
+    SCOPE_CHOICES = [
+        (SCOPE_EMAIL, 'Email (keyed hash)'),
+        (SCOPE_IP, 'IP address'),
+    ]
+
+    scope = models.CharField(max_length=10, choices=SCOPE_CHOICES)
+    value = models.CharField(max_length=64)
+    attempts = models.PositiveIntegerField(default=0)
+    last_attempt_at = models.DateTimeField()
+
+    class Meta:
+        verbose_name = 'Registration attempt'
+        verbose_name_plural = 'Registration attempts'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['scope', 'value'],
+                name='unique_registration_scope_value',
             ),
         ]
 

@@ -1,4 +1,5 @@
 from django.db.models import Count
+from .cart import retry_pending_guest_cart_recovery
 from .models import Cart
 
 
@@ -22,6 +23,9 @@ def cart_count(request):
 
     count = 0
     if hasattr(request, 'session'):
+        # If login rotated the session key and cart movement failed, retry
+        # before showing the badge. The helper logs failures and never raises.
+        retry_pending_guest_cart_recovery(request)
         session_key = request.session.session_key
         if session_key:
             result = (
