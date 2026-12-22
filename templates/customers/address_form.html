@@ -1,0 +1,74 @@
+{% extends "customers/base.html" %}
+
+{% block page_title %}{% if address %}Edit Address{% else %}Add Address{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{% if address %}Edit Address{% else %}Add Address{% endif %}</h1>
+    <p class="page-subtitle">
+      {% if address %}Update this saved delivery address.{% else %}Save a delivery address for your account.{% endif %}
+    </p>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-body cust-form-card">
+    <form method="post" novalidate>
+      {% csrf_token %}
+
+      {% if form.non_field_errors %}
+      <div class="alert alert-error" style="margin-bottom:14px">
+        {{ form.non_field_errors.0 }}
+      </div>
+      {% endif %}
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.label.id_for_label }}">Label</label>
+        {{ form.label }}
+        {% if form.label.errors %}<small style="color:var(--red-accent)">{{ form.label.errors.0 }}</small>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.recipient_name.id_for_label }}">Recipient Name</label>
+        {{ form.recipient_name }}
+        {% if form.recipient_name.errors %}<small style="color:var(--red-accent)">{{ form.recipient_name.errors.0 }}</small>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.mobile_number.id_for_label }}">Mobile Number</label>
+        {{ form.mobile_number }}
+        {% if form.mobile_number.errors %}<small style="color:var(--red-accent)">{{ form.mobile_number.errors.0 }}</small>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.delivery_address.id_for_label }}">Complete Delivery Address</label>
+        {{ form.delivery_address }}
+        {% if form.delivery_address.errors %}<small style="color:var(--red-accent)">{{ form.delivery_address.errors.0 }}</small>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.barangay.id_for_label }}">Barangay / Area</label>
+        {{ form.barangay }}
+        {% if form.barangay.errors %}<small style="color:var(--red-accent)">{{ form.barangay.errors.0 }}</small>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.landmark.id_for_label }}">Landmark <span style="font-weight:400;color:#999">(optional)</span></label>
+        {{ form.landmark }}
+        {% if form.landmark.errors %}<small style="color:var(--red-accent)">{{ form.landmark.errors.0 }}</small>{% endif %}
+      </div>
+
+      <div class="cust-check-row">
+        {{ form.is_default }}
+        <label for="{{ form.is_default.id_for_label }}">{{ form.is_default.label }}</label>
+      </div>
+
+      <div class="cust-form-actions">
+        <button type="submit" class="btn btn-primary">Save Address</button>
+        <a href="{% url 'customers:address_list' %}" class="btn btn-outline">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

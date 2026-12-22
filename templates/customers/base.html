@@ -1,0 +1,259 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}{% block page_title %}My Account{% endblock %} — Kape De Manubag{% endblock %}
+
+{% block body_class %}kdm-customer-body{% endblock %}
+
+{% block extra_css %}
+<style>
+  .cust-page {
+    min-height: 100vh;
+    background: var(--cream, #f7f1e8);
+    color: var(--brown-dark, #3b2a1e);
+  }
+  .cust-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--cream-white, #fffdf9);
+    border-bottom: 1px solid #eadfce;
+    box-shadow: 0 2px 10px rgba(59, 42, 30, 0.05);
+  }
+  .cust-topbar-inner {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 12px 16px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .cust-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: 'Playfair Display', serif;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--brown-dark, #3b2a1e);
+    text-decoration: none;
+  }
+  .cust-logout {
+    font-size: 0.82rem;
+    color: var(--brown-mid, #7a5c43);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .cust-tabs {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 0 12px 8px;
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .cust-tabs::-webkit-scrollbar { display: none; }
+  .cust-tab {
+    flex: 0 0 auto;
+    padding: 8px 12px;
+    border-radius: 999px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--brown-mid, #7a5c43);
+    text-decoration: none;
+    background: #f4eadc;
+    border: 1px solid transparent;
+  }
+  .cust-tab.active {
+    background: var(--brown-mid, #7a5c43);
+    color: #fff;
+  }
+  .cust-main {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 20px 16px 48px;
+  }
+  .cust-main .page-header {
+    margin-bottom: 16px;
+  }
+  .cust-main .page-title {
+    font-size: 1.35rem;
+    margin: 0 0 4px;
+  }
+  .cust-main .page-subtitle {
+    font-size: 0.86rem;
+    color: #7c6a5a;
+    margin: 0;
+  }
+  .cust-main .card {
+    border-radius: 14px;
+    border: 1px solid #eadfce;
+    box-shadow: 0 2px 12px rgba(59, 42, 30, 0.05);
+    background: var(--cream-white, #fffdf9);
+  }
+  .cust-main .profile-layout {
+    display: grid;
+    gap: 16px;
+  }
+  .cust-main .form-control {
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .cust-home-welcome {
+    text-align: center;
+    padding: 6px 0;
+  }
+  .cust-home-welcome h2 {
+    font-family: 'DM Sans', sans-serif;
+    font-size: 1.15rem;
+    font-weight: 700;
+    margin: 0 0 8px;
+  }
+  .cust-home-welcome p {
+    font-size: 0.88rem;
+    color: #6b6259;
+    line-height: 1.6;
+    margin: 0 0 22px;
+  }
+  .cust-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .cust-address-list {
+    display: grid;
+    gap: 14px;
+  }
+  .cust-address-card {
+    padding: 16px;
+    border-radius: 14px;
+    background: var(--cream-white, #fffdf9);
+    border: 1px solid #eadfce;
+    box-shadow: 0 2px 10px rgba(59, 42, 30, 0.05);
+  }
+  .cust-address-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .cust-address-label {
+    font-size: 0.8rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--brown-mid, #7a5c43);
+  }
+  .cust-badge-default {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #fff;
+    background: var(--brown-mid, #7a5c43);
+    border-radius: 999px;
+    padding: 2px 9px;
+  }
+  .cust-address-recipient {
+    font-weight: 700;
+    font-size: 0.95rem;
+    margin: 0 0 2px;
+  }
+  .cust-address-line {
+    font-size: 0.86rem;
+    color: #5d5146;
+    line-height: 1.55;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .cust-address-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    align-items: center;
+  }
+  .cust-address-actions form { margin: 0; }
+  .cust-btn-sm {
+    padding: 6px 12px;
+    font-size: 0.8rem;
+  }
+  .cust-empty {
+    text-align: center;
+    padding: 28px 18px;
+  }
+  .cust-empty p {
+    margin: 0 0 16px;
+    color: #7c6a5a;
+    font-size: 0.9rem;
+    line-height: 1.6;
+  }
+  .cust-form-card {
+    padding: 20px 16px;
+  }
+  .cust-form-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 6px;
+  }
+  .cust-form-actions .btn { flex: 1 1 auto; }
+  .cust-check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 1rem;
+  }
+  .cust-check-row label {
+    font-size: 0.88rem;
+    color: #5d5146;
+  }
+  .cust-confirm-card {
+    padding: 20px 16px;
+  }
+  .cust-confirm-card p {
+    font-size: 0.9rem;
+    line-height: 1.6;
+    color: #5d5146;
+  }
+  @media (min-width: 720px) {
+    .cust-main { padding-top: 28px; }
+    .cust-form-card { padding: 24px; }
+    .cust-address-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="cust-page">
+  <header class="cust-topbar">
+    <div class="cust-topbar-inner">
+      <a href="{% url 'customers:home' %}" class="cust-brand">
+        <span aria-hidden="true">☕</span>
+        <span>Kape De Manubag</span>
+      </a>
+      <a href="{% url 'accounts:logout' %}" class="cust-logout">Logout</a>
+    </div>
+    <nav class="cust-tabs" aria-label="Customer account navigation">
+      <a href="{% url 'customers:home' %}"
+         class="cust-tab{% if request.resolver_match.app_name == 'customers' and request.resolver_match.url_name == 'home' %} active{% endif %}">
+        Overview
+      </a>
+      <a href="{% url 'accounts:profile' %}"
+         class="cust-tab{% if request.resolver_match.app_name == 'accounts' and request.resolver_match.url_name == 'profile' %} active{% endif %}">
+        Profile
+      </a>
+      <a href="{% url 'customers:address_list' %}"
+         class="cust-tab{% if request.resolver_match.app_name == 'customers' and request.resolver_match.url_name in 'address_list,address_add,address_edit,address_delete' %} active{% endif %}">
+        Saved Addresses
+      </a>
+      <a href="{% url 'menu:index' %}" class="cust-tab">Browse Menu</a>
+    </nav>
+  </header>
+
+  <main class="cust-main">
+    {% block content %}{% endblock %}
+  </main>
+</div>
+{% endblock %}

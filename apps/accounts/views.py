@@ -297,6 +297,11 @@ def profile_view(request):
         'form': form,
         'mfa_enabled': mfa.has_confirmed_device(request.user),
         'mfa_eligible': mfa.can_enroll(request.user),
+        'base_template': (
+            'customers/base.html'
+            if request.user.is_customer_account
+            else 'base_admin.html'
+        ),
     })
 
 

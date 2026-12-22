@@ -1,0 +1,46 @@
+{% extends "customers/base.html" %}
+
+{% block page_title %}Delete Address{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Delete Address</h1>
+    <p class="page-subtitle">Please confirm this action.</p>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-body cust-confirm-card">
+    <p>Are you sure you want to delete this saved address?</p>
+    <div class="cust-address-card" style="margin-bottom:16px">
+      <div class="cust-address-head">
+        <span class="cust-address-label">{{ address.get_label_display }}</span>
+        {% if address.is_default %}<span class="cust-badge-default">Default</span>{% endif %}
+      </div>
+      <p class="cust-address-recipient">{{ address.recipient_name }}</p>
+      <p class="cust-address-line">{{ address.mobile_number }}</p>
+      <p class="cust-address-line">{{ address.delivery_address }}</p>
+      <p class="cust-address-line">{{ address.barangay }}</p>
+      {% if address.landmark %}
+      <p class="cust-address-line"><strong>Landmark:</strong> {{ address.landmark }}</p>
+      {% endif %}
+    </div>
+
+    {% if address.is_default and has_other_addresses %}
+    <p>Another saved address will become your default address.</p>
+    {% endif %}
+
+    <form method="post">
+      {% csrf_token %}
+      <div class="cust-form-actions">
+        <button type="submit" class="btn btn-primary"
+                style="background:var(--red-accent);border-color:var(--red-accent)">
+          Delete Address
+        </button>
+        <a href="{% url 'customers:address_list' %}" class="btn btn-outline">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

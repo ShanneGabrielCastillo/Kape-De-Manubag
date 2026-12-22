@@ -1,0 +1,62 @@
+{% extends "customers/base.html" %}
+
+{% block page_title %}Saved Addresses{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Saved Addresses</h1>
+    <p class="page-subtitle">Manage the delivery addresses saved to your account.</p>
+  </div>
+  <a href="{% url 'customers:address_add' %}" class="btn btn-primary cust-btn-sm">
+    + Add Address
+  </a>
+</div>
+
+{% if addresses %}
+<div class="cust-address-list">
+  {% for address in addresses %}
+  <article class="cust-address-card">
+    <div class="cust-address-head">
+      <span class="cust-address-label">{{ address.get_label_display }}</span>
+      {% if address.is_default %}
+      <span class="cust-badge-default">Default</span>
+      {% endif %}
+    </div>
+
+    <p class="cust-address-recipient">{{ address.recipient_name }}</p>
+    <p class="cust-address-line">{{ address.mobile_number }}</p>
+    <p class="cust-address-line">{{ address.delivery_address }}</p>
+    <p class="cust-address-line">{{ address.barangay }}</p>
+    {% if address.landmark %}
+    <p class="cust-address-line"><strong>Landmark:</strong> {{ address.landmark }}</p>
+    {% endif %}
+
+    <div class="cust-address-actions">
+      <a href="{% url 'customers:address_edit' address.pk %}"
+         class="btn btn-outline cust-btn-sm">Edit</a>
+      {% if not address.is_default %}
+      <form method="post" action="{% url 'customers:address_set_default' address.pk %}">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-outline cust-btn-sm">Set as Default</button>
+      </form>
+      {% endif %}
+      <a href="{% url 'customers:address_delete' address.pk %}"
+         class="btn btn-outline cust-btn-sm"
+         style="border-color:var(--red-accent);color:var(--red-accent)">Delete</a>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card">
+  <div class="card-body cust-empty">
+    <p>You have no saved delivery addresses yet.<br>
+       Add an address to make future checkouts faster.</p>
+    <a href="{% url 'customers:address_add' %}" class="btn btn-primary">
+      Add Your First Address
+    </a>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
