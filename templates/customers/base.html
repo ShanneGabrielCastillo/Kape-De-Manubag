@@ -244,6 +244,10 @@
          class="cust-tab{% if request.resolver_match.app_name == 'accounts' and request.resolver_match.url_name == 'profile' %} active{% endif %}">
         Profile
       </a>
+      <a href="{% url 'customers:order_list' %}"
+         class="cust-tab{% if request.resolver_match.app_name == 'customers' and request.resolver_match.url_name in 'order_list,order_detail' %} active{% endif %}">
+        My Orders
+      </a>
       <a href="{% url 'customers:address_list' %}"
          class="cust-tab{% if request.resolver_match.app_name == 'customers' and request.resolver_match.url_name in 'address_list,address_add,address_edit,address_delete' %} active{% endif %}">
         Saved Addresses

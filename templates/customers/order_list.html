@@ -1,0 +1,142 @@
+{% extends "customers/base.html" %}
+
+{% block page_title %}My Orders{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<style>
+  .cust-order-list {
+    display: grid;
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+  .cust-order-card {
+    padding: 16px;
+    border-radius: 14px;
+    background: var(--cream-white, #fffdf9);
+    border: 1px solid #eadfce;
+    box-shadow: 0 2px 10px rgba(59, 42, 30, 0.05);
+  }
+  .cust-order-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .cust-order-number {
+    font-weight: 700;
+    font-size: 0.95rem;
+    color: var(--brown-dark, #3b2a1e);
+  }
+  .cust-order-meta {
+    display: grid;
+    gap: 4px;
+    margin: 0 0 12px;
+    font-size: 0.86rem;
+    color: #5d5146;
+    line-height: 1.5;
+  }
+  .cust-order-meta-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .cust-order-meta-row span:first-child { color: #7c6a5a; }
+  .cust-order-total {
+    font-weight: 700;
+    color: var(--brown-dark, #3b2a1e);
+  }
+  .cust-order-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .cust-order-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    font-size: 0.86rem;
+    color: #5d5146;
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">My Orders</h1>
+    <p class="page-subtitle">View the orders placed with your account.</p>
+  </div>
+</div>
+
+{% if orders %}
+<div class="cust-order-list">
+  {% for order in orders %}
+  <article class="cust-order-card">
+    <div class="cust-order-head">
+      <span class="cust-order-number">{{ order.order_number }}</span>
+      {% if order.is_paid %}
+      <span class="cust-badge-default">Paid</span>
+      {% else %}
+      <span class="cust-address-label">Unpaid</span>
+      {% endif %}
+    </div>
+
+    <div class="cust-order-meta">
+      <div class="cust-order-meta-row">
+        <span>Date</span>
+        <span>{{ order.created_at|date:"M j, Y g:i A" }}</span>
+      </div>
+      <div class="cust-order-meta-row">
+        <span>Status</span>
+        <span>{{ order.get_status_display }}</span>
+      </div>
+      <div class="cust-order-meta-row">
+        <span>Order Type</span>
+        <span>{{ order.get_order_type_display }}</span>
+      </div>
+      <div class="cust-order-meta-row">
+        <span>Payment Method</span>
+        <span>{{ order.get_payment_method_display|default:"—" }}</span>
+      </div>
+      <div class="cust-order-meta-row">
+        <span>Total</span>
+        <span class="cust-order-total">₱{{ order.total|floatformat:2 }}</span>
+      </div>
+    </div>
+
+    <div class="cust-order-actions">
+      <a href="{% url 'customers:order_detail' order.pk %}"
+         class="btn btn-outline cust-btn-sm">View Details</a>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+
+{% if page_obj.has_other_pages %}
+<nav class="cust-order-pagination" aria-label="Order history pages">
+  {% if page_obj.has_previous %}
+  <a class="btn btn-outline cust-btn-sm"
+     href="?page={{ page_obj.previous_page_number }}">← Previous</a>
+  {% endif %}
+  <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+  {% if page_obj.has_next %}
+  <a class="btn btn-outline cust-btn-sm"
+     href="?page={{ page_obj.next_page_number }}">Next →</a>
+  {% endif %}
+</nav>
+{% endif %}
+
+{% else %}
+<div class="card">
+  <div class="card-body cust-empty">
+    <p>You have no orders yet.<br>
+       Orders you place while signed in to your account will appear here.</p>
+    <a href="{% url 'menu:index' %}" class="btn btn-primary">Browse Menu</a>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

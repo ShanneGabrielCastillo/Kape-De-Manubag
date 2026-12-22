@@ -560,7 +560,18 @@ def checkout_view(request):
                         snap_barangay = form.cleaned_data.get('barangay', '')
                         snap_landmark = form.cleaned_data.get('landmark', '')
 
+                    # Ownership: only an active, non-staff customer account
+                    # owns the order. Guests and staff accounts stay unowned.
+                    order_customer = (
+                        request.user
+                        if (
+                            request.user.is_authenticated
+                            and request.user.is_customer_account
+                        )
+                        else None
+                    )
                     order = Order.objects.create(
+                        customer=order_customer,
                         customer_name=form.cleaned_data['customer_name'],
                         customer_phone=snap_phone,
                         delivery_address=snap_address,

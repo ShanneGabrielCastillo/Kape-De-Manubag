@@ -452,6 +452,17 @@ class Order(models.Model):
         ),
     )
 
+    # Customer account ownership.  Null for guest checkout orders, POS orders,
+    # and all historical orders created before Phase 4.  Never inferred from
+    # name, email, or phone number.
+    customer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='orders',
+        help_text='Customer account that placed this order, if any.',
+    )
+
     # Staff
     cashier = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -615,6 +626,12 @@ class Order(models.Model):
             models.Index(
                 fields=['updated_at', 'id'],
                 name='idx_order_updated_id',
+            ),
+            # Covers the customer order-history list:
+            # filter customer=<user> ORDER BY -created_at.
+            models.Index(
+                fields=['customer', '-created_at'],
+                name='idx_order_customer_created',
             ),
         ]
 
