@@ -8,7 +8,7 @@
   <div class="login-card">
     <div class="login-brand">
       <h1>☕ Kape De Manubag</h1>
-      <p>Staff Management Portal</p>
+      <p>Sign in to your customer or staff account</p>
     </div>
 
     <form method="post" id="login-form">
@@ -47,6 +47,10 @@
 
     <div style="text-align:center;margin-top:20px;display:flex;flex-direction:column;gap:10px">
       <a href="{% url 'accounts:password_reset' %}" style="color:var(--caramel);font-size:0.85rem;font-weight:600">Forgot your password?</a>
+      <span style="color:#888;font-size:0.85rem">
+        New customer?
+        <a href="{% url 'accounts:register' %}" style="color:var(--caramel);font-weight:600">Create an account</a>
+      </span>
       <a href="{% url 'menu:index' %}" style="color:#aaa;font-size:0.85rem">← Back to Menu</a>
     </div>
   </div>

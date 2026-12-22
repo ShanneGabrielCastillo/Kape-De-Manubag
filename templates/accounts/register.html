@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Create Customer Account — Kape De Manubag{% endblock %}
+
+{% block body %}
+<div class="login-page">
+  <div class="login-card">
+    <div class="login-brand">
+      <h1>☕ Kape De Manubag</h1>
+      <p>Create your customer account</p>
+    </div>
+
+    <form method="post" id="register-form" novalidate>
+      {% csrf_token %}
+
+      {% if form.non_field_errors %}
+      <div class="alert alert-error" style="margin-bottom:1rem" role="alert">
+        {{ form.non_field_errors.0 }}
+      </div>
+      {% endif %}
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.username.id_for_label }}">Username</label>
+        {{ form.username }}
+        {% if form.username.errors %}
+          <small style="color:var(--red-accent)" role="alert">{{ form.username.errors.0 }}</small>
+        {% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.first_name.id_for_label }}">First Name</label>
+        {{ form.first_name }}
+        {% if form.first_name.errors %}
+          <small style="color:var(--red-accent)" role="alert">{{ form.first_name.errors.0 }}</small>
+        {% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.last_name.id_for_label }}">Last Name</label>
+        {{ form.last_name }}
+        {% if form.last_name.errors %}
+          <small style="color:var(--red-accent)" role="alert">{{ form.last_name.errors.0 }}</small>
+        {% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.email.id_for_label }}">Email Address</label>
+        {{ form.email }}
+        {% if form.email.errors %}
+          <small style="color:var(--red-accent)" role="alert">{{ form.email.errors.0 }}</small>
+        {% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.password1.id_for_label }}">Password</label>
+        {{ form.password1 }}
+        <div style="font-size:0.78rem;color:#888;line-height:1.5;margin-top:5px">
+          {{ form.password1.help_text|safe }}
+        </div>
+        {% if form.password1.errors %}
+          <small style="color:var(--red-accent)" role="alert">{{ form.password1.errors.0 }}</small>
+        {% endif %}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="{{ form.password2.id_for_label }}">Confirm Password</label>
+        {{ form.password2 }}
+        {% if form.password2.errors %}
+          <small style="color:var(--red-accent)" role="alert">{{ form.password2.errors.0 }}</small>
+        {% endif %}
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-block btn-lg" style="margin-top:8px">
+        Create Account →
+      </button>
+    </form>
+
+    <div style="text-align:center;margin-top:20px;display:flex;flex-direction:column;gap:10px">
+      <span style="color:#888;font-size:0.85rem">
+        Already have an account?
+        <a href="{% url 'accounts:login' %}" style="color:var(--caramel);font-weight:600">Sign In</a>
+      </span>
+      <a href="{% url 'menu:index' %}" style="color:#aaa;font-size:0.85rem">← Back to Menu</a>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -17,6 +17,7 @@ urlpatterns = [
     path('health/', health.health_check, name='health'),
     path('', include('apps.menu.urls')),
     path('accounts/', include('apps.accounts.urls')),
+    path('customers/', include('apps.customers.urls')),
     path('orders/', include('apps.orders.urls')),
     path('dashboard/', include('apps.dashboard.urls')),
     path('inventory/', include('apps.inventory.urls')),

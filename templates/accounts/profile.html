@@ -210,7 +210,8 @@
     </div>
   </div>
 
-  {# Two-factor authentication card (Phase 5D) #}
+  {# Two-factor authentication card (Phase 5D) — staff/admin only #}
+  {% if mfa_eligible %}
   <div class="card">
     <div class="card-header"><h3><i data-lucide="shield-check" class="btn-icon" aria-hidden="true"></i> Two-Factor Authentication</h3></div>
     <div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
@@ -226,6 +227,7 @@
       </a>
     </div>
   </div>
+  {% endif %}
 
 </div><!-- /.profile-layout -->
 
