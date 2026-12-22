@@ -26,7 +26,7 @@ def address_list(request):
 
 @customer_required
 def address_add(request):
-    form = CustomerAddressForm(request.POST or None)
+    form = CustomerAddressForm(request.POST or None, user=request.user)
     if request.method == 'POST' and form.is_valid():
         services.create_address(request.user, form)
         messages.success(request, 'Address saved.')

@@ -14,6 +14,13 @@ class CustomerAddressForm(forms.ModelForm):
     Ownership is never accepted from the client; the views and services assign
     ``request.user`` server-side. ``is_default`` is handled by the default
     address service, not by direct model assignment.
+
+    Pass ``user=request.user`` when constructing the form for the *add* view
+    so that ``recipient_name`` is pre-filled with the account holder's full
+    name.  The field remains editable because the delivery recipient may differ
+    from the account holder.  The initial is not applied when the form is
+    re-rendered after a validation error (POST data already carries whatever
+    the user typed) or when editing an existing instance.
     """
 
     mobile_number = forms.CharField(
@@ -69,9 +76,26 @@ class CustomerAddressForm(forms.ModelForm):
         }
 
     def __init__(self, *args, **kwargs):
+        # Pop the optional user kwarg before passing anything to super().
+        user = kwargs.pop('user', None)
         super().__init__(*args, **kwargs)
         if self.instance and self.instance.pk:
             self.fields['is_default'].initial = self.instance.is_default
+        # Pre-fill recipient_name with the account holder's full name only when:
+        #   • this is a new address (no existing instance pk), AND
+        #   • the form is unbound (not bound to POST data, so a validation
+        #     error re-render keeps the user's typed value), AND
+        #   • a user object was supplied.
+        if (
+            user is not None
+            and not (self.instance and self.instance.pk)
+            and not self.is_bound  # unbound only — not a bound POST form
+        ):
+            full_name = ' '.join(
+                part for part in (user.first_name, user.last_name) if part
+            ).strip()
+            if full_name:
+                self.fields['recipient_name'].initial = full_name
 
     def clean_recipient_name(self):
         value = (self.cleaned_data.get('recipient_name') or '').strip()

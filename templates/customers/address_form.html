@@ -2,73 +2,300 @@
 
 {% block page_title %}{% if address %}Edit Address{% else %}Add Address{% endif %}{% endblock %}
 
+{% block extra_css %}
+{{ block.super }}
+<style>
+/* ── Address form — visual refinements ──────────────────────────────────────
+   Uses existing CSS variables from main.css where they apply. Some colour
+   values are hardcoded because no matching project variable exists.          */
+
+.addr-form-wrap {
+  background: var(--cream-white, #fffdf9);
+  border: 1px solid #eadfce;
+  border-radius: 16px;
+  box-shadow: 0 2px 14px rgba(59, 42, 30, 0.06);
+  padding: 24px 20px 28px;
+}
+
+/* Page heading row */
+.addr-form-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid #eadfce;
+}
+.addr-form-heading-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--brown-mid, #7a5c43);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.addr-form-heading-icon svg { color: #fff; }
+.addr-form-heading-text h1 {
+  font-size: 1.3rem;
+  font-weight: 700;
+  margin: 0 0 2px;
+  color: var(--brown-dark, #3b2a1e);
+}
+.addr-form-heading-text p {
+  font-size: 0.84rem;
+  color: #7c6a5a;
+  margin: 0;
+}
+
+/* Two-column grid for barangay + landmark side-by-side on wider screens */
+.addr-form-row-2 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+@media (min-width: 560px) {
+  .addr-form-row-2 { grid-template-columns: 1fr 1fr; gap: 0 20px; }
+}
+
+/* Field groups */
+.addr-fg {
+  margin-bottom: 18px;
+}
+.addr-fg:last-of-type { margin-bottom: 0; }
+
+.addr-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--brown-dark, #3b2a1e);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+.addr-label svg { opacity: 0.65; flex-shrink: 0; }
+.addr-label-opt {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.8rem;
+  color: #9b8c7e;
+}
+
+/* Tighten the standard form-control appearance */
+.addr-form-wrap .form-control,
+.addr-form-wrap select.form-control {
+  border-color: #d6c9b8;
+  background: #fdf9f4;
+  color: var(--brown-dark, #3b2a1e);
+  border-radius: 9px;
+  font-size: 0.9rem;
+  padding: 9px 12px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.addr-form-wrap .form-control:focus,
+.addr-form-wrap select.form-control:focus {
+  border-color: var(--brown-mid, #7a5c43);
+  box-shadow: 0 0 0 3px rgba(122, 92, 67, 0.12);
+  outline: none;
+}
+.addr-form-wrap textarea.form-control { resize: vertical; min-height: 90px; }
+
+/* Inline validation errors */
+.addr-field-error {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--red-accent, #dc3545);
+  margin-top: 4px;
+}
+
+/* Pre-fill hint beneath recipient name */
+.addr-prefill-hint {
+  font-size: 0.78rem;
+  color: #9b8c7e;
+  margin-top: 4px;
+}
+
+/* Default checkbox row */
+.addr-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 14px 14px;
+  background: #f7f0e6;
+  border: 1px solid #e3d4bf;
+  border-radius: 10px;
+  margin-bottom: 22px;
+}
+.addr-check-row input[type="checkbox"] { margin-top: 2px; flex-shrink: 0; }
+.addr-check-row label {
+  font-size: 0.88rem;
+  color: var(--brown-dark, #3b2a1e);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* Divider between field groups and footer */
+.addr-form-divider {
+  border: none;
+  border-top: 1px solid #eadfce;
+  margin: 24px 0 20px;
+}
+
+/* Footer buttons */
+.addr-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: flex-end;
+}
+.addr-form-footer .btn { min-width: 130px; }
+</style>
+{% endblock %}
+
 {% block content %}
-<div class="page-header">
-  <div>
-    <h1 class="page-title">{% if address %}Edit Address{% else %}Add Address{% endif %}</h1>
-    <p class="page-subtitle">
-      {% if address %}Update this saved delivery address.{% else %}Save a delivery address for your account.{% endif %}
-    </p>
+<div class="addr-form-wrap">
+
+  {# ── Heading ─────────────────────────────────────────────────────────── #}
+  <div class="addr-form-heading">
+    <div class="addr-form-heading-icon" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" stroke-width="2.2"
+           stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+        <circle cx="12" cy="10" r="3"/>
+      </svg>
+    </div>
+    <div class="addr-form-heading-text">
+      <h1>{% if address %}Edit Address{% else %}Add Address{% endif %}</h1>
+      <p>{% if address %}Update this saved delivery address.{% else %}Save a delivery address for your account.{% endif %}</p>
+    </div>
   </div>
-</div>
 
-<div class="card">
-  <div class="card-body cust-form-card">
-    <form method="post" novalidate>
-      {% csrf_token %}
+  <form method="post" novalidate>
+    {% csrf_token %}
 
-      {% if form.non_field_errors %}
-      <div class="alert alert-error" style="margin-bottom:14px">
-        {{ form.non_field_errors.0 }}
-      </div>
-      {% endif %}
+    {% if form.non_field_errors %}
+    <div class="alert alert-error" style="margin-bottom:16px">
+      {{ form.non_field_errors.0 }}
+    </div>
+    {% endif %}
 
-      <div class="form-group">
-        <label class="form-label" for="{{ form.label.id_for_label }}">Label</label>
+    {# ── Default checkbox — prominent position at the top ────────────── #}
+    <div class="addr-check-row">
+      {{ form.is_default }}
+      <label for="{{ form.is_default.id_for_label }}">{{ form.is_default.label }}</label>
+    </div>
+
+    {# ── Label + Recipient in a 2-col row on wider screens ────────────── #}
+    <div class="addr-form-row-2">
+      <div class="addr-fg">
+        <label class="addr-label" for="{{ form.label.id_for_label }}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="2.5"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
+            <line x1="7" y1="7" x2="7.01" y2="7"/>
+          </svg>
+          Label
+        </label>
         {{ form.label }}
-        {% if form.label.errors %}<small style="color:var(--red-accent)">{{ form.label.errors.0 }}</small>{% endif %}
+        {% if form.label.errors %}<small class="addr-field-error">{{ form.label.errors.0 }}</small>{% endif %}
       </div>
 
-      <div class="form-group">
-        <label class="form-label" for="{{ form.recipient_name.id_for_label }}">Recipient Name</label>
+      <div class="addr-fg">
+        <label class="addr-label" for="{{ form.recipient_name.id_for_label }}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="2.5"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+            <circle cx="12" cy="7" r="4"/>
+          </svg>
+          Recipient Name
+        </label>
         {{ form.recipient_name }}
-        {% if form.recipient_name.errors %}<small style="color:var(--red-accent)">{{ form.recipient_name.errors.0 }}</small>{% endif %}
+        {% if form.recipient_name.errors %}
+          <small class="addr-field-error">{{ form.recipient_name.errors.0 }}</small>
+        {% else %}
+          <small class="addr-prefill-hint">Edit if someone else is receiving the order.</small>
+        {% endif %}
       </div>
+    </div>
 
-      <div class="form-group">
-        <label class="form-label" for="{{ form.mobile_number.id_for_label }}">Mobile Number</label>
-        {{ form.mobile_number }}
-        {% if form.mobile_number.errors %}<small style="color:var(--red-accent)">{{ form.mobile_number.errors.0 }}</small>{% endif %}
-      </div>
+    {# ── Mobile number ────────────────────────────────────────────────── #}
+    <div class="addr-fg">
+      <label class="addr-label" for="{{ form.mobile_number.id_for_label }}">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="2.5"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.69 12 19.79 19.79 0 0 1 1.61 3.35 2 2 0 0 1 3.59 1h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L7.91 8.6a16 16 0 0 0 5.49 5.49l.96-.96a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 21 16.92z"/>
+        </svg>
+        Mobile Number
+      </label>
+      {{ form.mobile_number }}
+      {% if form.mobile_number.errors %}<small class="addr-field-error">{{ form.mobile_number.errors.0 }}</small>{% endif %}
+    </div>
 
-      <div class="form-group">
-        <label class="form-label" for="{{ form.delivery_address.id_for_label }}">Complete Delivery Address</label>
-        {{ form.delivery_address }}
-        {% if form.delivery_address.errors %}<small style="color:var(--red-accent)">{{ form.delivery_address.errors.0 }}</small>{% endif %}
-      </div>
+    {# ── Delivery address ─────────────────────────────────────────────── #}
+    <div class="addr-fg">
+      <label class="addr-label" for="{{ form.delivery_address.id_for_label }}">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="2.5"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+          <circle cx="12" cy="10" r="3"/>
+        </svg>
+        Delivery Address
+      </label>
+      {{ form.delivery_address }}
+      {% if form.delivery_address.errors %}<small class="addr-field-error">{{ form.delivery_address.errors.0 }}</small>{% endif %}
+    </div>
 
-      <div class="form-group">
-        <label class="form-label" for="{{ form.barangay.id_for_label }}">Barangay / Area</label>
+    {# ── Barangay + Landmark side-by-side ─────────────────────────────── #}
+    <div class="addr-form-row-2">
+      <div class="addr-fg">
+        <label class="addr-label" for="{{ form.barangay.id_for_label }}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="2.5"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+            <polyline points="9 22 9 12 15 12 15 22"/>
+          </svg>
+          Barangay / Area
+        </label>
         {{ form.barangay }}
-        {% if form.barangay.errors %}<small style="color:var(--red-accent)">{{ form.barangay.errors.0 }}</small>{% endif %}
+        {% if form.barangay.errors %}<small class="addr-field-error">{{ form.barangay.errors.0 }}</small>{% endif %}
       </div>
 
-      <div class="form-group">
-        <label class="form-label" for="{{ form.landmark.id_for_label }}">Landmark <span style="font-weight:400;color:#999">(optional)</span></label>
+      <div class="addr-fg">
+        <label class="addr-label" for="{{ form.landmark.id_for_label }}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="2.5"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="7" width="20" height="14" rx="2"/>
+            <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>
+          </svg>
+          Landmark <span class="addr-label-opt">(Optional)</span>
+        </label>
         {{ form.landmark }}
-        {% if form.landmark.errors %}<small style="color:var(--red-accent)">{{ form.landmark.errors.0 }}</small>{% endif %}
+        {% if form.landmark.errors %}<small class="addr-field-error">{{ form.landmark.errors.0 }}</small>{% endif %}
       </div>
+    </div>
 
-      <div class="cust-check-row">
-        {{ form.is_default }}
-        <label for="{{ form.is_default.id_for_label }}">{{ form.is_default.label }}</label>
-      </div>
+    <hr class="addr-form-divider">
 
-      <div class="cust-form-actions">
-        <button type="submit" class="btn btn-primary">Save Address</button>
-        <a href="{% url 'customers:address_list' %}" class="btn btn-outline">Cancel</a>
-      </div>
-    </form>
-  </div>
+    <div class="addr-form-footer">
+      <a href="{% url 'customers:address_list' %}" class="btn btn-outline">
+        ← Back to Addresses
+      </a>
+      <button type="submit" class="btn btn-primary">
+        {% if address %}Save Changes{% else %}Save Address{% endif %}
+      </button>
+    </div>
+  </form>
+
 </div>
 {% endblock %}

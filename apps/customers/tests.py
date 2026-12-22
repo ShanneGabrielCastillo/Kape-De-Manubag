@@ -171,6 +171,55 @@ class CustomerAddressTests(TestCase):
         self.assertContains(response, 'Add Your First Address')
         self.assertContains(response, reverse('customers:address_add'))
 
+    def test_add_form_prefills_recipient_name_from_account_name(self):
+        """GET to address_add must pre-populate recipient_name with the
+        customer's first_name + last_name from their account."""
+        response = self.client.get(reverse('customers:address_add'))
+        self.assertEqual(response.status_code, 200)
+        # The _customer() helper creates a user with first_name='Juan',
+        # last_name='Dela Cruz', so the initial should be 'Juan Dela Cruz'.
+        form = response.context['form']
+        self.assertEqual(form.fields['recipient_name'].initial, 'Juan Dela Cruz')
+
+    def test_add_form_prefill_skipped_when_account_name_is_blank(self):
+        """If the account has no first or last name, no initial is set."""
+        blank_name_customer = CustomUser.objects.create_user(
+            username='blank_name', password=PASSWORD, role='customer',
+            first_name='', last_name='', email='blank@example.com',
+        )
+        self.client.force_login(blank_name_customer)
+        response = self.client.get(reverse('customers:address_add'))
+        form = response.context['form']
+        self.assertFalse(form.fields['recipient_name'].initial)
+
+    def test_add_form_does_not_overwrite_submitted_recipient_on_error(self):
+        """When the form has validation errors, the user's typed recipient
+        name is preserved — the account prefill must not replace it."""
+        response = self.client.post(reverse('customers:address_add'), {
+            'label': 'home',
+            'recipient_name': 'Different Person',
+            'mobile_number': 'bad',       # triggers validation error
+            'delivery_address': '1 St',
+            'barangay': 'Brgy',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('mobile_number', response.context['form'].errors)
+        # The widget must render the user's typed value, not the account name.
+        self.assertContains(response, 'Different Person')
+
+    def test_edit_form_does_not_prefill_recipient_from_account_name(self):
+        """The edit form pre-populates from the existing address instance,
+        not from the account holder's name."""
+        address = _address(self.customer, is_default=True, recipient='Someone Else')
+        response = self.client.get(
+            reverse('customers:address_edit', args=[address.pk])
+        )
+        self.assertEqual(response.status_code, 200)
+        form = response.context['form']
+        # Initial comes from the model instance, not the user's name.
+        rendered_value = form['recipient_name'].value()
+        self.assertEqual(rendered_value, 'Someone Else')
+
     def test_first_address_becomes_default_and_phone_is_normalized(self):
         response = self.client.post(reverse('customers:address_add'), ADDRESS_DATA)
         self.assertRedirects(response, reverse('customers:address_list'))
