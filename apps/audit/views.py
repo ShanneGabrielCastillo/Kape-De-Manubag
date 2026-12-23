@@ -29,6 +29,8 @@ ACTION_CATEGORIES = {
     'authentication': [
         'account.password_change',
         'account.password_reset',
+        'account.deactivate',
+        'account.email_change',
     ],
     'orders': [
         'order.payment',
@@ -57,6 +59,12 @@ ACTION_CATEGORIES = {
         'staff.create',
         'staff.deactivate',
         'staff.activate',
+    ],
+    'messaging': [
+        'messaging.conversation_created',
+        'messaging.customer_message_sent',
+        'messaging.staff_message_sent',
+        'messaging.staff_read',
     ],
     'finance': [
         'finance.create',

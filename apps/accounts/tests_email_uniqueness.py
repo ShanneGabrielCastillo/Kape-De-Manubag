@@ -110,25 +110,30 @@ class EmailUniquenessTests(TestCase):
         self.assertEqual(created.email, 'fresh@example.com')
 
     # 8b. Profile update path.
-    def test_profile_update_rejects_other_users_email(self):
-        self._user('first', 'first@example.com')
-        user = self._user('second', 'second@example.com')
+    def test_profile_update_form_does_not_include_email_field(self):
+        """Email is no longer part of ProfileUpdateForm — it has its own flow."""
+        user = self._user('noemail', 'noemail@example.com')
         form = ProfileUpdateForm(
-            data={'first_name': 'Two', 'last_name': 'User',
-                  'email': 'FIRST@example.com', 'phone': ''},
-            instance=user,
-        )
-        self.assertFalse(form.is_valid())
-        self.assertIn(EMAIL_DUPLICATE_MESSAGE, form.errors['email'])
-
-    def test_profile_update_accepts_own_email(self):
-        user = self._user('second', 'second@example.com')
-        form = ProfileUpdateForm(
-            data={'first_name': 'Two', 'last_name': 'User',
-                  'email': ' second@example.com ', 'phone': ''},
+            data={'first_name': 'No', 'last_name': 'Email', 'phone': ''},
             instance=user,
         )
         self.assertTrue(form.is_valid(), form.errors)
+        self.assertNotIn('email', form.fields)
+
+    def test_profile_update_cannot_change_email_via_profile_form(self):
+        """Submitting email through ProfileUpdateForm does not change it."""
+        user = self._user('noemail2', 'original@example.com')
+        form = ProfileUpdateForm(
+            data={
+                'first_name': 'No', 'last_name': 'Email', 'phone': '',
+                'email': 'hacked@example.com',   # injected — should be ignored
+            },
+            instance=user,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        saved = form.save()
+        saved.refresh_from_db()
+        self.assertEqual(saved.email, 'original@example.com')
 
     # 8c. Admin change form uses model validation.
     def test_admin_user_form_rejects_duplicate(self):

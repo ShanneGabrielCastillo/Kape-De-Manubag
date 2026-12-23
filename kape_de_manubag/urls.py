@@ -17,6 +17,7 @@ urlpatterns = [
     path('health/', health.health_check, name='health'),
     path('', include('apps.menu.urls')),
     path('accounts/', include('apps.accounts.urls')),
+    path('customers/messages/', include('apps.messaging.customer_urls')),
     path('customers/', include('apps.customers.urls')),
     path('orders/', include('apps.orders.urls')),
     path('dashboard/', include('apps.dashboard.urls')),
@@ -26,6 +27,7 @@ urlpatterns = [
     path('reports/', include('apps.reports.urls')),
     path('chatbot/', include('apps.chatbot.urls')),
     path('kitchen/', include('apps.kitchen.urls')),
+    path('messages/manage/', include('apps.messaging.urls')),
     path('audit/', include('apps.audit.urls')),
 ]
 

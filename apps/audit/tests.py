@@ -1036,3 +1036,76 @@ class ActivityLogAjaxTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'id="results-region"')
+
+
+# ── Phase 6 Step 2 correction: the 'messaging' audit category ─────────────────
+class MessagingCategoryAuditTests(TestCase):
+    """The messaging audit actions form their own Activity Log category.
+
+    Covers three narrow claims: the four messaging action strings map to the
+    'messaging' category in the reverse map, selecting that category in the
+    Activity Log returns the messaging audit rows (and only those), and every
+    pre-existing category and its filtering behaviour is unchanged.
+    """
+
+    def setUp(self):
+        self.admin = _create_user('msgcat_admin', 'admin')
+
+    def test_all_four_messaging_actions_map_to_messaging_category(self):
+        from apps.audit.views import ACTION_CATEGORIES, ACTION_TO_CATEGORY
+        self.assertEqual(
+            sorted(ACTION_CATEGORIES['messaging']),
+            sorted([
+                'messaging.conversation_created',
+                'messaging.customer_message_sent',
+                'messaging.staff_message_sent',
+                'messaging.staff_read',
+            ]),
+        )
+        for action in ACTION_CATEGORIES['messaging']:
+            self.assertEqual(ACTION_TO_CATEGORY[action], 'messaging')
+
+    def test_activity_log_category_filter_returns_messaging_records(self):
+        log_action(
+            self.admin, 'messaging.staff_message_sent',
+            object_type='message', object_id='7',
+            object_repr='Message #7 (cashier)',
+            detail='conversation=3',
+        )
+        log_action(self.admin, 'order.payment', object_repr='Order #001')
+        log_action(self.admin, 'settings.update', detail='unrelated')
+        self.client.force_login(self.admin)
+        response = self.client.get('/audit/', {'category': 'messaging'})
+        self.assertEqual(response.status_code, 200)
+        logs = list(response.context['logs'])
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].action, 'messaging.staff_message_sent')
+        self.assertEqual(logs[0].category_label, 'messaging')
+        # The messaging option is offered by the category filter UI.
+        self.assertIn('messaging', response.context['categories'])
+
+    def test_existing_categories_and_filtering_are_unchanged(self):
+        from apps.audit.views import ACTION_CATEGORIES, ACTION_TO_CATEGORY
+        expected_keys = {
+            'authentication', 'orders', 'products', 'categories',
+            'staff', 'finance', 'inventory', 'system', 'messaging',
+        }
+        self.assertEqual(set(ACTION_CATEGORIES), expected_keys)
+        self.assertEqual(ACTION_TO_CATEGORY['order.payment'], 'orders')
+        self.assertEqual(ACTION_TO_CATEGORY['settings.update'], 'system')
+        self.assertEqual(ACTION_TO_CATEGORY['staff.create'], 'staff')
+
+        # View-level: filtering untouched categories still isolates their rows.
+        log_action(self.admin, 'order.payment', object_repr='Order #002')
+        log_action(self.admin, 'settings.update', detail='sys entry')
+        self.client.force_login(self.admin)
+        orders = self.client.get('/audit/', {'category': 'orders'})
+        self.assertEqual(orders.status_code, 200)
+        order_logs = list(orders.context['logs'])
+        self.assertTrue(order_logs)
+        self.assertTrue(all(e.action == 'order.payment' for e in order_logs))
+        system = self.client.get('/audit/', {'category': 'system'})
+        self.assertEqual(system.status_code, 200)
+        self.assertTrue(all(
+            e.action == 'settings.update' for e in system.context['logs']
+        ))

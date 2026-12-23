@@ -189,6 +189,18 @@
     font-size: 0.9rem;
     line-height: 1.6;
   }
+  .cust-nav-badge {
+    display: inline-block;
+    min-width: 18px;
+    padding: 1px 5px;
+    margin-left: 4px;
+    border-radius: 999px;
+    background: var(--red-accent, #c0392b);
+    color: #fff;
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-align: center;
+  }
   .cust-form-card {
     padding: 20px 16px;
   }
@@ -247,6 +259,11 @@
       <a href="{% url 'customers:order_list' %}"
          class="cust-tab{% if request.resolver_match.app_name == 'customers' and request.resolver_match.url_name in 'order_list,order_detail' %} active{% endif %}">
         My Orders
+      </a>
+      <a href="{% url 'customer_messages:index' %}"
+         class="cust-tab{% if request.resolver_match.app_name == 'customer_messages' %} active{% endif %}">
+        Messages{% if customer_unread_count %}
+        <span class="cust-nav-badge" aria-label="{{ customer_unread_count }} unread messages">{{ customer_unread_count }}</span>{% endif %}
       </a>
       <a href="{% url 'customers:address_list' %}"
          class="cust-tab{% if request.resolver_match.app_name == 'customers' and request.resolver_match.url_name in 'address_list,address_add,address_edit,address_delete' %} active{% endif %}">

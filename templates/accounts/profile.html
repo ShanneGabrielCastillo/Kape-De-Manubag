@@ -210,6 +210,33 @@
     </div>
   </div>
 
+  {# Email change card (Phase 6 Step 4) #}
+  <div class="card">
+    <div class="card-header"><h3><i data-lucide="mail" class="btn-icon" aria-hidden="true"></i> Email Address</h3></div>
+    <div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+      <p style="margin:0;font-size:0.88rem;color:#888">
+        Current: <strong>{{ request.user.email|default:"(none)" }}</strong>
+      </p>
+      <a href="{% url 'accounts:email_change' %}" class="btn btn-outline" style="white-space:nowrap;flex-shrink:0">
+        Change Email
+      </a>
+    </div>
+  </div>
+
+  {# Account closure card (Phase 6 Step 3) — customer accounts only #}
+  {% if request.user.is_customer_account %}
+  <div class="card">
+    <div class="card-header"><h3><i data-lucide="user-x" class="btn-icon" aria-hidden="true"></i> Account</h3></div>
+    <div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+      <p style="margin:0;font-size:0.88rem;color:#888">
+        Closing your account deactivates it — you will not be able to sign in again.
+      </p>
+      <a href="{% url 'customers:close_account' %}" class="btn btn-outline" style="white-space:nowrap;flex-shrink:0">
+        Close Account
+      </a>
+    </div>
+  </div>
+  {% endif %}
   {# Two-factor authentication card (Phase 5D) — staff/admin only #}
   {% if mfa_eligible %}
   <div class="card">

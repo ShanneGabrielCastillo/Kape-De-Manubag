@@ -643,7 +643,7 @@ class RoleManagementTests(TestCase):
     def test_profile_update_cannot_escalate_role(self):
         self.client.force_login(self.customer)
         response = self.client.post('/accounts/profile/', {
-            'first_name': 'Hacker', 'last_name': 'McHack', 'email': 'h@example.com',
+            'first_name': 'Hacker', 'last_name': 'McHack',
         })
         self.assertEqual(response.status_code, 302)
         self.customer.refresh_from_db()
@@ -1097,7 +1097,7 @@ class ProfileImageUploadTests(TestCase):
         # straight into ``data`` and are encoded as multipart form-data.
         data = {
             'first_name': 'Test', 'last_name': 'User',
-            'email': 'pic@example.com', 'phone': '09171234567',
+            'phone': '09171234567',
         }
         if upload:
             data['profile_image'] = upload
@@ -1218,7 +1218,6 @@ class ProfileImageUploadTests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.first_name, 'Test')
         self.assertEqual(self.user.last_name, 'User')
-        self.assertEqual(self.user.email, 'pic@example.com')
         self.assertEqual(self.user.phone, '09171234567')
         self.assertFalse(self.user.profile_image)
 

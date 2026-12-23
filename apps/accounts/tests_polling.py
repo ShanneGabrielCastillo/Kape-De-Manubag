@@ -41,6 +41,30 @@ class PollRequestDetectionTests(TestCase):
             with self.subTest(prefix=prefix):
                 self.assertTrue(prefix.endswith('/'))
 
+    def test_chat_polling_paths_are_exact(self):
+        factory = RequestFactory()
+        approved = (
+            '/customers/messages/api/',
+            '/messages/manage/api/unread/',
+            '/messages/manage/12/api/',
+        )
+        for path in approved:
+            with self.subTest(path=path):
+                self.assertTrue(is_poll_request(
+                    factory.get(path, HTTP_X_KDM_POLL='1')
+                ))
+                self.assertFalse(is_poll_request(factory.get(path)))
+        rejected = (
+            '/customers/messages/api/extra/',
+            '/messages/manage/api/unread/extra/',
+            '/messages/manage/12/api/extra/',
+        )
+        for path in rejected:
+            with self.subTest(path=path):
+                self.assertFalse(is_poll_request(
+                    factory.get(path, HTTP_X_KDM_POLL='1')
+                ))
+
 
 class PollAuthenticationJsonTests(TestCase):
 

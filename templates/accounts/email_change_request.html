@@ -1,0 +1,38 @@
+{% extends base_template %}
+{% block page_title %}Change Email Address{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Change Email Address</h1>
+    <p class="page-subtitle">A verification link will be sent to your new address.</p>
+  </div>
+</div>
+{% if messages %}
+<div style="margin-bottom:16px">
+  {% for message in messages %}
+  <div class="alert alert-{{ message.tags }}" style="padding:12px 16px;border-radius:8px;margin-bottom:8px;background:#f4eadc;color:#3b2a1e;font-size:0.9rem">
+    {{ message }}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+<div class="card">
+  <div class="card-body">
+    <form method="post">
+      {% csrf_token %}
+      {% if form.new_email.errors %}
+      <div style="color:var(--red-accent,#c0392b);font-size:0.86rem;margin-bottom:12px">
+        {{ form.new_email.errors }}
+      </div>
+      {% endif %}
+      <div class="form-group">
+        <label class="form-label" for="{{ form.new_email.id_for_label }}">New Email Address</label>
+        {{ form.new_email }}
+      </div>
+      <button type="submit" class="btn btn-primary btn-block" style="margin-top:8px">
+        Send Verification Email
+      </button>
+    </form>
+  </div>
+</div>
+{% endblock %}

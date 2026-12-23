@@ -124,3 +124,35 @@ class CustomerAddressForm(forms.ModelForm):
         if normalized is None:
             raise forms.ValidationError(PH_MOBILE_INVALID_MESSAGE)
         return normalized
+
+
+class CustomerCloseAccountForm(forms.Form):
+    """Confirmation form for customer self-service account closure.
+
+    Mirrors ``StaffPasswordChangeForm.clean_current_password``: the current
+    password is verified against the already-authenticated account with
+    ``check_password`` only.  The submitted value is never stored, echoed, or
+    logged, and the error message is generic.
+    """
+    current_password = forms.CharField(
+        label='Current Password',
+        widget=forms.PasswordInput(attrs={
+            'class': 'form-control',
+            'placeholder': 'Enter your current password',
+            'autocomplete': 'current-password',
+            'id': 'id_close_current_password',
+        }),
+    )
+
+    def __init__(self, user, *args, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+
+    def clean_current_password(self):
+        current = self.cleaned_data.get('current_password')
+        if not self.user.check_password(current):
+            raise forms.ValidationError(
+                'Your current password is incorrect.',
+                code='password_incorrect',
+            )
+        return current

@@ -18,7 +18,12 @@ from django.shortcuts import redirect
 from django.urls import reverse
 
 from . import mfa
-from .polling import is_poll_request, poll_json_error, poll_return_url
+from .polling import (
+    is_json_fetch_request,
+    is_poll_request,
+    poll_json_error,
+    poll_return_url,
+)
 
 
 class ActiveUserMiddleware:
@@ -132,7 +137,7 @@ class MFAEnforcementMiddleware:
                 # Ordinary navigation keeps its exact-path redirect.
                 next_url = (
                     poll_return_url(request)
-                    if is_poll_request(request)
+                    if (is_poll_request(request) or is_json_fetch_request(request))
                     else request.get_full_path()
                 )
                 target = (

@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% load static %}
 
+{% block chat_js %}<script src="{% static 'js/chat_polling.js' %}"></script>{% endblock %}
+
 {% block body %}
 <div class="app-layout" id="app-layout">
   <!-- Sidebar -->
@@ -77,6 +79,20 @@
         <span class="nav-icon"><i data-lucide="map-pin" class="nav-icon" aria-hidden="true"></i></span>
         <span class="nav-label">Delivery Zones</span>
         <span class="sidebar-tooltip" aria-hidden="true">Delivery Zones</span>
+      </a>
+      {# Customer messages: shared cashier/admin inbox with unread badge #}
+      <a href="{% url 'messaging:inbox' %}" class="sidebar-link {% if request.resolver_match.app_name == 'messaging' and request.resolver_match.url_name in 'inbox,conversation' %}active{% endif %}"
+         id="sidebar-messages-link"
+         aria-label="Messages">
+        <span class="nav-icon"><i data-lucide="message-circle" class="nav-icon" aria-hidden="true"></i></span>
+        <span class="nav-label">Messages</span>
+        <span id="sidebar-messages-badge"
+              class="sidebar-awaiting-badge"
+              data-messages-badge
+              data-unread-url="{% url 'messaging:api_unread' %}"
+              aria-hidden="true"
+              style="display:none">0</span>
+        <span class="sidebar-tooltip" aria-hidden="true">Messages</span>
       </a>
 
       {% if user.is_admin_user %}

@@ -69,9 +69,24 @@ def customer_required(view_func):
     @wraps(view_func)
     def wrapper(request, *args, **kwargs):
         if not request.user.is_authenticated:
+            login_url = redirect_to_login(request.get_full_path()).url
+            response = poll_json_error(
+                request, 'auth_required',
+                'Your session has ended. Sign in again to continue.',
+                status=401, redirect_to=login_url,
+            )
+            if response is not None:
+                return response
             return redirect_to_login(request.get_full_path())
         if request.user.is_customer_account:
             return view_func(request, *args, **kwargs)
+        response = poll_json_error(
+            request, 'forbidden',
+            'Customer account required.',
+            status=403,
+        )
+        if response is not None:
+            return response
         messages.error(request, 'Access denied. Customer account required.')
         return redirect('menu:index')
     return wrapper

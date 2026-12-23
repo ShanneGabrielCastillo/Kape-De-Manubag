@@ -124,6 +124,7 @@ INSTALLED_APPS = [
     'apps.finance',
     'apps.chatbot',
     'apps.kitchen',
+    'apps.messaging',
 ]
 
 MIDDLEWARE = [
@@ -154,6 +155,7 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'apps.orders.context_processors.cart_count',
+                'apps.messaging.context_processors.customer_unread',
             ],
         },
     },
@@ -461,6 +463,30 @@ MFA_REQUIRE_ADMIN_ENROLLMENT = _env_bool('MFA_REQUIRE_ADMIN_ENROLLMENT', False)
 # Override via environment variables on Render (or any host).
 ORDER_RATE_LIMIT = int(os.environ.get('ORDER_RATE_LIMIT', '3'))
 ORDER_RATE_WINDOW = int(os.environ.get('ORDER_RATE_WINDOW', '600'))  # 10 minutes
+
+# ── Customer and staff chat message rate limiting ─────────────────────────────
+# Customer sends: at most CHAT_MESSAGE_RATE_LIMIT messages per
+# CHAT_MESSAGE_RATE_WINDOW seconds (default 20 / 60).  Counters are
+# database-backed so all Gunicorn workers share the same state.
+# Staff sends: at most CHAT_STAFF_MESSAGE_RATE_LIMIT messages per
+# CHAT_STAFF_MESSAGE_RATE_WINDOW seconds (default 60 / 60).  Staff have a
+# higher limit because they handle multiple conversations simultaneously.
+# The two limits are completely independent: different models, different rows,
+# different settings keys.  Override via environment variables on any host.
+# (Do not set these to 0 — a zero limit would immediately rate-limit every
+# send.  To disable, remove the call sites rather than zeroing the settings.)
+CHAT_MESSAGE_RATE_LIMIT = int(os.environ.get('CHAT_MESSAGE_RATE_LIMIT', '20'))
+CHAT_MESSAGE_RATE_WINDOW = int(os.environ.get('CHAT_MESSAGE_RATE_WINDOW', '60'))
+CHAT_STAFF_MESSAGE_RATE_LIMIT = int(os.environ.get('CHAT_STAFF_MESSAGE_RATE_LIMIT', '60'))
+CHAT_STAFF_MESSAGE_RATE_WINDOW = int(os.environ.get('CHAT_STAFF_MESSAGE_RATE_WINDOW', '60'))
+
+# ── Email-change request rate limiting (Phase 6 Step 4) ──────────────────────
+# Maximum email-change requests per account and per IP within the sliding
+# window.  Every syntactically valid submission counts, including requests
+# for the current address, occupied addresses, and Resend delivery failures.
+EMAIL_CHANGE_MAX_PER_USER        = int(os.environ.get('EMAIL_CHANGE_MAX_PER_USER', '3'))
+EMAIL_CHANGE_MAX_PER_IP          = int(os.environ.get('EMAIL_CHANGE_MAX_PER_IP', '10'))
+EMAIL_CHANGE_THROTTLE_MINUTES    = int(os.environ.get('EMAIL_CHANGE_THROTTLE_MINUTES', '60'))
 
 # ── Pagination ────────────────────────────────────────────────────────────────
 # Standard page size for all user-facing paginated lists in the system.

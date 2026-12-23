@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Email Change — Kape De Manubag{% endblock %}
+{% block body %}
+<div class="login-page">
+  <div class="login-card">
+    <div class="login-brand">
+      <h1>☕ Kape De Manubag</h1>
+    </div>
+    {% if invalid_link %}
+    <div style="text-align:center;padding:8px 0">
+      <h2 style="font-size:1.1rem;font-weight:700;color:var(--brown-dark);margin-bottom:10px">Link invalid or expired</h2>
+      <p style="font-size:0.88rem;color:#666;line-height:1.6;margin-bottom:24px">
+        This verification link has already been used, has expired, or is no longer valid.
+        If you still want to change your email, please submit a new request from your profile.
+      </p>
+      <a href="{% url 'accounts:profile' %}" class="btn btn-primary btn-block">Back to Profile</a>
+    </div>
+    {% elif address_unavailable %}
+    <div style="text-align:center;padding:8px 0">
+      <h2 style="font-size:1.1rem;font-weight:700;color:var(--brown-dark);margin-bottom:10px">Address unavailable</h2>
+      <p style="font-size:0.88rem;color:#666;line-height:1.6;margin-bottom:24px">{{ message }}</p>
+      <a href="{% url 'accounts:email_change' %}" class="btn btn-primary btn-block">Try a different address</a>
+    </div>
+    {% elif valid %}
+    <div style="text-align:center;padding:8px 0">
+      <h2 style="font-size:1.1rem;font-weight:700;color:var(--brown-dark);margin-bottom:10px">Confirm email change</h2>
+      <p style="font-size:0.88rem;color:#666;line-height:1.6;margin-bottom:16px">
+        You are confirming that your email address should be changed to
+        <strong>{{ proposed_email }}</strong>.
+      </p>
+      <form method="post">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-primary btn-block">Confirm Email Change</button>
+      </form>
+      <p style="margin-top:12px;font-size:0.82rem;color:#aaa">
+        If you did not request this change, you can safely ignore this page.
+      </p>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

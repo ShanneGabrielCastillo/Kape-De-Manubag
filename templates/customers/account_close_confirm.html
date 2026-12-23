@@ -1,0 +1,42 @@
+{% extends "customers/base.html" %}
+{% block page_title %}Close Account{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Close Account</h1>
+    <p class="page-subtitle">Please confirm this action.</p>
+  </div>
+</div>
+<div class="card">
+  <div class="card-body cust-confirm-card">
+    <p>Are you sure you want to close your account?</p>
+    <ul style="margin:0 0 16px;padding-left:20px;font-size:0.9rem;color:#5d5146;line-height:1.7">
+      <li>Your account will become <strong>inactive</strong> immediately.</li>
+      <li>You will <strong>no longer be able to log in</strong> with this account, and password reset links will no longer be issued for it.</li>
+      <li>Your existing <strong>orders</strong>, <strong>saved delivery addresses</strong>, <strong>conversations</strong>, and <strong>messages</strong> are retained for record-keeping — they are not deleted.</li>
+      <li>This action cannot be undone through the website. Contact the shop if you ever need the account restored.</li>
+    </ul>
+    {% if form.current_password.errors or form.non_field_errors %}
+    <div class="cust-address-line" style="color:var(--red-accent,#c0392b);font-weight:600;margin-bottom:12px">
+      {{ form.current_password.errors }}{{ form.non_field_errors }}
+    </div>
+    {% endif %}
+    <form method="post">
+      {% csrf_token %}
+      <div class="cust-check-row" style="margin-bottom:14px">
+        <label for="id_close_current_password" style="display:block;font-size:0.86rem;font-weight:600;color:#5d5146;margin-bottom:6px">
+          Confirm your current password
+        </label>
+        {{ form.current_password }}
+      </div>
+      <div class="cust-form-actions">
+        <button type="submit" class="btn btn-primary"
+                style="background:var(--red-accent);border-color:var(--red-accent)">
+          Close My Account
+        </button>
+        <a href="{% url 'customers:home' %}" class="btn btn-outline">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

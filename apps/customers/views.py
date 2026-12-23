@@ -1,14 +1,20 @@
 from django.contrib import messages
+from django.contrib.auth import logout
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import (
+    require_POST,
+    require_http_methods,
+)
 
 from apps.accounts.decorators import customer_required
+from apps.audit.services import log_action
 from apps.orders.models import Order
 
 from . import services
-from .forms import CustomerAddressForm
+from .forms import CustomerAddressForm, CustomerCloseAccountForm
 from .models import CustomerAddress
 
 
@@ -128,3 +134,48 @@ def address_set_default(request, pk):
     else:
         messages.success(request, 'Default address updated.')
     return redirect('customers:address_list')
+
+
+@customer_required
+@require_http_methods(['GET', 'POST'])
+def customer_close_account(request):
+    """Customer self-service account closure (Phase 6 Step 3).
+
+    GET renders a confirmation page spelling out the consequences; it never
+    changes any state.  POST verifies the current password with the same
+    ``check_password`` idiom the staff password-change form uses, then:
+      * soft-deactivates the account through ``CustomUser.deactivate()``
+        (never ``delete()`` and never a bulk ``is_active`` update) inside a
+        transaction, registering the audit callback with
+        ``transaction.on_commit`` so a rolled-back closure leaves no audit
+        row;
+      * logs the session out so closure takes effect immediately, and queues
+        the success message *after* the logout so it lands in the fresh
+        session and is rendered on the login page;
+      * redirects to the existing login view.
+
+    Staff, superusers, inactive accounts and anonymous visitors are rejected
+    by ``customer_required`` for both methods.
+    """
+    if request.method == 'POST':
+        form = CustomerCloseAccountForm(user=request.user, data=request.POST)
+        if form.is_valid():
+            with transaction.atomic():
+                request.user.deactivate()
+                transaction.on_commit(
+                    lambda u=request.user: log_action(
+                        u, 'account.deactivate', u,
+                        detail='self-service closure',
+                    )
+                )
+            logout(request)
+            messages.success(
+                request,
+                'Your account has been closed. You have been logged out.',
+            )
+            return redirect('accounts:login')
+    else:
+        form = CustomerCloseAccountForm(user=request.user)
+    return render(
+        request, 'customers/account_close_confirm.html', {'form': form},
+    )

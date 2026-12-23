@@ -94,14 +94,12 @@ class CustomerProfileTests(TestCase):
         response = self.client.post(reverse('accounts:profile'), {
             'first_name': 'Updated',
             'last_name': 'Name',
-            'email': 'updated.customer@example.com',
             'phone': '09170000000',
         })
         self.assertEqual(response.status_code, 302)
         self.customer.refresh_from_db()
         self.assertEqual(self.customer.first_name, 'Updated')
         self.assertEqual(self.customer.last_name, 'Name')
-        self.assertEqual(self.customer.email, 'updated.customer@example.com')
         self.assertEqual(self.customer.phone, '09170000000')
 
     def test_customer_cannot_modify_protected_account_fields(self):
@@ -109,7 +107,6 @@ class CustomerProfileTests(TestCase):
         response = self.client.post(reverse('accounts:profile'), {
             'first_name': 'Juan',
             'last_name': 'Dela Cruz',
-            'email': self.customer.email,
             'username': 'hacked_username',
             'role': 'admin',
             'is_staff': 'on',
@@ -125,20 +122,6 @@ class CustomerProfileTests(TestCase):
         self.assertTrue(self.customer.is_active)
         self.assertFalse(self.customer.is_admin_user)
 
-    def test_profile_email_change_rejects_duplicate_case_insensitively(self):
-        _customer(username='other_customer', email='Other.Customer@Example.com')
-        self.client.force_login(self.customer)
-        response = self.client.post(reverse('accounts:profile'), {
-            'first_name': 'Juan',
-            'last_name': 'Dela Cruz',
-            'email': 'other.customer@example.com',
-            'phone': '',
-        })
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('email', response.context['form'].errors)
-        self.customer.refresh_from_db()
-        self.assertEqual(self.customer.email, 'customer.a@example.com')
-
     def test_staff_profile_keeps_staff_layout_and_works(self):
         self.client.force_login(self.admin)
         response = self.client.get(reverse('accounts:profile'))
@@ -148,7 +131,6 @@ class CustomerProfileTests(TestCase):
         update = self.client.post(reverse('accounts:profile'), {
             'first_name': 'Admin',
             'last_name': 'User',
-            'email': 'phase2.admin@example.com',
             'phone': '',
         })
         self.assertEqual(update.status_code, 302)

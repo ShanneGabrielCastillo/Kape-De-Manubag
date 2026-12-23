@@ -23,4 +23,7 @@ urlpatterns = [
     path('mfa/disable/', mfa_views.mfa_disable, name='mfa_disable'),
     path('mfa/recovery-codes/regenerate/', mfa_views.mfa_regenerate_recovery_codes,
          name='mfa_regenerate_recovery_codes'),
+    # ── Email change (Phase 6 Step 4) ────────────────────────────────────────
+    path('email/change/', views.change_email_view, name='email_change'),
+    path('email/confirm/<str:token>/', views.confirm_email_change, name='email_change_confirm'),
 ]

@@ -8,20 +8,27 @@ from django.contrib.auth import (
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
+from django.core import signing
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import Q
 from django.http import JsonResponse
 from django.template.loader import render_to_string
+from django.urls import reverse
+from django.utils.crypto import constant_time_compare
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode, url_has_allowed_host_and_scheme
 from django.conf import settings
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_POST, require_http_methods
 from . import bruteforce, mfa, registration_throttle, reset_throttle
+from apps.accounts import email_change as _ec
+from apps.accounts import email_change_throttle
 from .forms import (
     CustomerRegistrationForm, LoginForm, StaffCreateForm,
     ProfileUpdateForm, StaffPasswordChangeForm, PasswordResetRequestForm,
+    EmailChangeForm,
     REGISTRATION_DUPLICATE_MESSAGE,
+    EMAIL_CHANGE_UNAVAILABLE_RESPONSE,
 )
 from .models import CustomUser
 from .validators import validate_password_strength
@@ -410,7 +417,6 @@ def change_password(request):
             # and is rendered as a dismissable success alert on My Profile.
             messages.success(request, 'Password changed successfully.')
             if is_ajax:
-                from django.urls import reverse
                 return JsonResponse({
                     'ok': True,
                     'redirect': reverse('accounts:profile'),
@@ -594,3 +600,257 @@ def password_reset_confirm(request, uidb64, token):
         'uidb64': uidb64,
         'token': token,
     })
+
+
+# ── Email change views (Phase 6 Step 4) ──────────────────────────────────────
+
+EMAIL_CHANGE_UNAVAILABLE = (
+    'That email address is not available. '
+    'Please choose a different address.'
+)
+
+
+@require_http_methods(['GET', 'POST'])
+@login_required
+def change_email_view(request):
+    """Step 1: authenticated user submits a proposed new email.
+
+    Every syntactically valid submission increments the throttle (before
+    any availability check or send attempt) and returns the same generic
+    response, so the caller cannot distinguish available, occupied, or
+    same-as-current addresses.
+    """
+    if request.method == 'POST':
+        form = EmailChangeForm(user=request.user, data=request.POST)
+        if form.is_valid():
+            new_email = form.cleaned_data['new_email']
+
+            # 1. Throttle check — before anything else.
+            remaining = email_change_throttle.throttle_remaining(
+                request, request.user
+            )
+            if remaining is not None:
+                messages.warning(
+                    request,
+                    'You have requested too many email changes. '
+                    'Please try again later.',
+                )
+                return redirect('accounts:email_change')
+
+            # 2. Increment throttle — before availability check and send.
+            #    Every syntactically valid submission counts, including:
+            #    same address, occupied address, available address,
+            #    and Resend delivery failures.
+            email_change_throttle.register_email_change_request(
+                request, request.user
+            )
+
+            # 3. Internal availability gate — not disclosed to the user.
+            is_same = (
+                new_email.strip().casefold()
+                == request.user.email.strip().casefold()
+            )
+            address_available = not CustomUser.objects.filter(
+                email__iexact=new_email,
+            ).exclude(pk=request.user.pk).exists()
+
+            # 4. Send only when eligible, but always show the same response.
+            if not is_same and address_available:
+                try:
+                    token = _ec.make_email_change_token(request.user, new_email)
+                    confirm_url = request.build_absolute_uri(
+                        reverse('accounts:email_change_confirm', args=[token])
+                    )
+                    subject = 'Kape De Manubag — Confirm your new email address'
+                    body = render_to_string(
+                        'accounts/email_change_email.html',
+                        {
+                            'user': request.user,
+                            'confirm_url': confirm_url,
+                            'site_name': 'Kape De Manubag',
+                        },
+                    )
+                    import resend as _resend
+                    _resend.api_key = settings.RESEND_API_KEY
+                    _resend.Emails.send({
+                        'from': settings.DEFAULT_FROM_EMAIL,
+                        'to': [new_email],
+                        'subject': subject,
+                        'text': body,
+                    })
+                except Exception:
+                    logger.exception(
+                        'Email change verification send failed for user pk=%s',
+                        request.user.pk,
+                    )
+                    # Delivery failure is not disclosed — same response shown below.
+
+            # 5. Generic response for every non-throttled syntactically valid request.
+            messages.info(request, EMAIL_CHANGE_UNAVAILABLE_RESPONSE)
+            return redirect('accounts:email_change')
+    else:
+        form = EmailChangeForm(user=request.user)
+    return render(request, 'accounts/email_change_request.html', {
+        'form': form,
+        'base_template': (
+            'customers/base.html'
+            if request.user.is_customer_account
+            else 'base_admin.html'
+        ),
+    })
+
+
+def _validate_ec_token_light(token):
+    """Cryptographic-only token check for the GET pre-flight.
+
+    Returns the payload dict, or None on any failure.
+    Does NOT lock the user row or perform state rechecks.
+    """
+    try:
+        return _ec.decode_email_change_token(token)
+    except (signing.SignatureExpired, signing.BadSignature):
+        return None
+
+
+@require_http_methods(['GET', 'POST'])
+def confirm_email_change(request, token):
+    """Step 2: user clicks the verification link.
+
+    GET  — validates token cryptographically, renders a confirmation page.
+           No DB write, no email send, no audit entry.
+    POST — independently re-validates everything, acquires a row lock,
+           rechecks active/ce/pw state, writes the new email, registers
+           on-commit callbacks for the audit entry and old-address
+           security notification.
+    """
+    if request.method == 'GET':
+        payload = _validate_ec_token_light(token)
+        if payload is None:
+            return render(request, 'accounts/email_change_confirm.html',
+                          {'invalid_link': True})
+        proposed = payload.get('email', '')
+        return render(request, 'accounts/email_change_confirm.html', {
+            'valid': True,
+            'token': token,
+            'proposed_email': proposed,
+        })
+
+    # POST — full independent re-validation and atomic update.
+    try:
+        payload = _ec.decode_email_change_token(token)
+    except (signing.SignatureExpired, signing.BadSignature):
+        return render(request, 'accounts/email_change_confirm.html',
+                      {'invalid_link': True})
+
+    new_email = _ec.normalize_email(payload.get('email', ''))
+    result = 'invalid'
+    locked_user = None
+
+    try:
+        with transaction.atomic():
+            # 1. Lock the user row — serialises concurrent confirmations on PG.
+            try:
+                locked_user = CustomUser.objects.select_for_update().get(
+                    pk=payload.get('uid'),
+                )
+            except CustomUser.DoesNotExist:
+                result = 'invalid'
+            else:
+                # 2. Recheck active state under the lock.
+                if not locked_user.is_active:
+                    result = 'invalid'
+
+                # 3. Recheck current-email binding (stale-token detection).
+                elif locked_user.email.strip().casefold() != payload.get('ce', ''):
+                    result = 'invalid'
+
+                # 4. Recheck password-state digest.
+                elif not _ec.verify_password_state(locked_user, payload):
+                    result = 'invalid'
+
+                else:
+                    # 5. Availability check using the locked row's pk.
+                    if CustomUser.objects.filter(
+                        email__iexact=new_email,
+                    ).exclude(pk=locked_user.pk).exists():
+                        result = 'unavailable'
+                    else:
+                        # 6. Capture the exact stored email BEFORE modifying.
+                        #    old_email preserves original casing for the
+                        #    security notification. payload['ce'] is casefolded
+                        #    and is used only for the stale-token check above.
+                        old_email = locked_user.email
+
+                        # 7. Write the new email.
+                        locked_user.email = new_email
+                        locked_user.save(update_fields=['email', 'updated_at'])
+
+                        # 8. Register post-commit callbacks inside the block so
+                        #    they fire only on a successful commit.
+                        transaction.on_commit(
+                            lambda u=locked_user, old=old_email, new=new_email:
+                                _ec_post_commit(u, old, new)
+                        )
+                        result = 'success'
+
+    except ValidationError as exc:
+        # CustomUser.save() converts the duplicate-email IntegrityError into
+        # ValidationError({'email': EMAIL_DUPLICATE_MESSAGE}).  Catching here
+        # (outside the atomic block) means the connection is clean — no
+        # TransactionManagementError risk.
+        from .models import EMAIL_DUPLICATE_MESSAGE as _EDM
+        email_errs = getattr(exc, 'message_dict', {}).get('email', [])
+        if any(_EDM in str(m) for m in email_errs):
+            result = 'unavailable'
+        else:
+            raise  # last-admin guard or unexpected constraint
+
+    if result == 'success':
+        messages.success(
+            request,
+            'Your email address has been updated. '
+            'A security notification has been sent to your previous address.',
+        )
+        if (request.user.is_authenticated
+                and locked_user is not None
+                and request.user.pk == locked_user.pk):
+            return redirect('accounts:profile')
+        return redirect('accounts:login')
+
+    if result == 'unavailable':
+        return render(request, 'accounts/email_change_confirm.html', {
+            'address_unavailable': True,
+            'message': EMAIL_CHANGE_UNAVAILABLE,
+        })
+    return render(request, 'accounts/email_change_confirm.html',
+                  {'invalid_link': True})
+
+
+def _ec_post_commit(user, old_email, new_email):
+    """Fire after a successful email-change commit: audit + notification."""
+    log_action(user, 'account.email_change', user)
+    try:
+        subject = 'Kape De Manubag — Your email address was changed'
+        body = render_to_string(
+            'accounts/email_change_notification.html',
+            {
+                'new_email': new_email,
+                'site_name': 'Kape De Manubag',
+                'support_text': (
+                    'If you did not make this change, '
+                    'contact us immediately.'
+                ),
+            },
+        )
+        import resend as _resend
+        _resend.api_key = settings.RESEND_API_KEY
+        _resend.Emails.send({
+            'from': settings.DEFAULT_FROM_EMAIL,
+            'to': [old_email],
+            'subject': subject,
+            'text': body,
+        })
+    except Exception:
+        logger.exception(
+            'Email change notification send failed for user pk=%s', user.pk
+        )

@@ -15,6 +15,7 @@ frontend is allowed to call on an interval. Add a prefix here when a new
 polling endpoint is introduced in a later stage.
 """
 
+import re
 from urllib.parse import urlparse
 
 from django.http import JsonResponse
@@ -44,13 +45,42 @@ POLLING_PATH_PREFIXES = (
     '/kitchen/api/',
 )
 
+# Phase 5 chat polling: exact chat API paths only. Patterns are anchored so an
+# unrelated extra path under a chat API prefix is never treated as a poll.
+POLLING_PATH_PATTERNS = (
+    re.compile(r'^/customers/messages/api/$'),
+    re.compile(r'^/messages/manage/api/unread/$'),
+    re.compile(r'^/messages/manage/\d+/api/$'),
+)
+
+
+def _is_poll_path(path):
+    if any(path.startswith(prefix) for prefix in POLLING_PATH_PREFIXES):
+        return True
+    return any(pattern.match(path) for pattern in POLLING_PATH_PATTERNS)
+
+
+def is_json_fetch_request(request):
+    """True for polling or explicit JSON fetch calls (not page navigation).
+
+    A normal browser navigation sends ``Accept: text/html`` and does not set
+    ``X-Requested-With``, so it keeps redirect/HTML behaviour. Fetch clients
+    send the XHR header or ``Accept: application/json`` and need JSON errors.
+    """
+    if is_poll_request(request):
+        return True
+    if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+        return True
+    accept = request.headers.get('Accept', '')
+    return 'application/json' in accept and 'text/html' not in accept
+
 
 def is_poll_request(request):
     """Return True only for a marked request to an approved polling path."""
     if request.headers.get(POLL_HEADER) != POLL_HEADER_VALUE:
         return False
     path = request.path or ''
-    return any(path.startswith(prefix) for prefix in POLLING_PATH_PREFIXES)
+    return _is_poll_path(path)
 
 
 def poll_return_url(request, fallback='/'):
@@ -71,7 +101,7 @@ def poll_return_url(request, fallback='/'):
         if (
             same_host
             and path.startswith('/')
-            and not path.startswith(POLLING_PATH_PREFIXES)
+            and not _is_poll_path(path)
         ):
             return path
     return fallback
@@ -84,7 +114,7 @@ def poll_json_error(request, code, message, *, status, redirect_to=None):
     (redirect / HTML) behaviour, so unmarked requests keep the existing
     browser navigation semantics exactly.
     """
-    if not is_poll_request(request):
+    if not (is_poll_request(request) or is_json_fetch_request(request)):
         return None
     payload = {'error': code, 'message': message}
     if redirect_to:

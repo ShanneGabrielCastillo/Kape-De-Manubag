@@ -17,11 +17,18 @@
       <a href="{% url 'customers:order_list' %}" class="btn btn-outline btn-block">
         My Orders
       </a>
+      <a href="{% url 'customer_messages:index' %}" class="btn btn-outline btn-block">
+        Messages{% if customer_unread_count %}
+        <span class="cust-nav-badge">{{ customer_unread_count }}</span>{% endif %}
+      </a>
       <a href="{% url 'customers:address_list' %}" class="btn btn-outline btn-block">
         Saved Addresses
       </a>
       <a href="{% url 'accounts:password_change' %}" class="btn btn-outline btn-block">
         Change Password
+      </a>
+      <a href="{% url 'customers:close_account' %}" class="btn btn-outline btn-block">
+        Close Account
       </a>
       <a href="{% url 'menu:index' %}" class="btn btn-outline btn-block">
         Browse Menu

@@ -9,6 +9,10 @@ from .validators import (
     validate_password_strength,
 )
 
+EMAIL_CHANGE_UNAVAILABLE_RESPONSE = (
+    'If that address is eligible, a verification email has been sent.'
+)
+
 
 # Public registration does not say whether a matching account belongs to a
 # customer or staff member. Keep this message generic for both duplicate
@@ -163,22 +167,12 @@ class ProfileUpdateForm(forms.ModelForm):
 
     class Meta:
         model = CustomUser
-        fields = ['first_name', 'last_name', 'email', 'phone', 'profile_image']
+        fields = ['first_name', 'last_name', 'phone', 'profile_image']
         widgets = {
             'first_name': forms.TextInput(attrs={'class': 'form-control'}),
             'last_name': forms.TextInput(attrs={'class': 'form-control'}),
-            'email': forms.EmailInput(attrs={'class': 'form-control'}),
             'phone': forms.TextInput(attrs={'class': 'form-control'}),
         }
-
-    def clean_email(self):
-        email = normalize_email(self.cleaned_data.get('email'))
-        qs = CustomUser.objects.filter(email__iexact=email)
-        if self.instance.pk is not None:
-            qs = qs.exclude(pk=self.instance.pk)
-        if email and qs.exists():
-            raise forms.ValidationError(EMAIL_DUPLICATE_MESSAGE)
-        return email
 
     def save(self, commit=True):
         user = super().save(commit=False)
@@ -297,3 +291,27 @@ class PasswordResetRequestForm(forms.Form):
             'autofocus': True,
         }),
     )
+
+
+class EmailChangeForm(forms.Form):
+    """Syntax-only validation for the email-change request.
+
+    Availability is checked privately inside the view after the form
+    validates — it is never disclosed to the submitter.
+    """
+    new_email = forms.EmailField(
+        label='New Email Address',
+        widget=forms.EmailInput(attrs={
+            'class': 'form-control',
+            'autocomplete': 'email',
+        }),
+    )
+
+    def __init__(self, user, *args, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+
+    def clean_new_email(self):
+        # Syntax check only via Django's EmailField validator.
+        # Availability is checked in the view — never disclosed here.
+        return normalize_email(self.cleaned_data.get('new_email', ''))

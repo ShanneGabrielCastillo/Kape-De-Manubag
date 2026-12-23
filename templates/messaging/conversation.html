@@ -1,0 +1,167 @@
+{% extends "base_admin.html" %}
+
+{% block page_title %}Conversation — {{ customer_display_name }}{% endblock %}
+
+{% block extra_css %}
+<style>
+  .staff-chat-card {
+    background: var(--cream-white, #fffdf9);
+    border: 1px solid #eadfce;
+    border-radius: 14px;
+    overflow: hidden;
+    max-width: 820px;
+  }
+  .staff-chat-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid #eadfce;
+  }
+  .staff-chat-title {
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--brown-dark, #3b2a1e);
+    margin: 0;
+  }
+  .staff-chat-messages {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+  .chat-msg {
+    max-width: 85%;
+    padding: 9px 12px;
+    border-radius: 14px;
+    background: #f4eadc;
+    align-self: flex-start;
+  }
+  .chat-msg-staff-self {
+    background: var(--brown-mid, #7a5c43);
+    color: #fff;
+    align-self: flex-end;
+  }
+  .chat-msg-label {
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    opacity: 0.8;
+    margin-bottom: 2px;
+  }
+  .chat-msg-body {
+    font-size: 0.9rem;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .chat-msg-time {
+    font-size: 0.7rem;
+    opacity: 0.7;
+    margin-top: 3px;
+  }
+  .chat-empty {
+    text-align: center;
+    padding: 26px 16px;
+    color: #7c6a5a;
+    font-size: 0.9rem;
+  }
+  .chat-compose {
+    padding: 12px 16px 16px;
+    border-top: 1px solid #eadfce;
+    display: grid;
+    gap: 8px;
+  }
+  .chat-compose textarea {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 64px;
+    resize: vertical;
+    border: 1px solid #d7c6b1;
+    border-radius: 10px;
+    padding: 10px;
+    font-family: inherit;
+    font-size: 0.9rem;
+  }
+  .chat-compose-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .chat-hint { font-size: 0.75rem; color: #8a7a6a; }
+  .chat-error { color: var(--red-accent, #c0392b); font-size: 0.82rem; margin: 0; }
+  .staff-chat-back {
+    display: inline-block;
+    margin-bottom: 12px;
+    font-size: 0.86rem;
+    color: var(--brown-mid, #7a5c43);
+    text-decoration: none;
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<a href="{% url 'messaging:inbox' %}" class="staff-chat-back">← Back to Messages</a>
+
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ customer_display_name }}</h1>
+    <p class="page-subtitle">Customer conversation</p>
+  </div>
+</div>
+
+<div class="staff-chat-card"
+     data-chat-root
+     data-chat-view="staff"
+     data-customer-name="{{ customer_display_name }}"
+     data-api-url="{% url 'messaging:conversation_api' conversation.pk %}"
+     data-send-url="{% url 'messaging:conversation_send' conversation.pk %}"
+     data-read-url="{% url 'messaging:conversation_read' conversation.pk %}"
+     data-poll-cursor="{{ initial_poll_cursor }}"
+     data-read-cursor="{{ initial_read_cursor }}">
+  <div class="staff-chat-head">
+    <h2 class="staff-chat-title">{{ customer_display_name }}</h2>
+    <span class="msg-inbox-unread"
+          data-chat-unread
+          {% if not unread_count %}hidden{% endif %}>{{ unread_count }}</span>
+  </div>
+
+  <div class="staff-chat-messages" data-chat-messages aria-live="polite">
+    {% for message in chat_messages %}
+    <article class="chat-msg {% if message.sender_role == 'customer' %}chat-msg-customer{% else %}chat-msg-staff-self{% endif %}"
+             data-message-id="{{ message.pk }}">
+      <div class="chat-msg-label">
+        {% if message.sender_role == 'customer' %}{{ customer_display_name }}{% else %}{{ message.get_sender_role_display }}{% endif %}
+      </div>
+      <div class="chat-msg-body">{{ message.body }}</div>
+      <div class="chat-msg-time">{{ message.created_at|date:"M j, Y g:i A" }}</div>
+    </article>
+    {% endfor %}
+  </div>
+
+  <div class="chat-empty" data-chat-empty {% if chat_messages %}hidden style="display:none"{% endif %}>
+    No messages yet.
+  </div>
+
+  <form class="chat-compose" data-chat-form novalidate>
+    {% csrf_token %}
+    <label class="chat-hint" for="staff-message-body">Reply</label>
+    <textarea id="staff-message-body"
+              name="body"
+              data-chat-input
+              maxlength="2000"
+              placeholder="Type your reply here..."
+              required></textarea>
+    <p class="chat-error" data-chat-error role="alert" hidden></p>
+    <div class="chat-compose-actions">
+      <span class="chat-hint">Plain text only. Maximum 2,000 characters.</span>
+      <button type="submit" class="btn btn-primary">Send</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -344,6 +344,41 @@ class RegistrationAttempt(models.Model):
         return f'{self.get_scope_display()}: {self.value[:12]}… ({self.attempts})'
 
 
+class EmailChangeAttempt(models.Model):
+    """Throttle counters for email-change requests (Phase 6 Step 4).
+
+    One row per tracked entity: the numeric PK of the requesting user (as a
+    string — scope 'user') and optionally the client IP (scope 'ip').  Both
+    counters are independent.  The user counter binds to the account requesting
+    the change so the target email address is never stored.
+
+    Throttled requests are not counted: a stale counter expires on its own.
+    """
+    SCOPE_USER = 'user'
+    SCOPE_IP = 'ip'
+    SCOPE_CHOICES = [
+        (SCOPE_USER, 'User'),
+        (SCOPE_IP, 'IP address'),
+    ]
+    scope = models.CharField(max_length=10, choices=SCOPE_CHOICES)
+    value = models.CharField(max_length=64)
+    attempts = models.PositiveIntegerField(default=0)
+    last_attempt_at = models.DateTimeField()
+
+    class Meta:
+        verbose_name = 'Email change attempt'
+        verbose_name_plural = 'Email change attempts'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['scope', 'value'],
+                name='unique_email_change_scope_value',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.get_scope_display()}: {self.value[:12]}… ({self.attempts})'
+
+
 class StaffMFADevice(models.Model):
     """A staff member's confirmed TOTP authenticator (Phase 5D).
 

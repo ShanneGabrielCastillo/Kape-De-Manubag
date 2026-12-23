@@ -1,0 +1,94 @@
+{% extends "base_admin.html" %}
+
+{% block page_title %}Messages{% endblock %}
+
+{% block extra_css %}
+<style>
+  .msg-inbox-list {
+    display: grid;
+    gap: 10px;
+  }
+  .msg-inbox-row {
+    display: block;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--cream-white, #fffdf9);
+    border: 1px solid #eadfce;
+    box-shadow: 0 2px 8px rgba(59, 42, 30, 0.05);
+    text-decoration: none;
+    color: inherit;
+  }
+  .msg-inbox-row:hover {
+    border-color: var(--brown-mid, #7a5c43);
+  }
+  .msg-inbox-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 4px;
+  }
+  .msg-inbox-name {
+    font-weight: 700;
+    color: var(--brown-dark, #3b2a1e);
+    font-size: 0.95rem;
+  }
+  .msg-inbox-unread {
+    display: inline-block;
+    min-width: 20px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--red-accent, #c0392b);
+    color: #fff;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-align: center;
+  }
+  .msg-inbox-preview {
+    margin: 0 0 4px;
+    color: #5d5146;
+    font-size: 0.86rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .msg-inbox-time {
+    font-size: 0.75rem;
+    color: #8a7a6a;
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Messages</h1>
+    <p class="page-subtitle">Customer conversations shared by cashiers and administrators.</p>
+  </div>
+</div>
+
+<div class="msg-inbox-list"
+     data-inbox-list
+     {% if not conversations %}hidden style="display:none"{% endif %}>
+  {% for conversation in conversations %}
+  <a href="{% url 'messaging:conversation' conversation.pk %}"
+     class="msg-inbox-row"
+     data-conversation-id="{{ conversation.pk }}">
+    <div class="msg-inbox-top">
+      <span class="msg-inbox-name" data-conversation-name>{{ conversation.customer_display_name }}</span>
+      <span class="msg-inbox-unread"
+            data-unread-count
+            {% if not conversation.unread_count %}hidden{% endif %}>{{ conversation.unread_count }}</span>
+    </div>
+    <p class="msg-inbox-preview" data-preview>{{ conversation.latest_preview }}</p>
+    <span class="msg-inbox-time" data-last-activity>{% if conversation.last_message_at %}{{ conversation.last_message_at|date:"M j, Y g:i A" }}{% endif %}</span>
+  </a>
+  {% endfor %}
+</div>
+<div class="card"
+     data-inbox-empty
+     {% if conversations %}hidden style="display:none"{% endif %}>
+  <div class="card-body cust-empty" style="text-align:center;padding:28px 18px;color:#7c6a5a">
+    <p>No conversations yet.</p>
+  </div>
+</div>
+{% endblock %}
