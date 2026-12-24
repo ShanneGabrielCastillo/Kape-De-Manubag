@@ -3,70 +3,199 @@
 {% block page_title %}My Profile{% endblock %}
 
 {% block extra_css %}
+{{ block.super }}
 <style>
-.profile-img-row {
+/* ── Profile page: scoped café-inspired account styles ── */
+.profile-page {
+  --profile-border: #eadfce;
+  --profile-border-strong: #e2d3bf;
+  --profile-surface: #fffdf9;
+  --profile-surface-soft: #fbf7ef;
+  --profile-muted: #7a6553;
+  --profile-shadow: 0 4px 18px rgba(44, 24, 16, 0.06);
+}
+
+.profile-page .page-header {
+  margin-bottom: 22px;
+}
+
+.profile-page .profile-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+@media (min-width: 992px) {
+  .profile-page .profile-layout {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 24px;
+  }
+}
+
+.profile-page .profile-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--profile-surface);
+  border: 1px solid var(--profile-border);
+  border-radius: 16px;
+  box-shadow: var(--profile-shadow);
+  overflow: hidden;
+}
+
+.profile-page .profile-card:hover {
+  box-shadow: var(--profile-shadow);
+}
+
+.profile-page .profile-card-head {
+  padding: 22px 24px 0;
+}
+
+.profile-page .profile-card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--brown-dark, #2c1810);
+}
+
+.profile-page .profile-card-title .profile-section-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--brown-warm, #7c4a3a);
+  flex-shrink: 0;
+}
+
+.profile-page .profile-card-subtitle {
+  margin: 5px 0 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--profile-muted);
+}
+
+.profile-page .profile-card-body {
+  padding: 20px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+/* ── Profile information form ── */
+.profile-page .profile-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 20px;
+  min-width: 0;
+}
+
+.profile-page .profile-avatar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  border: 1px solid var(--profile-border);
+  border-radius: 14px;
+  background: var(--profile-surface-soft);
+}
+
+.profile-page .profile-avatar-label {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--brown-mid, #4a2c2a);
+}
+
+.profile-page .profile-avatar-instruction {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--profile-muted);
+}
+
+.profile-page .profile-img-row {
   display: flex;
   align-items: center;
   gap: 20px;
   flex-wrap: wrap;
-  margin-top: 8px;
+  margin-top: 2px;
 }
-.profile-avatar-wrap {
+
+.profile-page .profile-avatar-wrap {
   position: relative;
   flex-shrink: 0;
   cursor: pointer;
 }
-.profile-avatar {
-  width: 80px;
-  height: 80px;
+
+.profile-page .profile-avatar,
+.profile-page .profile-avatar-initials {
+  width: 88px;
+  height: 88px;
   border-radius: 50%;
+}
+
+.profile-page .profile-avatar {
   object-fit: cover;
-  background: var(--cream);
-  border: 3px solid #e8ddd0;
+  background: var(--cream, #f5edd8);
+  border: 3px solid var(--profile-border-strong);
   display: block;
 }
-.profile-avatar-initials {
-  width: 80px;
-  height: 80px;
-  border-radius: 50%;
-  background: var(--cream);
-  border: 3px solid #e8ddd0;
+
+.profile-page .profile-avatar-initials {
+  background: var(--cream, #f5edd8);
+  border: 3px solid var(--profile-border-strong);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.8rem;
+  font-size: 1.9rem;
   font-weight: 700;
-  color: var(--brown-mid);
+  color: var(--brown-mid, #4a2c2a);
   font-family: 'Playfair Display', serif;
   user-select: none;
 }
-.profile-edit-badge {
+
+.profile-page .profile-edit-badge {
   position: absolute;
-  bottom: 2px;
-  right: 2px;
-  width: 26px;
-  height: 26px;
+  bottom: 4px;
+  right: 4px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  background: var(--brown-mid);
-  color: #fff;
+  background: var(--brown-mid, #4a2c2a);
+  color: #fffdf9;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.75rem;
   cursor: pointer;
-  border: 2px solid var(--cream-white);
+  border: 2px solid var(--profile-surface-soft);
   pointer-events: none; /* click handled by parent wrap */
 }
-.profile-img-actions {
+
+.profile-page .profile-edit-badge svg {
+  width: 13px;
+  height: 13px;
+}
+
+.profile-page .profile-img-actions {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
+  flex: 1;
 }
-.profile-img-filename {
-  font-size: 0.8rem;
-  color: var(--brown-mid);
+
+.profile-page .profile-img-filename {
+  font-size: 0.82rem;
   font-weight: 600;
+  color: var(--brown-mid, #4a2c2a);
   margin: 0;
   max-width: 100%;
   overflow: hidden;
@@ -74,189 +203,448 @@
   white-space: nowrap;
   display: block;
 }
-.profile-img-hint {
+
+.profile-page .profile-img-hint {
   font-size: 0.75rem;
-  color: #aaa;
+  line-height: 1.45;
+  color: var(--profile-muted);
   margin: 0;
 }
-/* Hide the native file input completely — opened via JS */
-#id_profile_image { display: none !important; }
+
+.profile-page .profile-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1.5px solid rgba(192, 57, 43, 0.4);
+  border-radius: 8px;
+  background: transparent;
+  color: #a93226;
+  font-size: 0.78rem;
+  font-weight: 600;
+  min-height: 34px;
+}
+
+.profile-page .profile-remove-btn:hover {
+  background: rgba(192, 57, 43, 0.07);
+  border-color: rgba(192, 57, 43, 0.6);
+  color: #8f271e;
+}
+
+.profile-page .profile-remove-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Hide the native file input — opened by clicking the avatar */
+.profile-page #id_profile_image {
+  display: none;
+}
+
+.profile-page .profile-fields {
+  display: grid;
+  gap: 16px;
+}
+
+.profile-page .profile-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.profile-page .profile-field-label {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--brown-mid, #4a2c2a);
+}
+
+.profile-page .form-control {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 14px;
+  border: 1.5px solid var(--profile-border-strong);
+  border-radius: 10px;
+  background: var(--profile-surface);
+  color: var(--brown-dark, #2c1810);
+  font-size: 0.9rem;
+}
+
+.profile-page .form-control:focus {
+  outline: none;
+  border-color: var(--caramel, #c17a3b);
+  box-shadow: 0 0 0 3px rgba(193, 122, 59, 0.14);
+}
+
+.profile-page .profile-error {
+  font-size: 0.78rem;
+  color: var(--red-accent, #c0392b);
+}
+
+.profile-page .profile-save-btn {
+  width: 100%;
+  margin-top: auto;
+  padding: 12px 20px;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+/* ── Account security rows ── */
+.profile-page .profile-security-card .profile-card-body {
+  padding-top: 14px;
+}
+
+.profile-page .profile-security-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.profile-page .profile-security-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 16px 0;
+  border-bottom: 1px solid #f0e6d8;
+}
+
+.profile-page .profile-security-row:last-child {
+  border-bottom: none;
+  padding-bottom: 4px;
+}
+
+.profile-page .profile-security-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: #f5ecdf;
+  color: var(--brown-mid, #4a2c2a);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.profile-page .profile-security-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.profile-page .profile-security-text {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.profile-page .profile-security-title {
+  margin: 0 0 2px;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 0.93rem;
+  font-weight: 700;
+  color: var(--brown-dark, #2c1810);
+}
+
+.profile-page .profile-security-desc {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--profile-muted);
+  overflow-wrap: anywhere;
+}
+
+.profile-page .profile-security-btn {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 8px 14px;
+  border: 1.5px solid var(--brown-mid, #4a2c2a);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--brown-mid, #4a2c2a);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.profile-page .profile-security-btn:hover {
+  background: var(--brown-mid, #4a2c2a);
+  color: var(--cream-white, #fffdf9);
+}
+
+.profile-page .profile-security-btn--danger {
+  border-color: rgba(192, 57, 43, 0.45);
+  color: #a93226;
+  background: transparent;
+  box-shadow: none;
+}
+
+.profile-page .profile-security-btn--danger:hover {
+  background: rgba(192, 57, 43, 0.07);
+  border-color: rgba(192, 57, 43, 0.6);
+  color: #8f271e;
+}
+
+/* ── Responsive ── */
+@media (max-width: 991.98px) {
+  .profile-page .profile-card-head {
+    padding: 20px 20px 0;
+  }
+  .profile-page .profile-card-body {
+    padding: 18px 20px 20px;
+  }
+  .profile-page .profile-security-card .profile-card-body {
+    padding-top: 12px;
+  }
+}
+
+@media (max-width: 575.98px) {
+  .profile-page .profile-layout {
+    gap: 16px;
+  }
+  .profile-page .page-header {
+    margin-bottom: 16px;
+  }
+  .profile-page .profile-card-head {
+    padding: 18px 16px 0;
+  }
+  .profile-page .profile-card-body {
+    padding: 16px;
+  }
+  .profile-page .profile-avatar-section {
+    padding: 14px;
+  }
+  .profile-page .profile-img-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+  .profile-page .profile-avatar,
+  .profile-page .profile-avatar-initials {
+    width: 78px;
+    height: 78px;
+  }
+  .profile-page .profile-avatar-initials {
+    font-size: 1.7rem;
+  }
+  .profile-page .profile-security-row {
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 0;
+  }
+  .profile-page .profile-remove-btn {
+    min-height: 42px;
+  }
+  .profile-page .profile-security-btn {
+    width: 100%;
+    margin-left: 0;
+    min-height: 42px;
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+  }
+}
 
 @media (max-width: 400px) {
-  .profile-img-row { flex-direction: column; align-items: flex-start; }
+  .profile-page .profile-avatar,
+  .profile-page .profile-avatar-initials {
+    width: 72px;
+    height: 72px;
+  }
 }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="page-header">
-  <div>
-    <h1 class="page-title">My Profile</h1>
-    <p class="page-subtitle">Update your account information</p>
+<div class="profile-page">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">My Profile</h1>
+      <p class="page-subtitle">Update your account information</p>
+    </div>
   </div>
-</div>
 
-<div class="profile-layout">
+  <div class="profile-layout">
 
-  <div class="card">
-    <div class="card-body">
-      <form method="post" enctype="multipart/form-data" id="profile-form">
-        {% csrf_token %}
+    {# ── Profile Information ── #}
+    <div class="card profile-card profile-card-info">
+      <div class="profile-card-head">
+        <h2 class="profile-card-title">
+          <i data-lucide="user-round" class="profile-section-icon" aria-hidden="true"></i>
+          Profile Information
+        </h2>
+        <p class="profile-card-subtitle">Your name, contact number, and profile photo.</p>
+      </div>
+      <div class="profile-card-body">
+        <form method="post" enctype="multipart/form-data" id="profile-form" class="profile-form">
+          {% csrf_token %}
 
-        {# First Name #}
-        <div class="form-group">
-          <label class="form-label">{{ form.first_name.label }}</label>
-          {{ form.first_name }}
-          {% if form.first_name.errors %}<small style="color:var(--red-accent)">{{ form.first_name.errors.0 }}</small>{% endif %}
-        </div>
+          {# Profile Image #}
+          <div class="profile-avatar-section">
+            <label class="profile-avatar-label" for="{{ form.profile_image.id_for_label }}">Profile Image</label>
+            <p class="profile-avatar-instruction">Click the photo to change your profile image.</p>
 
-        {# Last Name #}
-        <div class="form-group">
-          <label class="form-label">{{ form.last_name.label }}</label>
-          {{ form.last_name }}
-          {% if form.last_name.errors %}<small style="color:var(--red-accent)">{{ form.last_name.errors.0 }}</small>{% endif %}
-        </div>
+            {# Hidden file input — opened by clicking the avatar #}
+            {{ form.profile_image }}
 
-        {# Email #}
-        <div class="form-group">
-          <label class="form-label">Email Address</label>
-          {{ form.email }}
-          {% if form.email.errors %}<small style="color:var(--red-accent)">{{ form.email.errors.0 }}</small>{% endif %}
-        </div>
+            <div class="profile-img-row">
 
-        {# Phone #}
-        <div class="form-group">
-          <label class="form-label">Phone</label>
-          {{ form.phone }}
-          {% if form.phone.errors %}<small style="color:var(--red-accent)">{{ form.phone.errors.0 }}</small>{% endif %}
-        </div>
-
-        {# Profile Image #}
-        <div class="form-group">
-          <label class="form-label">Profile Image</label>
-
-          {# Hidden file input — opened by clicking the avatar or pencil #}
-          {{ form.profile_image }}
-
-          <div class="profile-img-row">
-
-            {# Clickable avatar — opens file picker #}
-            <div class="profile-avatar-wrap" id="avatar-wrap"
-                 onclick="document.getElementById('id_profile_image').click()"
-                 title="Click to change photo">
-              {% if user.profile_image %}
-                {# onerror falls back to initials if the image URL is unreachable #}
-                <img id="avatar-preview"
-                     src="{{ user.profile_image.url }}"
-                     alt="{{ user.first_name|first|upper|default:user.username|first|upper }}"
-                     class="profile-avatar"
-                     onerror="this.style.display='none';document.getElementById('avatar-initials').style.display='flex';">
-                <div id="avatar-initials" class="profile-avatar-initials" style="display:none">
-                  {{ user.first_name|first|upper|default:user.username|first|upper }}
-                </div>
-              {% else %}
-                <img id="avatar-preview" class="profile-avatar" src="" alt="" style="display:none">
-                <div id="avatar-initials" class="profile-avatar-initials">
-                  {{ user.first_name|first|upper|default:user.username|first|upper }}
-                </div>
-              {% endif %}
-              <span class="profile-edit-badge"><i data-lucide="pencil" class="btn-icon" aria-hidden="true"></i></span>
-            </div>
-
-            {# Side: filename + Remove Photo + hint #}
-            <div class="profile-img-actions">
-              <p class="profile-img-filename" id="img-filename">
+              {# Clickable avatar — opens file picker #}
+              <div class="profile-avatar-wrap" id="avatar-wrap"
+                   onclick="document.getElementById('id_profile_image').click()"
+                   title="Click to change photo">
                 {% if user.profile_image %}
-                  {% if user.profile_image_filename %}
-                    {{user.profile_image_filename}}
-                  {% else %}
-                    Profile photo
-                  {% endif %}
+                  {# onerror falls back to initials if the image URL is unreachable #}
+                  <img id="avatar-preview"
+                       src="{{ user.profile_image.url }}"
+                       alt="{{ user.first_name|first|upper|default:user.username|first|upper }}"
+                       class="profile-avatar"
+                       onerror="this.style.display='none';document.getElementById('avatar-initials').style.display='flex';">
+                  <div id="avatar-initials" class="profile-avatar-initials" style="display:none">
+                    {{ user.first_name|first|upper|default:user.username|first|upper }}
+                  </div>
+                {% else %}
+                  <img id="avatar-preview" class="profile-avatar" src="" alt="" style="display:none">
+                  <div id="avatar-initials" class="profile-avatar-initials">
+                    {{ user.first_name|first|upper|default:user.username|first|upper }}
+                  </div>
                 {% endif %}
-              </p>
+                <span class="profile-edit-badge"><i data-lucide="pencil" class="btn-icon" aria-hidden="true"></i></span>
+              </div>
 
-              <button type="submit" form="remove-photo-form"
-                      id="remove-photo-btn"
-                      class="btn btn-sm"
-                      style="border:2px solid var(--red-accent);color:var(--red-accent);background:transparent;{% if not user.profile_image %}display:none{% endif %}">
-                <i data-lucide="trash-2" class="btn-icon" aria-hidden="true"></i> Remove Photo
-              </button>
+              {# Side: filename + Remove Photo + hint #}
+              <div class="profile-img-actions">
+                <p class="profile-img-filename" id="img-filename">
+                  {% if user.profile_image %}
+                    {% if user.profile_image_filename %}
+                      {{ user.profile_image_filename }}
+                    {% else %}
+                      Profile photo
+                    {% endif %}
+                  {% endif %}
+                </p>
 
-              <p class="profile-img-hint">JPG, PNG, GIF, or WEBP &bull; Max 5 MB</p>
+                <button type="submit" form="remove-photo-form"
+                        id="remove-photo-btn"
+                        class="profile-remove-btn"
+                        style="{% if not user.profile_image %}display:none{% endif %}">
+                  <i data-lucide="trash-2" aria-hidden="true"></i> Remove Photo
+                </button>
 
-              {% if form.profile_image.errors %}
-              <small style="color:var(--red-accent)">{{ form.profile_image.errors.0 }}</small>
-              {% endif %}
+                <p class="profile-img-hint">JPG, PNG, GIF, or WEBP &bull; Max 5 MB</p>
+
+                {% if form.profile_image.errors %}
+                <small class="profile-error">{{ form.profile_image.errors.0 }}</small>
+                {% endif %}
+              </div>
+
+            </div>
+          </div>
+
+          {# Personal details #}
+          <div class="profile-fields">
+            {# First Name #}
+            <div class="profile-field">
+              <label class="profile-field-label" for="{{ form.first_name.id_for_label }}">{{ form.first_name.label }}</label>
+              {{ form.first_name }}
+              {% if form.first_name.errors %}<small class="profile-error">{{ form.first_name.errors.0 }}</small>{% endif %}
             </div>
 
+            {# Last Name #}
+            <div class="profile-field">
+              <label class="profile-field-label" for="{{ form.last_name.id_for_label }}">{{ form.last_name.label }}</label>
+              {{ form.last_name }}
+              {% if form.last_name.errors %}<small class="profile-error">{{ form.last_name.errors.0 }}</small>{% endif %}
+            </div>
+
+            {# Phone #}
+            <div class="profile-field">
+              <label class="profile-field-label" for="{{ form.phone.id_for_label }}">Phone</label>
+              {{ form.phone }}
+              {% if form.phone.errors %}<small class="profile-error">{{ form.phone.errors.0 }}</small>{% endif %}
+            </div>
           </div>
+
+          <button type="submit" class="btn btn-primary btn-block profile-save-btn">
+            Save Changes
+          </button>
+        </form>
+      </div>
+    </div>
+
+    {# ── Account Security ── #}
+    <div class="card profile-card profile-security-card">
+      <div class="profile-card-head">
+        <h2 class="profile-card-title">
+          <i data-lucide="shield-check" class="profile-section-icon" aria-hidden="true"></i>
+          Account Security
+        </h2>
+        <p class="profile-card-subtitle">Manage how you sign in and protect your account.</p>
+      </div>
+      <div class="profile-card-body">
+        <div class="profile-security-list">
+
+          {# Password #}
+          <div class="profile-security-row">
+            <span class="profile-security-icon" aria-hidden="true">
+              <i data-lucide="lock-keyhole"></i>
+            </span>
+            <div class="profile-security-text">
+              <h3 class="profile-security-title">Password</h3>
+              <p class="profile-security-desc">Keep your account secure by using a strong, unique password.</p>
+            </div>
+            <a href="{% url 'accounts:password_change' %}" class="btn profile-security-btn">Change Password</a>
+          </div>
+
+          {# Email Address #}
+          <div class="profile-security-row">
+            <span class="profile-security-icon" aria-hidden="true">
+              <i data-lucide="mail"></i>
+            </span>
+            <div class="profile-security-text">
+              <h3 class="profile-security-title">Email Address</h3>
+              <p class="profile-security-desc">Current: <strong>{{ request.user.email|default:"(none)" }}</strong></p>
+            </div>
+            <a href="{% url 'accounts:email_change' %}" class="btn profile-security-btn">Change Email</a>
+          </div>
+
+          {# Account Closure #}
+          {% if request.user.is_customer_account %}
+          <div class="profile-security-row">
+            <span class="profile-security-icon" aria-hidden="true">
+              <i data-lucide="user-x"></i>
+            </span>
+            <div class="profile-security-text">
+              <h3 class="profile-security-title">Account Closure</h3>
+              <p class="profile-security-desc">Closing your account deactivates it — you will not be able to sign in again.</p>
+            </div>
+            <a href="{% url 'customers:close_account' %}" class="btn profile-security-btn profile-security-btn--danger">Close Account</a>
+          </div>
+          {% endif %}
+
+          {# Multi-Factor Authentication #}
+          {% if mfa_eligible %}
+          <div class="profile-security-row">
+            <span class="profile-security-icon" aria-hidden="true">
+              <i data-lucide="shield-check"></i>
+            </span>
+            <div class="profile-security-text">
+              <h3 class="profile-security-title">Two-Factor Authentication</h3>
+              <p class="profile-security-desc">
+                {% if mfa_enabled %}Enabled — sign-in requires a code from your authenticator app.
+                {% else %}Add an authenticator app for an extra layer of security at sign-in.{% endif %}
+              </p>
+            </div>
+            <a href="{% url 'accounts:mfa_manage' %}" class="btn profile-security-btn">{% if mfa_enabled %}Manage MFA{% else %}Set Up MFA{% endif %}</a>
+          </div>
+          {% endif %}
+
         </div>
-
-        <button type="submit" class="btn btn-primary btn-block" style="margin-top:8px">
-          Save Changes
-        </button>
-      </form>
+      </div>
     </div>
-  </div>
-
-  {# Password card #}
-  <div class="card">
-    <div class="card-header"><h3><i data-lucide="lock-keyhole" class="btn-icon" aria-hidden="true"></i> Password</h3></div>
-    <div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
-      <p style="margin:0;font-size:0.88rem;color:#888">Keep your account secure by using a strong, unique password.</p>
-      <a href="{% url 'accounts:password_change' %}" class="btn btn-outline" style="white-space:nowrap;flex-shrink:0">
-        Change Password
-      </a>
-    </div>
-  </div>
-
-  {# Email change card (Phase 6 Step 4) #}
-  <div class="card">
-    <div class="card-header"><h3><i data-lucide="mail" class="btn-icon" aria-hidden="true"></i> Email Address</h3></div>
-    <div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
-      <p style="margin:0;font-size:0.88rem;color:#888">
-        Current: <strong>{{ request.user.email|default:"(none)" }}</strong>
-      </p>
-      <a href="{% url 'accounts:email_change' %}" class="btn btn-outline" style="white-space:nowrap;flex-shrink:0">
-        Change Email
-      </a>
-    </div>
-  </div>
-
-  {# Account closure card (Phase 6 Step 3) — customer accounts only #}
-  {% if request.user.is_customer_account %}
-  <div class="card">
-    <div class="card-header"><h3><i data-lucide="user-x" class="btn-icon" aria-hidden="true"></i> Account</h3></div>
-    <div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
-      <p style="margin:0;font-size:0.88rem;color:#888">
-        Closing your account deactivates it — you will not be able to sign in again.
-      </p>
-      <a href="{% url 'customers:close_account' %}" class="btn btn-outline" style="white-space:nowrap;flex-shrink:0">
-        Close Account
-      </a>
-    </div>
-  </div>
-  {% endif %}
-  {# Two-factor authentication card (Phase 5D) — staff/admin only #}
-  {% if mfa_eligible %}
-  <div class="card">
-    <div class="card-header"><h3><i data-lucide="shield-check" class="btn-icon" aria-hidden="true"></i> Two-Factor Authentication</h3></div>
-    <div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
-      <p style="margin:0;font-size:0.88rem;color:#888">
-        {% if mfa_enabled %}
-        Enabled — sign-in requires a code from your authenticator app.
-        {% else %}
-        Add an authenticator app for an extra layer of security at sign-in.
-        {% endif %}
-      </p>
-      <a href="{% url 'accounts:mfa_manage' %}" class="btn btn-outline" style="white-space:nowrap;flex-shrink:0">
-        {% if mfa_enabled %}Manage MFA{% else %}Set Up MFA{% endif %}
-      </a>
-    </div>
-  </div>
-  {% endif %}
-
-</div><!-- /.profile-layout -->
+  </div><!-- /.profile-layout -->
+</div><!-- /.profile-page -->
 
 {# Hidden form for Remove Photo — POSTs remove_photo=1 to profile_view #}
 <form id="remove-photo-form" method="post" style="display:none">

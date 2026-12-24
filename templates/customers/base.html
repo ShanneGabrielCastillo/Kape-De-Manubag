@@ -8,8 +8,12 @@
 {% block extra_css %}
 <style>
   .cust-page {
+    --cust-max: 980px;
+    --cust-border: #eadfce;
+    --cust-surface: #fffdf9;
+    --cust-muted: #7a6553;
     min-height: 100vh;
-    background: var(--cream, #f7f1e8);
+    background: var(--cream-light, #f8f2e8);
     color: var(--brown-dark, #3b2a1e);
   }
   .cust-topbar {
@@ -17,63 +21,163 @@
     top: 0;
     z-index: 20;
     background: var(--cream-white, #fffdf9);
-    border-bottom: 1px solid #eadfce;
-    box-shadow: 0 2px 10px rgba(59, 42, 30, 0.05);
+    border-bottom: 1px solid var(--cust-border);
+    box-shadow: 0 2px 12px rgba(59, 42, 30, 0.05);
   }
   .cust-topbar-inner {
-    max-width: 860px;
+    max-width: var(--cust-max);
     margin: 0 auto;
-    padding: 12px 16px 8px;
+    padding: 12px 20px 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 16px;
   }
   .cust-brand {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    font-family: 'Playfair Display', serif;
-    font-size: 1.05rem;
-    font-weight: 700;
+    gap: 12px;
+    min-width: 0;
     color: var(--brown-dark, #3b2a1e);
     text-decoration: none;
   }
+  .cust-brand-mark {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: var(--brown-mid, #4a2c2a);
+    color: var(--gold, #d4a853);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-shadow: 0 4px 12px rgba(74, 44, 42, 0.18);
+  }
+  .cust-brand-mark svg { width: 20px; height: 20px; }
+  .cust-brand-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.15;
+  }
+  .cust-brand-name {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.08rem;
+    font-weight: 700;
+    color: var(--brown-dark, #3b2a1e);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cust-brand-sub {
+    margin-top: 2px;
+    font-size: 0.66rem;
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: #8a7562;
+  }
+  .cust-account {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .cust-account-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 210px;
+    padding: 3px 10px 3px 3px;
+    border: 1px solid var(--cust-border);
+    border-radius: 999px;
+    background: #fbf7ef;
+    color: var(--brown-dark, #3b2a1e);
+    text-decoration: none;
+  }
+  .cust-account-chip.active {
+    border-color: var(--brown-mid, #4a2c2a);
+    background: var(--brown-mid, #4a2c2a);
+    color: var(--cream-white, #fffdf9);
+    box-shadow: 0 2px 8px rgba(74, 44, 42, 0.22);
+  }
+  .cust-account-chip.active .cust-account-name {
+    color: var(--cream-white, #fffdf9);
+  }
+  .cust-account-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--caramel, #c17a3b);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+  .cust-account-name {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--brown-dark, #3b2a1e);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .cust-logout {
-    font-size: 0.82rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border: 1.5px solid #e2d5c4;
+    border-radius: 9px;
+    font-size: 0.8rem;
+    font-weight: 600;
     color: var(--brown-mid, #7a5c43);
     text-decoration: none;
     white-space: nowrap;
   }
+  .cust-logout svg { width: 15px; height: 15px; }
+  .cust-logout:hover { background: #f4eadc; color: var(--brown-dark, #3b2a1e); }
   .cust-tabs {
-    max-width: 860px;
+    max-width: var(--cust-max);
     margin: 0 auto;
-    padding: 0 12px 8px;
+    padding: 0 20px 12px;
     display: flex;
-    gap: 6px;
+    align-items: center;
+    gap: 4px;
     overflow-x: auto;
     scrollbar-width: none;
   }
   .cust-tabs::-webkit-scrollbar { display: none; }
   .cust-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
     flex: 0 0 auto;
-    padding: 8px 12px;
+    padding: 9px 13px;
     border-radius: 999px;
-    font-size: 0.82rem;
+    font-size: 0.83rem;
     font-weight: 600;
-    color: var(--brown-mid, #7a5c43);
+    color: var(--cust-muted);
     text-decoration: none;
-    background: #f4eadc;
+    background: transparent;
     border: 1px solid transparent;
+    white-space: nowrap;
   }
+  .cust-tab svg { width: 15px; height: 15px; flex-shrink: 0; }
+  .cust-tab:hover { background: #f4eadc; color: var(--brown-dark, #3b2a1e); }
   .cust-tab.active {
-    background: var(--brown-mid, #7a5c43);
-    color: #fff;
+    background: var(--brown-mid, #4a2c2a);
+    color: var(--cream-white, #fffdf9);
+    box-shadow: 0 2px 8px rgba(74, 44, 42, 0.22);
   }
+  .cust-tab.active:hover { background: var(--brown-mid, #4a2c2a); color: var(--cream-white, #fffdf9); }
   .cust-main {
-    max-width: 860px;
+    max-width: var(--cust-max);
     margin: 0 auto;
-    padding: 20px 16px 48px;
+    padding: 22px 20px 48px;
   }
   .cust-main .page-header {
     margin-bottom: 16px;
@@ -92,10 +196,6 @@
     border: 1px solid #eadfce;
     box-shadow: 0 2px 12px rgba(59, 42, 30, 0.05);
     background: var(--cream-white, #fffdf9);
-  }
-  .cust-main .profile-layout {
-    display: grid;
-    gap: 16px;
   }
   .cust-main .form-control {
     width: 100%;
@@ -234,6 +334,26 @@
     .cust-form-card { padding: 24px; }
     .cust-address-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
+  @media (max-width: 575.98px) {
+    .cust-topbar-inner { padding: 10px 14px; gap: 10px; }
+    .cust-brand { gap: 10px; }
+    .cust-brand-mark { width: 36px; height: 36px; border-radius: 10px; }
+    .cust-brand-name { font-size: 1rem; }
+    .cust-brand-sub { display: none; }
+    .cust-account { gap: 8px; }
+    .cust-account-chip { padding: 3px; border: none; background: transparent; }
+    .cust-account-chip.active {
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+    }
+    .cust-account-chip.active .cust-account-avatar { box-shadow: 0 0 0 2px var(--brown-mid, #4a2c2a); }
+    .cust-account-name { display: none; }
+    .cust-logout { padding: 8px 10px; min-height: 42px; }
+    .cust-tabs { padding: 0 12px 10px; gap: 2px; }
+    .cust-tab { padding: 8px 11px; min-height: 42px; font-size: 0.8rem; }
+    .cust-main { padding: 18px 14px 40px; }
+  }
 </style>
 {% endblock %}
 
@@ -242,34 +362,59 @@
   <header class="cust-topbar">
     <div class="cust-topbar-inner">
       <a href="{% url 'customers:home' %}" class="cust-brand">
-        <span aria-hidden="true">☕</span>
-        <span>Kape De Manubag</span>
+        <span class="cust-brand-mark" aria-hidden="true">
+          <i data-lucide="coffee" class="cust-brand-icon"></i>
+        </span>
+        <span class="cust-brand-text">
+          <span class="cust-brand-name">Kape De Manubag</span>
+          <span class="cust-brand-sub">Customer Account</span>
+        </span>
       </a>
-      <a href="{% url 'accounts:logout' %}" class="cust-logout">Logout</a>
+      <div class="cust-account">
+        <a href="{% url 'accounts:profile' %}"
+           class="cust-account-chip{% if request.resolver_match.app_name == 'accounts' and request.resolver_match.url_name == 'profile' %} active{% endif %}"
+           title="My Profile">
+          <span class="cust-account-avatar" aria-hidden="true">{{ request.user.first_name|first|upper|default:request.user.username|first|upper }}</span>
+          <span class="cust-account-name">{{ request.user.get_full_name|default:request.user.username }}</span>
+        </a>
+        <a href="{% url 'accounts:logout' %}" class="cust-logout">
+          <i data-lucide="log-out" class="cust-logout-icon" aria-hidden="true"></i>
+          Logout
+        </a>
+      </div>
     </div>
     <nav class="cust-tabs" aria-label="Customer account navigation">
       <a href="{% url 'customers:home' %}"
          class="cust-tab{% if request.resolver_match.app_name == 'customers' and request.resolver_match.url_name == 'home' %} active{% endif %}">
-        Overview
-      </a>
-      <a href="{% url 'accounts:profile' %}"
-         class="cust-tab{% if request.resolver_match.app_name == 'accounts' and request.resolver_match.url_name == 'profile' %} active{% endif %}">
-        Profile
+        <i data-lucide="home" class="cust-tab-icon" aria-hidden="true"></i>
+        Home
       </a>
       <a href="{% url 'customers:order_list' %}"
          class="cust-tab{% if request.resolver_match.app_name == 'customers' and request.resolver_match.url_name in 'order_list,order_detail' %} active{% endif %}">
+        <i data-lucide="receipt" class="cust-tab-icon" aria-hidden="true"></i>
         My Orders
       </a>
       <a href="{% url 'customer_messages:index' %}"
          class="cust-tab{% if request.resolver_match.app_name == 'customer_messages' %} active{% endif %}">
+        <i data-lucide="message-circle" class="cust-tab-icon" aria-hidden="true"></i>
         Messages{% if customer_unread_count %}
         <span class="cust-nav-badge" aria-label="{{ customer_unread_count }} unread messages">{{ customer_unread_count }}</span>{% endif %}
       </a>
       <a href="{% url 'customers:address_list' %}"
          class="cust-tab{% if request.resolver_match.app_name == 'customers' and request.resolver_match.url_name in 'address_list,address_add,address_edit,address_delete' %} active{% endif %}">
+        <i data-lucide="map-pin" class="cust-tab-icon" aria-hidden="true"></i>
         Saved Addresses
       </a>
-      <a href="{% url 'menu:index' %}" class="cust-tab">Browse Menu</a>
+      <a href="{% url 'orders:cart' %}"
+         class="cust-tab{% if request.resolver_match.app_name == 'orders' and request.resolver_match.url_name == 'cart' %} active{% endif %}">
+        <i data-lucide="shopping-cart" class="cust-tab-icon" aria-hidden="true"></i>
+        Cart{% if cart_count %}
+        <span class="cust-nav-badge" aria-label="{{ cart_count }} items in cart">{{ cart_count }}</span>{% endif %}
+      </a>
+      <a href="{% url 'menu:index' %}" class="cust-tab">
+        <i data-lucide="utensils" class="cust-tab-icon" aria-hidden="true"></i>
+        Browse Menu
+      </a>
     </nav>
   </header>
 

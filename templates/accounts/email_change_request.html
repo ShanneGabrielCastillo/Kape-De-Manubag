@@ -7,16 +7,7 @@
     <p class="page-subtitle">A verification link will be sent to your new address.</p>
   </div>
 </div>
-{% if messages %}
-<div style="margin-bottom:16px">
-  {% for message in messages %}
-  <div class="alert alert-{{ message.tags }}" style="padding:12px 16px;border-radius:8px;margin-bottom:8px;background:#f4eadc;color:#3b2a1e;font-size:0.9rem">
-    {{ message }}
-  </div>
-  {% endfor %}
-</div>
-{% endif %}
-<div class="card">
+<div class="card" style="max-width:480px;margin:0 auto">
   <div class="card-body">
     <form method="post">
       {% csrf_token %}
@@ -33,6 +24,14 @@
         Send Verification Email
       </button>
     </form>
+    <a href="{% url 'accounts:profile' %}" class="btn btn-outline btn-block" style="margin-top:8px">
+      Back to Profile
+    </a>
   </div>
+  <p class="form-hint" style="margin-top:14px;font-size:0.8rem;color:#888;text-align:center;line-height:1.6">
+    Your current email remains unchanged until you click the verification
+    link.&nbsp; The link expires after&nbsp;<strong>24&nbsp;hours</strong>.
+    You can submit up to&nbsp;<strong>3&nbsp;email-change requests per hour</strong>.
+  </p>
 </div>
 {% endblock %}
