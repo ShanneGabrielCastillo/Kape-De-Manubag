@@ -25,6 +25,50 @@
     color: var(--brown-dark, #3b2a1e);
     margin: 0;
   }
+  .staff-chat-head-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .staff-chat-status {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid #eadfce;
+    background: #efe6d8;
+    color: #3b2a1e;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .staff-chat-status.is-closed {
+    background: #f3ded7;
+    border-color: #e6c7bd;
+    color: #7a3b2c;
+  }
+  .staff-chat-toggle-btn {
+    padding: 6px 10px;
+    font-size: 0.78rem;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .chat-closed-banner {
+    margin: 12px 16px 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid #eadfce;
+    background: #f7efe3;
+    color: #5d5146;
+    font-size: 0.84rem;
+    line-height: 1.4;
+  }
+  .chat-status-feedback {
+    margin: 8px 16px 0;
+    color: #5d5146;
+    font-size: 0.8rem;
+  }
   .staff-chat-messages {
     display: flex;
     flex-direction: column;
@@ -122,14 +166,32 @@
      data-api-url="{% url 'messaging:conversation_api' conversation.pk %}"
      data-send-url="{% url 'messaging:conversation_send' conversation.pk %}"
      data-read-url="{% url 'messaging:conversation_read' conversation.pk %}"
+     data-close-url="{% url 'messaging:conversation_close' conversation.pk %}"
+     data-reopen-url="{% url 'messaging:conversation_reopen' conversation.pk %}"
      data-poll-cursor="{{ initial_poll_cursor }}"
-     data-read-cursor="{{ initial_read_cursor }}">
+     data-read-cursor="{{ initial_read_cursor }}"
+     data-status-version="{{ conversation.status_version }}"
+     data-chat-is-closed="{% if conversation.is_closed %}1{% else %}0{% endif %}">
   <div class="staff-chat-head">
     <h2 class="staff-chat-title">{{ customer_display_name }}</h2>
-    <span class="msg-inbox-unread"
-          data-chat-unread
-          {% if not unread_count %}hidden{% endif %}>{{ unread_count }}</span>
+    <div class="staff-chat-head-right">
+      <span class="staff-chat-status{% if conversation.is_closed %} is-closed{% endif %}"
+            data-chat-status>{% if conversation.is_closed %}Closed{% else %}Open{% endif %}</span>
+      <span class="msg-inbox-unread"
+            data-chat-unread
+            {% if not unread_count %}hidden{% endif %}>{{ unread_count }}</span>
+      <button type="button"
+              class="btn btn-outline staff-chat-toggle-btn"
+              data-chat-status-action>{% if conversation.is_closed %}Reopen Conversation{% else %}Close Conversation{% endif %}</button>
+    </div>
   </div>
+
+  <div class="chat-closed-banner"
+       data-chat-closed-banner
+       {% if not conversation.is_closed %}hidden style="display:none"{% endif %}>
+    This conversation is closed. Reopen it to send a reply.
+  </div>
+  <p class="chat-status-feedback" data-chat-status-feedback role="status" hidden></p>
 
   <div class="staff-chat-messages" data-chat-messages aria-live="polite">
     {% for message in chat_messages %}
@@ -156,11 +218,14 @@
               data-chat-input
               maxlength="2000"
               placeholder="Type your reply here..."
+              {% if conversation.is_closed %}disabled{% endif %}
               required></textarea>
     <p class="chat-error" data-chat-error role="alert" hidden></p>
     <div class="chat-compose-actions">
       <span class="chat-hint">Plain text only. Maximum 2,000 characters.</span>
-      <button type="submit" class="btn btn-primary">Send</button>
+      <button type="submit" class="btn btn-primary"
+              data-chat-submit
+              {% if conversation.is_closed %}disabled{% endif %}>Send</button>
     </div>
   </form>
 </div>

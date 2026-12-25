@@ -9,14 +9,20 @@ import time
 from datetime import timedelta, timezone as dt_timezone
 
 from django.conf import settings
-from django.db import OperationalError, connection, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 from apps.audit.services import log_action
 
 from . import cursors
 from .cursors import CursorError
-from .models import Conversation, Message, MessageRateLimitSlot, StaffMessageRateLimitSlot
+from .models import (
+    Conversation, ConversationStatusHistory, Message, MessageRateLimitSlot,
+    StaffMessageRateLimitSlot,
+)
+from .notifications import (
+    create_staff_reply_notification, dispatch_notification_after_commit,
+)
 
 DEFAULT_MAX_LENGTH = 2000
 DEFAULT_RATE_LIMIT = 20
@@ -36,6 +42,14 @@ class RateLimited(Exception):
     def __init__(self, retry_after=60):
         self.retry_after = retry_after
         super().__init__('Too many messages. Please wait and try again.')
+
+
+class ConversationClosed(Exception):
+    """The target conversation is closed and cannot accept messages."""
+
+    def __init__(self, conversation):
+        self.conversation = conversation
+        super().__init__('Conversation is closed.')
 
 
 def max_message_length():
@@ -82,6 +96,20 @@ def _audit_staff_message_sent(staff, message):
     log_action(
         staff, 'messaging.staff_message_sent', message,
         detail=f'conversation={message.conversation_id}',
+    )
+
+
+def _audit_conversation_closed(staff, conversation):
+    log_action(
+        staff, 'messaging.conversation_closed', conversation,
+        detail=f'conversation={conversation.pk}',
+    )
+
+
+def _audit_conversation_reopened(staff, conversation):
+    log_action(
+        staff, 'messaging.conversation_reopened', conversation,
+        detail=f'conversation={conversation.pk}',
     )
 
 
@@ -167,6 +195,28 @@ def _is_sqlite_lock_error(exc):
     )
 
 
+def _is_status_version_conflict(exc):
+    """True only for the status-history (conversation, version) UNIQUE clash.
+
+    SQLite ignores ``select_for_update``, so two concurrent transitions can
+    both try to write the same next status_version. On SQLite this surfaces as
+    a table-specific UNIQUE constraint message. On PostgreSQL the row lock
+    normally prevents the clash, but the named constraint is still matched so
+    the same retry path applies if it ever appears. Unrelated integrity errors
+    are not matched and must propagate.
+    """
+    message = str(exc).lower()
+    if 'msg_status_unique_version' in message:
+        return True
+    return (
+        connection.vendor == 'sqlite'
+        and 'unique constraint failed' in message
+        and 'conversationstatushistory' in message
+        and 'conversation_id' in message
+        and 'status_version' in message
+    )
+
+
 def send_customer_message(customer, raw_body):
     """Validate and create a customer message.
 
@@ -180,8 +230,6 @@ def send_customer_message(customer, raw_body):
     concurrency, so that specific error is retried (the rolled-back attempt
     created nothing).
     """
-    body = validate_message_body(raw_body)
-
     from apps.accounts.models import CustomUser
 
     for attempt in range(50):
@@ -190,19 +238,26 @@ def send_customer_message(customer, raw_body):
             with transaction.atomic():
                 # Serialise conversation creation / message ordering per customer.
                 CustomUser.objects.select_for_update().get(pk=customer.pk)
-                _claim_rate_limit(customer, now)
 
-                conversation = Conversation.objects.filter(
+                conversation = Conversation.objects.select_for_update().filter(
                     customer=customer,
                 ).first()
+                if conversation is not None:
+                    # Check closed state only after locking the conversation and
+                    # before claiming a rate-limit slot, so a rejected send never
+                    # consumes quota.
+                    if conversation.is_closed:
+                        raise ConversationClosed(conversation)
+
+                # Validate only after the closed-state check so a closed send
+                # always returns conversation_closed, even for a bad body.
+                body = validate_message_body(raw_body)
+                _claim_rate_limit(customer, now)
+
                 created_conversation = conversation is None
                 if created_conversation:
                     conversation = Conversation.objects.create(
                         customer=customer, last_message_at=now,
-                    )
-                else:
-                    conversation = Conversation.objects.select_for_update().get(
-                        pk=conversation.pk,
                     )
 
                 message = Message.objects.create(
@@ -285,7 +340,7 @@ def staff_sender_role(staff):
     raise PermissionError('Only cashiers and administrators may reply.')
 
 
-def send_staff_message(conversation, staff, raw_body):
+def send_staff_message(conversation, staff, raw_body, *, messages_url=''):
     """Validate and create a staff reply in an existing conversation.
 
     Rate-limiting: at most ``CHAT_STAFF_MESSAGE_RATE_LIMIT`` (default 60)
@@ -293,20 +348,31 @@ def send_staff_message(conversation, staff, raw_body):
     staff member.  The limit is claimed inside the same atomic transaction as
     the message insert, so a failed send never consumes a slot.
 
+    A staff reply also creates one durable ``StaffReplyNotification`` row in
+    the same transaction. The email dispatch callback is registered through
+    ``transaction.on_commit`` after the message and outbox row exist, so a
+    rolled-back send leaves neither row and never calls Resend.
+
     On PostgreSQL, ``select_for_update`` serialises concurrent sends per
     conversation and the conditional rate-limit UPDATE is atomic.  SQLite
     ignores ``select_for_update`` and may surface a transient table lock
     under real concurrency, so that specific error is retried in the same
     way as ``send_customer_message``.
     """
-    body = validate_message_body(raw_body)
     role = staff_sender_role(staff)
     for attempt in range(50):
         now = timezone.now()
         try:
             with transaction.atomic():
-                _claim_staff_rate_limit(staff, now)
                 fresh = Conversation.objects.select_for_update().get(pk=conversation.pk)
+                # Check closed state after locking and before claiming a slot,
+                # so a rejected reply never consumes staff quota.
+                if fresh.is_closed:
+                    raise ConversationClosed(fresh)
+                # Validate only after the closed-state check so a closed send
+                # always returns conversation_closed, even for a bad body.
+                body = validate_message_body(raw_body)
+                _claim_staff_rate_limit(staff, now)
                 message = Message.objects.create(
                     conversation=fresh,
                     sender=staff,
@@ -314,8 +380,14 @@ def send_staff_message(conversation, staff, raw_body):
                     body=body,
                 )
                 _touch_conversation(fresh, message)
+                notification = create_staff_reply_notification(
+                    message, messages_url=messages_url,
+                )
                 transaction.on_commit(
                     lambda m=message: _audit_staff_message_sent(staff, m)
+                )
+                transaction.on_commit(
+                    lambda n=notification.pk: dispatch_notification_after_commit(n)
                 )
                 return fresh, message
         except OperationalError as exc:
@@ -323,6 +395,111 @@ def send_staff_message(conversation, staff, raw_body):
                 time.sleep(0.01)
                 continue
             raise
+
+
+def _require_staff_actor(staff):
+    """Verify the actor is an active cashier or administrator."""
+    if not (
+        staff is not None
+        and getattr(staff, 'is_authenticated', False)
+        and getattr(staff, 'is_active', False)
+    ):
+        raise PermissionError('Staff privileges are required.')
+    staff_sender_role(staff)
+
+
+def _transition_conversation(conversation_id, staff, closing):
+    """Atomically close or reopen one conversation.
+
+    The row lock serialises concurrent transitions. A duplicate request sees
+    the state already applied and returns changed=False without writing a
+    history row, incrementing status_version, or writing an audit event. A
+    real transition writes Conversation, ConversationStatusHistory, and (best
+    effort, on commit) the audit row in one atomic unit: if the history insert
+    fails, the whole transition rolls back.
+    """
+    _require_staff_actor(staff)
+
+    for attempt in range(50):
+        now = timezone.now()
+        try:
+            with transaction.atomic():
+                fresh = Conversation.objects.select_for_update().get(
+                    pk=conversation_id,
+                )
+
+                if closing:
+                    if fresh.is_closed:
+                        return {
+                            'changed': False,
+                            'is_closed': True,
+                            'closed_at': fresh.closed_at,
+                            'status_version': fresh.status_version,
+                            'conversation': fresh,
+                        }
+                    fresh.closed_at = now
+                    transition = ConversationStatusHistory.TRANSITION_CLOSED
+                    audit = _audit_conversation_closed
+                else:
+                    if not fresh.is_closed:
+                        return {
+                            'changed': False,
+                            'is_closed': False,
+                            'closed_at': None,
+                            'status_version': fresh.status_version,
+                            'conversation': fresh,
+                        }
+                    fresh.closed_at = None
+                    transition = ConversationStatusHistory.TRANSITION_REOPENED
+                    audit = _audit_conversation_reopened
+
+                fresh.status_version += 1
+                fresh.save(update_fields=['closed_at', 'status_version'])
+                ConversationStatusHistory.objects.create(
+                    conversation=fresh,
+                    transition=transition,
+                    actor=staff,
+                    status_version=fresh.status_version,
+                    changed_at=now,
+                )
+                transaction.on_commit(
+                    lambda c=fresh, s=staff, fn=audit: fn(s, c)
+                )
+                return {
+                    'changed': True,
+                    'is_closed': fresh.is_closed,
+                    'closed_at': fresh.closed_at,
+                    'status_version': fresh.status_version,
+                    'conversation': fresh,
+                }
+        except OperationalError as exc:
+            if _is_sqlite_lock_error(exc) and attempt < 49:
+                time.sleep(0.01)
+                continue
+            raise
+        except IntegrityError as exc:
+            if _is_status_version_conflict(exc) and attempt < 49:
+                time.sleep(0.01)
+                continue
+            raise
+
+
+def close_conversation(conversation, staff):
+    """Close a conversation. Duplicate closes are safe no-ops."""
+    conversation_id = (
+        conversation.pk if isinstance(conversation, Conversation)
+        else conversation
+    )
+    return _transition_conversation(conversation_id, staff, closing=True)
+
+
+def reopen_conversation(conversation, staff):
+    """Reopen a closed conversation. Duplicate reopens are safe no-ops."""
+    conversation_id = (
+        conversation.pk if isinstance(conversation, Conversation)
+        else conversation
+    )
+    return _transition_conversation(conversation_id, staff, closing=False)
 
 
 def _after_q(at, pk):

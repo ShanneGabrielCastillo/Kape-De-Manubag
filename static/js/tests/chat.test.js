@@ -144,6 +144,10 @@ function makeChatHarness(options = {}) {
   const textarea = makeElement(doc, 'textarea');
   const errorEl = makeElement(doc, 'p');
   const unreadEl = makeElement(doc, 'span');
+  const statusEl = makeElement(doc, 'span');
+  const closedBanner = makeElement(doc, 'div');
+  const statusActionBtn = makeElement(doc, 'button');
+  const statusFeedbackEl = makeElement(doc, 'p');
   const submitBtn = makeElement(doc, 'button');
   submitBtn.setAttribute('type', 'submit');
 
@@ -155,20 +159,35 @@ function makeChatHarness(options = {}) {
   errorEl.hidden = true;
   unreadEl.setAttribute('data-chat-unread', '');
   unreadEl.hidden = true;
+  statusEl.setAttribute('data-chat-status', '');
+  closedBanner.setAttribute('data-chat-closed-banner', '');
+  closedBanner.hidden = true;
+  closedBanner.style.display = 'none';
+  statusActionBtn.setAttribute('data-chat-status-action', '');
+  statusFeedbackEl.setAttribute('data-chat-status-feedback', '');
+  statusFeedbackEl.hidden = true;
   form.appendChild(textarea);
   form.appendChild(submitBtn);
   form.appendChild(errorEl);
   root.appendChild(list);
   root.appendChild(empty);
   root.appendChild(unreadEl);
+  root.appendChild(statusEl);
+  root.appendChild(closedBanner);
+  root.appendChild(statusActionBtn);
+  root.appendChild(statusFeedbackEl);
   root.appendChild(form);
 
   root.setAttribute('data-chat-view', options.view || 'customer');
   root.setAttribute('data-api-url', '/customers/messages/api/');
   root.setAttribute('data-send-url', '/customers/messages/send/');
   root.setAttribute('data-read-url', '/customers/messages/read/');
+  root.setAttribute('data-close-url', '/messages/manage/1/close/');
+  root.setAttribute('data-reopen-url', '/messages/manage/1/reopen/');
   root.setAttribute('data-poll-cursor', options.pollCursor || '');
   root.setAttribute('data-read-cursor', options.readCursor || '');
+  root.setAttribute('data-status-version', String(options.statusVersion || 0));
+  root.setAttribute('data-chat-is-closed', options.closed ? '1' : '0');
   if (options.customerName) {
     root.setAttribute('data-customer-name', options.customerName);
   }
@@ -225,7 +244,8 @@ function makeChatHarness(options = {}) {
 
   return {
     sandbox, doc, root, list, empty, form, textarea, errorEl,
-    unreadEl, submitBtn, pollers, fetchCalls, controller,
+    unreadEl, statusEl, closedBanner, statusActionBtn, statusFeedbackEl,
+    submitBtn, pollers, fetchCalls, controller,
     setSendResponse(value) { sendResponse = value; },
   };
 }
@@ -234,16 +254,26 @@ function makeInboxFixtureRow(doc, row) {
   const link = doc.createElement('a');
   link.setAttribute('href', row.url || '');
   link.setAttribute('data-conversation-id', String(row.id));
+  if (typeof row.status_version === 'number' && !isNaN(row.status_version)) {
+    link.setAttribute('data-status-version', String(row.status_version));
+  }
   link.className = 'msg-inbox-row';
   const top = doc.createElement('div');
+  const identity = doc.createElement('div');
+  identity.className = 'msg-inbox-identity';
   const name = doc.createElement('span');
   name.setAttribute('data-conversation-name', '');
   name.textContent = row.display_name || '';
+  identity.appendChild(name);
+  const status = doc.createElement('span');
+  status.setAttribute('data-conversation-status', '');
+  status.textContent = row.is_closed ? 'Closed' : 'Open';
+  identity.appendChild(status);
+  top.appendChild(identity);
   const unread = doc.createElement('span');
   unread.setAttribute('data-unread-count', '');
   unread.textContent = row.unread_count ? String(row.unread_count) : '';
   unread.hidden = !row.unread_count;
-  top.appendChild(name);
   top.appendChild(unread);
   const preview = doc.createElement('p');
   preview.setAttribute('data-preview', '');
@@ -411,6 +441,63 @@ test('chat: validation errors keep the typed message', async () => {
 test('chat: auth expiry shows a message and disables the form', () => {
   const h = makeChatHarness();
   h.pollers[0].onAuthExpired();
+  assert.strictEqual(
+    h.errorEl.textContent,
+    'Your session has ended. Sign in again to continue.',
+  );
+  assert.strictEqual(h.textarea.disabled, true);
+  assert.strictEqual(h.submitBtn.disabled, true);
+});
+
+test('chat: customer auth expiry notifies session warning UI', () => {
+  const h = makeChatHarness({ view: 'customer' });
+  let notified = 0;
+  h.sandbox.KDMCustomerSessionWarning = {
+    notifyExpired() { notified += 1; },
+  };
+  h.pollers[0].onAuthExpired();
+  assert.strictEqual(notified, 1);
+  assert.strictEqual(
+    h.errorEl.textContent,
+    'Your session has ended. Sign in again to continue.',
+  );
+  assert.strictEqual(h.textarea.disabled, true);
+  assert.strictEqual(h.submitBtn.disabled, true);
+});
+
+test('chat: staff auth expiry does not notify customer warning UI', () => {
+  const h = makeChatHarness({ view: 'staff' });
+  let notified = 0;
+  h.sandbox.KDMCustomerSessionWarning = {
+    notifyExpired() { notified += 1; },
+  };
+  h.pollers[0].onAuthExpired();
+  assert.strictEqual(notified, 0);
+  assert.strictEqual(
+    h.errorEl.textContent,
+    'Your session has ended. Sign in again to continue.',
+  );
+  assert.strictEqual(h.textarea.disabled, true);
+});
+
+test('chat: customer send 401 notifies warning UI and keeps composer disabled', async () => {
+  const h = makeChatHarness({ view: 'customer' });
+  let notified = 0;
+  h.sandbox.KDMCustomerSessionWarning = {
+    notifyExpired() { notified += 1; },
+  };
+  h.setSendResponse({
+    ok: false,
+    status: 401,
+    json: async () => ({
+      error: 'auth_required',
+      message: 'Your session has ended. Sign in again to continue.',
+    }),
+  });
+  h.textarea.value = 'Hello';
+  h.form.dispatch('submit', { preventDefault() {} });
+  await flush();
+  assert.strictEqual(notified, 1);
   assert.strictEqual(
     h.errorEl.textContent,
     'Your session has ended. Sign in again to continue.',
@@ -762,4 +849,509 @@ test('inbox: HTML-like customer text is inserted as text, not HTML', () => {
   // The fake elements have no innerHTML property; textContent is the only
   // content path used by createInboxRow.
   assert.strictEqual(row.children.length, 3);
+});
+
+// ── Phase 7 conversation status UI ──────────────────────────────────────────
+
+test('chat: closed initial state shows banner and disables composer', () => {
+  const h = makeChatHarness({ closed: true, statusVersion: 1 });
+  assert.strictEqual(h.controller.getIsClosed(), true);
+  assert.strictEqual(h.statusEl.textContent, 'Closed');
+  assert.strictEqual(h.closedBanner.hidden, false);
+  assert.strictEqual(h.textarea.disabled, true);
+  assert.strictEqual(h.submitBtn.disabled, true);
+});
+
+test('chat: newer open poll re-enables composer after reopen', () => {
+  const h = makeChatHarness({ closed: true, statusVersion: 1 });
+  h.controller.handleData({
+    messages: [], cursor: null, is_closed: false, status_version: 2,
+  });
+  assert.strictEqual(h.controller.getIsClosed(), false);
+  assert.strictEqual(h.statusEl.textContent, 'Open');
+  assert.strictEqual(h.closedBanner.hidden, true);
+  assert.strictEqual(h.textarea.disabled, false);
+  assert.strictEqual(h.submitBtn.disabled, false);
+});
+
+test('chat: stale poll response cannot overwrite newer status', () => {
+  const h = makeChatHarness({ closed: true, statusVersion: 2 });
+  h.controller.handleData({
+    messages: [], cursor: null, is_closed: false, status_version: 1,
+  });
+  assert.strictEqual(h.controller.getIsClosed(), true);
+  assert.strictEqual(h.controller.getStatusVersion(), 2);
+  assert.strictEqual(h.statusEl.textContent, 'Closed');
+  assert.strictEqual(h.textarea.disabled, true);
+});
+
+test('chat: 409 conversation_closed updates UI to closed', async () => {
+  const h = makeChatHarness();
+  h.textarea.value = 'Message while closing';
+  h.setSendResponse({
+    ok: false,
+    status: 409,
+    json: async () => ({
+      success: false,
+      error: 'conversation_closed',
+      message: 'This conversation has been closed.',
+      is_closed: true,
+      closed_at: '2026-12-24T00:00:00+00:00',
+      status_version: 1,
+    }),
+  });
+  h.form.dispatch('submit', { preventDefault() {} });
+  await flush();
+  assert.strictEqual(h.controller.getIsClosed(), true);
+  assert.strictEqual(h.statusEl.textContent, 'Closed');
+  assert.strictEqual(h.closedBanner.hidden, false);
+  assert.strictEqual(h.textarea.disabled, true);
+  assert.strictEqual(h.submitBtn.disabled, true);
+  assert.strictEqual(h.list.children.length, 0);
+  assert.strictEqual(h.errorEl.textContent, 'This conversation has been closed.');
+});
+
+test('chat: close and reopen controls update state from response', async () => {
+  const h = makeChatHarness();
+  h.setSendResponse({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      success: true, changed: true, is_closed: true,
+      closed_at: '2026-12-24T00:00:00+00:00', status_version: 1,
+    }),
+  });
+  h.statusActionBtn.dispatch('click', {});
+  await flush();
+  assert.strictEqual(h.fetchCalls.length, 1);
+  assert.strictEqual(h.fetchCalls[0].url, '/messages/manage/1/close/');
+  assert.strictEqual(h.fetchCalls[0].init.method, 'POST');
+  assert.deepStrictEqual(JSON.parse(h.fetchCalls[0].init.body), {});
+  assert.strictEqual(h.controller.getIsClosed(), true);
+  assert.strictEqual(h.statusActionBtn.textContent, 'Reopen Conversation');
+  assert.strictEqual(h.statusFeedbackEl.textContent, 'Conversation closed.');
+  assert.strictEqual(h.list.children.length, 0);
+
+  h.setSendResponse({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      success: true, changed: true, is_closed: false,
+      closed_at: null, status_version: 2,
+    }),
+  });
+  h.statusActionBtn.dispatch('click', {});
+  await flush();
+  assert.strictEqual(h.fetchCalls.length, 2);
+  assert.strictEqual(h.fetchCalls[1].url, '/messages/manage/1/reopen/');
+  assert.strictEqual(h.controller.getIsClosed(), false);
+  assert.strictEqual(h.statusActionBtn.textContent, 'Close Conversation');
+  assert.strictEqual(h.textarea.disabled, false);
+  assert.strictEqual(h.submitBtn.disabled, false);
+  assert.strictEqual(h.statusFeedbackEl.textContent, 'Conversation reopened.');
+});
+
+test('chat: repeated status action clicks while in flight send one request', async () => {
+  const h = makeChatHarness();
+  let resolveResponse;
+  const pending = new Promise((resolve) => { resolveResponse = resolve; });
+  h.setSendResponse(pending);
+  h.statusActionBtn.dispatch('click', {});
+  assert.strictEqual(h.fetchCalls.length, 1);
+  assert.strictEqual(h.statusActionBtn.disabled, true);
+  h.statusActionBtn.dispatch('click', {});
+  h.statusActionBtn.dispatch('click', {});
+  assert.strictEqual(h.fetchCalls.length, 1, 'in-flight clicks are ignored');
+  assert.strictEqual(h.statusActionBtn.disabled, true);
+  resolveResponse({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      success: true, changed: true, is_closed: true,
+      closed_at: '2026-12-24T00:00:00+00:00', status_version: 1,
+    }),
+  });
+  await flush();
+  assert.strictEqual(h.controller.getIsClosed(), true);
+  assert.strictEqual(h.statusActionBtn.disabled, false);
+  assert.strictEqual(h.statusActionBtn.textContent, 'Reopen Conversation');
+  assert.strictEqual(h.statusFeedbackEl.textContent, 'Conversation closed.');
+});
+
+test('chat: failed close does not change status or composer', async () => {
+  const h = makeChatHarness({ closed: false, statusVersion: 0 });
+  h.setSendResponse({
+    ok: false,
+    status: 500,
+    json: async () => ({
+      success: false,
+      error: 'server_error',
+      message: 'Could not close.',
+      is_closed: true,
+      status_version: 99,
+    }),
+  });
+  h.statusActionBtn.dispatch('click', {});
+  await flush();
+  assert.strictEqual(h.controller.getIsClosed(), false);
+  assert.strictEqual(h.controller.getStatusVersion(), 0);
+  assert.strictEqual(h.statusEl.textContent, 'Open');
+  assert.strictEqual(h.statusActionBtn.textContent, 'Close Conversation');
+  assert.strictEqual(h.textarea.disabled, false);
+  assert.strictEqual(h.submitBtn.disabled, false);
+  assert.strictEqual(h.closedBanner.hidden, true);
+  assert.strictEqual(h.statusFeedbackEl.textContent, 'Could not close.');
+  assert.strictEqual(h.statusActionBtn.disabled, false);
+});
+
+test('chat: failed reopen leaves closed state and composer disabled', async () => {
+  const h = makeChatHarness({ closed: true, statusVersion: 1 });
+  h.setSendResponse({
+    ok: false,
+    status: 500,
+    json: async () => ({
+      success: false,
+      error: 'server_error',
+      message: 'Could not reopen.',
+      is_closed: false,
+      status_version: 2,
+    }),
+  });
+  h.statusActionBtn.dispatch('click', {});
+  await flush();
+  assert.strictEqual(h.controller.getIsClosed(), true);
+  assert.strictEqual(h.controller.getStatusVersion(), 1);
+  assert.strictEqual(h.statusEl.textContent, 'Closed');
+  assert.strictEqual(h.statusActionBtn.textContent, 'Reopen Conversation');
+  assert.strictEqual(h.textarea.disabled, true);
+  assert.strictEqual(h.submitBtn.disabled, true);
+  assert.strictEqual(h.closedBanner.hidden, false);
+  assert.strictEqual(h.statusFeedbackEl.textContent, 'Could not reopen.');
+  assert.strictEqual(h.statusActionBtn.disabled, false);
+});
+
+test('chat: failed close is reconciled by a later closed poll', async () => {
+  const h = makeChatHarness({ closed: false, statusVersion: 0 });
+  h.setSendResponse({
+    ok: false,
+    status: 500,
+    json: async () => ({ success: false, message: 'Could not close.' }),
+  });
+  h.statusActionBtn.dispatch('click', {});
+  await flush();
+  assert.strictEqual(h.controller.getIsClosed(), false);
+
+  h.pollers[0].onData({
+    messages: [], cursor: null, is_closed: true,
+    closed_at: '2026-12-24T00:00:00+00:00', status_version: 1,
+  });
+  assert.strictEqual(h.controller.getIsClosed(), true);
+  assert.strictEqual(h.controller.getStatusVersion(), 1);
+  assert.strictEqual(h.statusEl.textContent, 'Closed');
+  assert.strictEqual(h.closedBanner.hidden, false);
+  assert.strictEqual(h.statusActionBtn.textContent, 'Reopen Conversation');
+  assert.strictEqual(h.textarea.disabled, true);
+  assert.strictEqual(h.submitBtn.disabled, true);
+
+  h.pollers[0].onData({
+    messages: [], cursor: null, is_closed: false,
+    closed_at: null, status_version: 0,
+  });
+  assert.strictEqual(h.controller.getIsClosed(), true);
+  assert.strictEqual(h.controller.getStatusVersion(), 1);
+});
+
+test('chat: failed reopen is reconciled by a later open poll', async () => {
+  const h = makeChatHarness({ closed: true, statusVersion: 1 });
+  h.setSendResponse({
+    ok: false,
+    status: 500,
+    json: async () => ({ success: false, message: 'Could not reopen.' }),
+  });
+  h.statusActionBtn.dispatch('click', {});
+  await flush();
+  assert.strictEqual(h.controller.getIsClosed(), true);
+
+  h.pollers[0].onData({
+    messages: [], cursor: null, is_closed: false,
+    closed_at: null, status_version: 2,
+  });
+  assert.strictEqual(h.controller.getIsClosed(), false);
+  assert.strictEqual(h.controller.getStatusVersion(), 2);
+  assert.strictEqual(h.statusEl.textContent, 'Open');
+  assert.strictEqual(h.closedBanner.hidden, true);
+  assert.strictEqual(h.statusActionBtn.textContent, 'Close Conversation');
+  assert.strictEqual(h.textarea.disabled, false);
+  assert.strictEqual(h.submitBtn.disabled, false);
+
+  h.pollers[0].onData({
+    messages: [], cursor: null, is_closed: true,
+    closed_at: '2026-12-24T00:00:00+00:00', status_version: 1,
+  });
+  assert.strictEqual(h.controller.getIsClosed(), false);
+  assert.strictEqual(h.controller.getStatusVersion(), 2);
+});
+
+test('chat: auth expiry does not get re-enabled by an open status', () => {
+  const h = makeChatHarness();
+  h.pollers[0].onAuthExpired();
+  h.controller.handleData({
+    messages: [], cursor: null, is_closed: false, status_version: 1,
+  });
+  assert.strictEqual(h.textarea.disabled, true);
+  assert.strictEqual(h.submitBtn.disabled, true);
+});
+
+test('inbox: open and closed status labels render and update', () => {
+  const h = makeInboxHarness([
+    { id: 1, display_name: 'Open Customer', url: '/messages/manage/1/', is_closed: false },
+    { id: 2, display_name: 'Closed Customer', url: '/messages/manage/2/', is_closed: true },
+  ]);
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Open',
+  );
+  assert.strictEqual(
+    h.row(2).querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Open Customer', url: '/messages/manage/1/',
+      is_closed: true, status_version: 1, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+});
+
+test('inbox: new closed conversation row includes Closed status', () => {
+  const h = makeInboxHarness([], { emptyInitial: true });
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 8, display_name: 'Closed New', url: '/messages/manage/8/',
+      is_closed: true, status_version: 1, unread_count: 0,
+      preview: 'old', last_activity_display: 'now',
+    }],
+  });
+  assert.strictEqual(
+    h.row(8).querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+});
+
+test('inbox: stale status_version cannot overwrite newer status', () => {
+  const h = makeInboxHarness([{
+    id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+    is_closed: false, status_version: 0,
+  }]);
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: true, status_version: 2, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: false, status_version: 1, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: false, status_version: 3, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Open',
+  );
+});
+
+test('inbox: row without stored status_version accepts first payload', () => {
+  const h = makeInboxHarness([{
+    id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+    is_closed: false,
+  }]);
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Open',
+  );
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: true, status_version: 5, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: false, status_version: 4, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+});
+
+test('inbox: new row initializes status_version and ignores older payload', () => {
+  const h = makeInboxHarness([], { emptyInitial: true });
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 8, display_name: 'New', url: '/messages/manage/8/',
+      is_closed: true, status_version: 2, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(8).querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 8, display_name: 'New', url: '/messages/manage/8/',
+      is_closed: false, status_version: 1, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(8).querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 8, display_name: 'New', url: '/messages/manage/8/',
+      is_closed: false, status_version: 3, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(8).querySelector('[data-conversation-status]').textContent, 'Open',
+  );
+});
+
+test('inbox: missing status_version cannot overwrite established status', () => {
+  const h = makeInboxHarness([{
+    id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+    is_closed: true, status_version: 2,
+  }]);
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: false, unread_count: 0,
+      preview: 'new preview', last_activity_display: 'now',
+    }],
+  });
+  const row = h.row(1);
+  assert.strictEqual(
+    row.querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+  assert.strictEqual(
+    row.querySelector('[data-preview]').textContent, 'new preview',
+  );
+});
+
+test('inbox: string status_version cannot overwrite established status', () => {
+  const h = makeInboxHarness([{
+    id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+    is_closed: true, status_version: 2,
+  }]);
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: false, status_version: '3', unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  const row = h.row(1);
+  assert.strictEqual(
+    row.querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+  assert.strictEqual(row.getAttribute('data-status-version'), '2');
+});
+
+test('inbox: non-integer or NaN status_version cannot overwrite established status', () => {
+  const h = makeInboxHarness([{
+    id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+    is_closed: true, status_version: 2,
+  }]);
+  for (const badVersion of [NaN, 3.5, -1, Infinity]) {
+    h.push({
+      unread_total: 0,
+      conversations: [{
+        id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+        is_closed: false, status_version: badVersion, unread_count: 0,
+        preview: '', last_activity_display: '',
+      }],
+    });
+    assert.strictEqual(
+      h.row(1).querySelector('[data-conversation-status]').textContent,
+      'Closed',
+      `bad version ${String(badVersion)} must be ignored`,
+    );
+  }
+});
+
+test('inbox: uninitialized row ignores invalid versions then accepts first valid', () => {
+  const h = makeInboxHarness([{
+    id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+    is_closed: false,
+  }]);
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: true, status_version: '1', unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Open',
+  );
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: true, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  assert.strictEqual(
+    h.row(1).querySelector('[data-conversation-status]').textContent, 'Open',
+  );
+  h.push({
+    unread_total: 0,
+    conversations: [{
+      id: 1, display_name: 'Customer', url: '/messages/manage/1/',
+      is_closed: true, status_version: 1, unread_count: 0,
+      preview: '', last_activity_display: '',
+    }],
+  });
+  const row = h.row(1);
+  assert.strictEqual(
+    row.querySelector('[data-conversation-status]').textContent, 'Closed',
+  );
+  assert.strictEqual(row.getAttribute('data-status-version'), '1');
 });

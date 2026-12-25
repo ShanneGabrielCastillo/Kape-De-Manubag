@@ -32,6 +32,29 @@
     return global.fetch(url, init);
   }
 
+  /**
+   * Tell the shared customer session warning UI that an existing customer
+   * messaging request received an authentication-expired response.
+   * Staff views are intentionally untouched.
+   */
+  function notifySessionExpired(view) {
+    if (view !== 'customer') return;
+    var api = global.KDMCustomerSessionWarning;
+    if (api && typeof api.notifyExpired === 'function') {
+      try {
+        api.notifyExpired();
+      } catch (e) { /* never break chat handling */ }
+      return;
+    }
+    var doc = global.document;
+    if (doc && typeof doc.dispatchEvent === 'function' &&
+        typeof global.CustomEvent === 'function') {
+      try {
+        doc.dispatchEvent(new global.CustomEvent('kdm:session-expired'));
+      } catch (e) { /* ignore */ }
+    }
+  }
+
   function roleLabel(role, view, customerName) {
     if (view === 'customer') {
       return role === 'customer' ? 'You' : 'Kape De Manubag Staff';
@@ -54,6 +77,18 @@
       if (value !== null && value !== undefined) return value;
     }
     return '';
+  }
+
+  function isValidStatusVersion(value) {
+    return typeof value === 'number' && isFinite(value) &&
+      Math.floor(value) === value && value >= 0;
+  }
+
+  function statusVersionFromAttribute(value) {
+    var text = typeof value === 'string' ? value.trim() : '';
+    if (!/^\d+$/.test(text)) return null;
+    var parsed = Number(text);
+    return isValidStatusVersion(parsed) ? parsed : null;
   }
 
   /**
@@ -132,6 +167,8 @@
     var apiUrl = attr(root, 'data-api-url');
     var sendUrl = attr(root, 'data-send-url');
     var readUrl = attr(root, 'data-read-url');
+    var closeUrl = attr(root, 'data-close-url');
+    var reopenUrl = attr(root, 'data-reopen-url');
     var customerName = attr(root, 'data-customer-name') || '';
     var lastCursor = attr(root, 'data-poll-cursor') || '';
     var initialReadCursor = attr(root, 'data-read-cursor') || '';
@@ -144,6 +181,18 @@
     var unreadEl = root.querySelector ? root.querySelector('[data-chat-unread]') : null;
     var submitBtn = form && form.querySelector
       ? form.querySelector('button[type="submit"]') : null;
+    var statusEl = root.querySelector ? root.querySelector('[data-chat-status]') : null;
+    var closedBanner = root.querySelector
+      ? root.querySelector('[data-chat-closed-banner]') : null;
+    var statusActionBtn = root.querySelector
+      ? root.querySelector('[data-chat-status-action]') : null;
+    var statusFeedbackEl = root.querySelector
+      ? root.querySelector('[data-chat-status-feedback]') : null;
+    var statusVersion = parseInt(attr(root, 'data-status-version'), 10);
+    if (isNaN(statusVersion)) statusVersion = 0;
+    var isClosed = attr(root, 'data-chat-is-closed') === '1';
+    var accessRevoked = false;
+    var statusActionInFlight = false;
 
     var seen = new Set();
     if (list && list.querySelectorAll) {
@@ -170,6 +219,59 @@
       if (!unreadEl || typeof count !== 'number') return;
       unreadEl.textContent = String(count);
       unreadEl.hidden = count === 0;
+    }
+
+    function setClosedClass(el, closed) {
+      if (!el || !el.classList) return;
+      if (closed) el.classList.add('is-closed');
+      else el.classList.remove('is-closed');
+    }
+
+    function updateComposer() {
+      var disabled = isClosed || accessRevoked;
+      if (textarea) textarea.disabled = disabled;
+      if (submitBtn) submitBtn.disabled = disabled;
+    }
+
+    function updateStatusActionButton() {
+      if (!statusActionBtn) return;
+      statusActionBtn.textContent = isClosed
+        ? 'Reopen Conversation' : 'Close Conversation';
+      statusActionBtn.disabled = statusActionInFlight || accessRevoked;
+    }
+
+    function updateStatusDom() {
+      if (statusEl) {
+        statusEl.textContent = isClosed ? 'Closed' : 'Open';
+        setClosedClass(statusEl, isClosed);
+      }
+      if (closedBanner) {
+        closedBanner.hidden = !isClosed;
+        if (closedBanner.style) closedBanner.style.display = isClosed ? '' : 'none';
+      }
+      updateStatusActionButton();
+      updateComposer();
+    }
+
+    function applyStatus(data) {
+      if (!data || typeof data.is_closed !== 'boolean') return false;
+      if (typeof data.status_version !== 'number' || isNaN(data.status_version)) {
+        return false;
+      }
+      if (data.status_version < statusVersion) return false;
+      isClosed = data.is_closed;
+      statusVersion = data.status_version;
+      updateStatusDom();
+      return true;
+    }
+
+    function showStatusFeedback(message) {
+      if (!statusFeedbackEl) return;
+      statusFeedbackEl.textContent = message || '';
+      statusFeedbackEl.hidden = !message;
+      if (statusFeedbackEl.style) {
+        statusFeedbackEl.style.display = message ? '' : 'none';
+      }
     }
 
     function postJson(url, payload) {
@@ -201,7 +303,9 @@
     }
 
     function handleData(data) {
-      if (!data || !Array.isArray(data.messages)) return null;
+      if (!data) return null;
+      applyStatus(data);
+      if (!Array.isArray(data.messages)) return null;
       var renderFailed = false;
       data.messages.forEach(function (message) {
         var id = message && message.id !== null && message.id !== undefined
@@ -238,14 +342,15 @@
       // hiddenInterval intentionally omitted: KDMPoll pauses while hidden.
       onData: handleData,
       onAuthExpired: function () {
+        accessRevoked = true;
         showError('Your session has ended. Sign in again to continue.');
-        if (textarea) textarea.disabled = true;
-        if (submitBtn) submitBtn.disabled = true;
+        updateStatusDom();
+        notifySessionExpired(view);
       },
       onForbidden: function () {
+        accessRevoked = true;
         showError('You no longer have access to this conversation.');
-        if (textarea) textarea.disabled = true;
-        if (submitBtn) submitBtn.disabled = true;
+        updateStatusDom();
       }
     });
 
@@ -262,6 +367,14 @@
       form.addEventListener('submit', function (event) {
         if (event && event.preventDefault) event.preventDefault();
         showError('');
+        if (isClosed) {
+          showError('This conversation has been closed. You cannot send new messages until staff reopens it.');
+          return;
+        }
+        if (accessRevoked) {
+          showError('Your session has ended. Sign in again to continue.');
+          return;
+        }
         var raw = textarea ? textarea.value : '';
         var body = String(raw || '').trim();
         if (!body) {
@@ -277,7 +390,14 @@
           return response.json().catch(function () { return null; }).then(function (data) {
             if (!response.ok || !data || !data.success) {
               if (response.status === 401 || response.status === 403) {
+                accessRevoked = true;
+                updateComposer();
                 showError('Your session has ended. Sign in again to continue.');
+                if (response.status === 401) notifySessionExpired(view);
+              } else if (data && data.error === 'conversation_closed') {
+                applyStatus(data);
+                showError(data.message ||
+                  'This conversation has been closed. You cannot send new messages.');
               } else {
                 showError((data && data.message) ||
                   'Message could not be sent. Please try again.');
@@ -306,11 +426,50 @@
         }).catch(function () {
           showError('Network error. Please check your connection and try again.');
         }).then(function () {
-          if (submitBtn) submitBtn.disabled = false;
+          updateComposer();
         });
       });
     }
 
+    if (statusActionBtn && statusActionBtn.addEventListener) {
+      statusActionBtn.addEventListener('click', function () {
+        if (statusActionInFlight || accessRevoked) return;
+        var url = isClosed ? reopenUrl : closeUrl;
+        if (!url) return;
+        statusActionInFlight = true;
+        showStatusFeedback('');
+        updateStatusActionButton();
+        postJson(url, {}).then(function (response) {
+          return response.json().catch(function () { return null; }).then(function (data) {
+            if (!response.ok || !data || !data.success) {
+              if (response.status === 401 || response.status === 403) {
+                accessRevoked = true;
+                updateComposer();
+                showStatusFeedback('Your session has ended. Sign in again to continue.');
+                if (response.status === 401) notifySessionExpired(view);
+              } else {
+                showStatusFeedback((data && data.message) ||
+                  'Conversation status could not be changed. Please try again.');
+              }
+              return false;
+            }
+            applyStatus(data);
+            showStatusFeedback(data.changed
+              ? (isClosed ? 'Conversation closed.' : 'Conversation reopened.')
+              : (isClosed ? 'Conversation is already closed.' : 'Conversation is already open.'));
+            refreshNow();
+            return true;
+          });
+        }).catch(function () {
+          showStatusFeedback('Network error. Please check your connection and try again.');
+        }).then(function () {
+          statusActionInFlight = false;
+          updateStatusActionButton();
+        });
+      });
+    }
+
+    updateStatusDom();
     if (poller && poller.start) poller.start();
     if (initialReadCursor) markRead(initialReadCursor);
     setEmpty();
@@ -321,7 +480,10 @@
       refreshNow: refreshNow,
       markRead: markRead,
       seen: seen,
-      getLastCursor: function () { return lastCursor; }
+      getLastCursor: function () { return lastCursor; },
+      applyStatus: applyStatus,
+      getIsClosed: function () { return isClosed; },
+      getStatusVersion: function () { return statusVersion; }
     };
   }
 
@@ -333,14 +495,25 @@
     }
     link.className = 'msg-inbox-row';
     link.setAttribute('data-conversation-id', String(row.id));
+    if (isValidStatusVersion(row.status_version)) {
+      link.setAttribute('data-status-version', String(row.status_version));
+    }
 
     var top = doc.createElement('div');
     top.className = 'msg-inbox-top';
+    var identity = doc.createElement('div');
+    identity.className = 'msg-inbox-identity';
     var name = doc.createElement('span');
     name.className = 'msg-inbox-name';
     name.setAttribute('data-conversation-name', '');
     name.textContent = row.display_name || 'Customer';
-    top.appendChild(name);
+    identity.appendChild(name);
+    var status = doc.createElement('span');
+    status.className = 'msg-inbox-status' + (row.is_closed ? ' is-closed' : '');
+    status.setAttribute('data-conversation-status', '');
+    status.textContent = row.is_closed ? 'Closed' : 'Open';
+    identity.appendChild(status);
+    top.appendChild(identity);
 
     var unread = doc.createElement('span');
     unread.className = 'msg-inbox-unread';
@@ -375,6 +548,7 @@
     var url = options.url || attr(badge, 'data-unread-url');
     if (!url) return null;
 
+    var statusVersions = {};
     var poller = pollApi.create({
       url: url,
       interval: BADGE_INTERVAL,
@@ -417,6 +591,41 @@
             ? rowEl.querySelector('[data-conversation-name]') : null;
           if (nameEl && typeof row.display_name === 'string') {
             nameEl.textContent = row.display_name;
+          }
+          var statusEl = rowEl.querySelector
+            ? rowEl.querySelector('[data-conversation-status]') : null;
+          if (statusEl && typeof row.is_closed === 'boolean') {
+            var incomingVersion = isValidStatusVersion(row.status_version)
+              ? row.status_version : null;
+            var knownVersion = statusVersions[id];
+            if (knownVersion === undefined) {
+              var attrVersion = statusVersionFromAttribute(
+                attr(rowEl, 'data-status-version')
+              );
+              if (attrVersion !== null) knownVersion = attrVersion;
+            }
+            var acceptStatus = false;
+            if (incomingVersion !== null) {
+              if (
+                knownVersion === undefined ||
+                incomingVersion >= knownVersion
+              ) {
+                acceptStatus = true;
+              }
+            }
+            if (acceptStatus) {
+              statusEl.textContent = row.is_closed ? 'Closed' : 'Open';
+              if (statusEl.classList) {
+                if (row.is_closed) statusEl.classList.add('is-closed');
+                else statusEl.classList.remove('is-closed');
+              }
+              statusVersions[id] = incomingVersion;
+              if (rowEl.setAttribute) {
+                rowEl.setAttribute(
+                  'data-status-version', String(incomingVersion)
+                );
+              }
+            }
           }
           var previewEl = rowEl.querySelector
             ? rowEl.querySelector('[data-preview]') : null;

@@ -24,6 +24,37 @@
     color: var(--brown-dark, #3b2a1e);
     margin: 0;
   }
+  .cust-chat-head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .chat-status-pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid #eadfce;
+    background: #efe6d8;
+    color: #3b2a1e;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .chat-status-pill.is-closed {
+    background: #f3ded7;
+    border-color: #e6c7bd;
+    color: #7a3b2c;
+  }
+  .chat-closed-banner {
+    margin: 12px 16px 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid #eadfce;
+    background: #f7efe3;
+    color: #5d5146;
+    font-size: 0.84rem;
+    line-height: 1.4;
+  }
   .cust-chat-unread {
     display: inline-block;
     padding: 2px 8px;
@@ -130,12 +161,24 @@
      data-send-url="{% url 'customer_messages:send' %}"
      data-read-url="{% url 'customer_messages:read' %}"
      data-poll-cursor="{{ initial_poll_cursor }}"
-     data-read-cursor="{{ initial_read_cursor }}">
+     data-read-cursor="{{ initial_read_cursor }}"
+     data-status-version="{% if conversation %}{{ conversation.status_version }}{% else %}0{% endif %}"
+     data-chat-is-closed="{% if conversation and conversation.is_closed %}1{% else %}0{% endif %}">
   <div class="cust-chat-head">
     <h2 class="cust-chat-head-title">Conversation with Kape De Manubag Staff</h2>
-    <span class="cust-chat-unread"
-          data-chat-unread
-          {% if not customer_unread_count %}hidden{% endif %}>{{ customer_unread_count }}</span>
+    <div class="cust-chat-head-right">
+      <span class="chat-status-pill{% if conversation and conversation.is_closed %} is-closed{% endif %}"
+            data-chat-status>{% if conversation and conversation.is_closed %}Closed{% else %}Open{% endif %}</span>
+      <span class="cust-chat-unread"
+            data-chat-unread
+            {% if not customer_unread_count %}hidden{% endif %}>{{ customer_unread_count }}</span>
+    </div>
+  </div>
+
+  <div class="chat-closed-banner"
+       data-chat-closed-banner
+       {% if not conversation or not conversation.is_closed %}hidden style="display:none"{% endif %}>
+    This conversation has been closed by Kape De Manubag staff. You can still read your message history, but you cannot send new messages until staff reopens it.
   </div>
 
   <div class="cust-chat-messages" data-chat-messages aria-live="polite">
@@ -163,11 +206,14 @@
               data-chat-input
               maxlength="2000"
               placeholder="Type your message here..."
+              {% if conversation and conversation.is_closed %}disabled{% endif %}
               required></textarea>
     <p class="chat-error" data-chat-error role="alert" hidden></p>
     <div class="chat-compose-actions">
       <span class="chat-hint">Plain text only. Maximum 2,000 characters.</span>
-      <button type="submit" class="btn btn-primary cust-btn-sm">Send</button>
+      <button type="submit" class="btn btn-primary cust-btn-sm"
+              data-chat-submit
+              {% if conversation and conversation.is_closed %}disabled{% endif %}>Send</button>
     </div>
   </form>
 </div>

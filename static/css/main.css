@@ -3756,3 +3756,91 @@ tbody tr:last-child { border-bottom: none; }
   font-size: 0.95rem;
   line-height: 1.35;
 }
+
+/* ── Customer session-expiry warning (Phase 7 Step 4) ─────────────────────── */
+.customer-session-warning {
+  position: relative;
+  z-index: 30;
+  width: 100%;
+  background: #fff8e6;
+  border-bottom: 2px solid var(--caramel);
+  color: var(--brown-dark);
+  font-family: 'DM Sans', sans-serif;
+  box-shadow: 0 2px 10px rgba(44, 24, 16, 0.08);
+}
+.customer-session-warning[hidden],
+.customer-session-warning [hidden] {
+  display: none;
+}
+.customer-session-warning-inner {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 10px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.customer-session-warning-body {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.customer-session-warning-message {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--brown-dark);
+}
+.customer-session-warning-countdown {
+  color: var(--caramel);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.customer-session-warning-error {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: #a12a1f;
+}
+.customer-session-warning-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.customer-session-warning-actions .btn {
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+.customer-session-warning-continue:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.customer-session-warning a:focus-visible,
+.customer-session-warning button:focus-visible {
+  outline: 3px solid var(--brown-mid);
+  outline-offset: 2px;
+}
+@media (max-width: 575px) {
+  .customer-session-warning-inner {
+    padding: 10px 12px;
+  }
+  .customer-session-warning-body {
+    align-items: flex-start;
+  }
+  .customer-session-warning-actions {
+    width: 100%;
+  }
+  .customer-session-warning-actions .btn {
+    flex: 1 1 auto;
+  }
+}

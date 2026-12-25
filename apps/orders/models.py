@@ -1209,6 +1209,101 @@ class OrderCancellationDisposition(models.Model):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# Phase 7 Step 3 — Customer Order Cancellation Record
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# Append-only record of a customer-initiated cancellation and its optional
+# reason.  Kept separate from OrderCancellationDisposition (which records
+# prepared/unprepared inventory quantities) so customer reason text never
+# mixes into the inventory ledger records.  One record per order; written in
+# the same transaction as the cancellation and never edited or deleted.
+# ══════════════════════════════════════════════════════════════════════════════
+
+CUSTOMER_CANCELLATION_IMMUTABLE_ERROR = (
+    'Customer cancellation records are permanent proof of cancellation and '
+    'cannot be changed or deleted.'
+)
+
+
+class CustomerOrderCancellationQuerySet(models.QuerySet):
+    """Block bulk updates and deletes of append-only cancellation records."""
+
+    def update(self, **kwargs):
+        raise ValidationError(CUSTOMER_CANCELLATION_IMMUTABLE_ERROR)
+
+    def delete(self):
+        raise ValidationError(CUSTOMER_CANCELLATION_IMMUTABLE_ERROR)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        raise ValidationError(CUSTOMER_CANCELLATION_IMMUTABLE_ERROR)
+
+
+class CustomerOrderCancellationManager(
+    models.Manager.from_queryset(CustomerOrderCancellationQuerySet)
+):
+    pass
+
+
+class CustomerOrderCancellation(models.Model):
+    """Append-only customer cancellation record with an optional reason.
+
+    Created only by the customer cancellation service.  The row exists only
+    for cancellations initiated from the customer order-detail page; staff
+    cancellations continue to be recorded by AuditLog and disposition rows.
+    """
+
+    REASON_MAX_LENGTH = 500
+
+    order = models.OneToOneField(
+        Order,
+        on_delete=models.PROTECT,
+        related_name='customer_cancellation',
+        help_text='The order that was cancelled by the customer.',
+    )
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='customer_order_cancellations',
+        help_text='Customer account that cancelled the order.',
+    )
+    reason = models.CharField(
+        max_length=REASON_MAX_LENGTH,
+        blank=True,
+        default='',
+        help_text='Optional reason provided by the customer.',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = CustomerOrderCancellationManager()
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Customer Order Cancellation'
+        verbose_name_plural = 'Customer Order Cancellations'
+        base_manager_name = 'objects'
+
+    def _check_immutable(self):
+        if not self._state.adding:
+            raise ValidationError(CUSTOMER_CANCELLATION_IMMUTABLE_ERROR)
+
+    def save(self, *args, **kwargs):
+        self._check_immutable()
+        return super().save(*args, **kwargs)
+
+    def save_base(self, *args, **kwargs):
+        self._check_immutable()
+        return super().save_base(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(CUSTOMER_CANCELLATION_IMMUTABLE_ERROR)
+
+    def __str__(self):
+        return f'Customer cancellation for Order #{self.order_id}'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # Phase 5B — Ingredient Reservation Models
 # ══════════════════════════════════════════════════════════════════════════════
 #

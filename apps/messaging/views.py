@@ -54,6 +54,15 @@ def _error(code, message, status=400, **extra):
     return _json(payload, status=status)
 
 
+def _conversation_closed_response(conversation, message):
+    return _json({
+        'success': False,
+        'error': 'conversation_closed',
+        'message': message,
+        **_status_payload(conversation),
+    }, status=409)
+
+
 def _parse_payload(request):
     """Parse a JSON or form body safely, rejecting malformed/unsupported input."""
     content_type = (request.content_type or '').split(';')[0].strip().lower()
@@ -82,6 +91,24 @@ def _format_time(dt):
     if dt is None:
         return ''
     return timezone.localtime(dt).strftime('%b %d, %Y %I:%M %p')
+
+
+def _status_payload(conversation):
+    """Current lifecycle status for API/page consumers."""
+    if conversation is None:
+        return {
+            'is_closed': False,
+            'closed_at': None,
+            'status_version': 0,
+        }
+    return {
+        'is_closed': conversation.is_closed,
+        'closed_at': (
+            conversation.closed_at.isoformat()
+            if conversation.closed_at is not None else None
+        ),
+        'status_version': conversation.status_version,
+    }
 
 
 def serialize_message(message):
@@ -171,6 +198,7 @@ def customer_messages_api(request):
         return _json({
             'messages': [], 'cursor': None, 'read_cursor': None,
             'unread_count': 0,
+            **_status_payload(None),
         })
     try:
         rows, cursor_token = services.fetch_messages(
@@ -197,6 +225,7 @@ def customer_messages_api(request):
         'cursor': cursor_token,
         'read_cursor': read_cursor,
         'unread_count': services.unread_count_customer(conversation),
+        **_status_payload(conversation),
     })
 
 
@@ -221,6 +250,12 @@ def customer_messages_send(request):
             'You are sending messages too often. Please wait a moment and try again.',
             status=429,
             retry_after=exc.retry_after,
+        )
+    except services.ConversationClosed as exc:
+        return _conversation_closed_response(
+            exc.conversation,
+            'This conversation has been closed. You can still read your '
+            'history, but you cannot send new messages until staff reopens it.',
         )
 
     cursor_token = cursors.encode_cursor(
@@ -367,9 +402,13 @@ def conversation_send(request, pk):
         data = _parse_payload(request)
     except PayloadError as exc:
         return _error('invalid_payload', exc.message, status=exc.status)
+    messages_url = request.build_absolute_uri(
+        reverse('customer_messages:index'),
+    )
     try:
         conversation, message = services.send_staff_message(
             conversation, request.user, data.get('body'),
+            messages_url=messages_url,
         )
     except services.MessageValidationError as exc:
         return _error('invalid_message', str(exc), status=400)
@@ -379,6 +418,11 @@ def conversation_send(request, pk):
             'You are sending messages too often. Please wait a moment and try again.',
             status=429,
             retry_after=exc.retry_after,
+        )
+    except services.ConversationClosed as exc:
+        return _conversation_closed_response(
+            exc.conversation,
+            'This conversation is closed. Reopen it before sending a reply.',
         )
     except PermissionError:
         return _error(
@@ -432,6 +476,7 @@ def conversation_api(request, pk):
         'cursor': cursor_token,
         'read_cursor': read_cursor,
         'unread_count': services.unread_count_staff(conversation),
+        **_status_payload(conversation),
     })
 
 
@@ -469,6 +514,52 @@ def conversation_read(request, pk):
 
 @no_store
 @poll_staff_required
+@require_POST
+def conversation_close(request, pk):
+    conversation = get_object_or_404(Conversation, pk=pk)
+    try:
+        result = services.close_conversation(conversation, request.user)
+    except PermissionError:
+        return _error(
+            'forbidden', 'Staff privileges are required.', status=403,
+        )
+    return _json({
+        'success': True,
+        'changed': result['changed'],
+        'is_closed': result['is_closed'],
+        'closed_at': (
+            result['closed_at'].isoformat()
+            if result['closed_at'] is not None else None
+        ),
+        'status_version': result['status_version'],
+    })
+
+
+@no_store
+@poll_staff_required
+@require_POST
+def conversation_reopen(request, pk):
+    conversation = get_object_or_404(Conversation, pk=pk)
+    try:
+        result = services.reopen_conversation(conversation, request.user)
+    except PermissionError:
+        return _error(
+            'forbidden', 'Staff privileges are required.', status=403,
+        )
+    return _json({
+        'success': True,
+        'changed': result['changed'],
+        'is_closed': result['is_closed'],
+        'closed_at': (
+            result['closed_at'].isoformat()
+            if result['closed_at'] is not None else None
+        ),
+        'status_version': result['status_version'],
+    })
+
+
+@no_store
+@poll_staff_required
 @require_GET
 def api_unread(request):
     conversations = _inbox_conversations()
@@ -485,6 +576,7 @@ def api_unread(request):
                 _format_time(conversation.last_message_at)
                 if conversation.last_message_at else ''
             ),
+            **_status_payload(conversation),
         })
     return _json({
         'unread_total': total,

@@ -21,6 +21,7 @@ from . import mfa
 from .polling import (
     is_json_fetch_request,
     is_poll_request,
+    is_session_status_path,
     poll_json_error,
     poll_return_url,
 )
@@ -219,8 +220,9 @@ class SessionIdleTimeoutMiddleware:
         # Polling requests are background traffic: they must NOT slide the
         # idle timer, otherwise an unattended page would keep its session
         # alive indefinitely. The expiry check above still applies, so a
-        # poll can never outlive the idle window.
-        if is_poll_request(request):
+        # poll can never outlive the idle window. The read-only customer
+        # session status endpoint is also always treated as a status request.
+        if is_poll_request(request) or is_session_status_path(request.path or ''):
             return None
 
         # Slide the timer, but only write to the session store at most once

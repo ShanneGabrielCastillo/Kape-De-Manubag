@@ -65,6 +65,8 @@ ACTION_CATEGORIES = {
         'messaging.customer_message_sent',
         'messaging.staff_message_sent',
         'messaging.staff_read',
+        'messaging.conversation_closed',
+        'messaging.conversation_reopened',
     ],
     'finance': [
         'finance.create',

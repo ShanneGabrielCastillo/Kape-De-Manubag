@@ -28,10 +28,33 @@
     gap: 10px;
     margin-bottom: 4px;
   }
+  .msg-inbox-identity {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
   .msg-inbox-name {
     font-weight: 700;
     color: var(--brown-dark, #3b2a1e);
     font-size: 0.95rem;
+  }
+  .msg-inbox-status {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid #eadfce;
+    background: #efe6d8;
+    color: #3b2a1e;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .msg-inbox-status.is-closed {
+    background: #f3ded7;
+    border-color: #e6c7bd;
+    color: #7a3b2c;
   }
   .msg-inbox-unread {
     display: inline-block;
@@ -72,9 +95,14 @@
   {% for conversation in conversations %}
   <a href="{% url 'messaging:conversation' conversation.pk %}"
      class="msg-inbox-row"
-     data-conversation-id="{{ conversation.pk }}">
+     data-conversation-id="{{ conversation.pk }}"
+     data-status-version="{{ conversation.status_version }}">
     <div class="msg-inbox-top">
-      <span class="msg-inbox-name" data-conversation-name>{{ conversation.customer_display_name }}</span>
+      <div class="msg-inbox-identity">
+        <span class="msg-inbox-name" data-conversation-name>{{ conversation.customer_display_name }}</span>
+        <span class="msg-inbox-status{% if conversation.is_closed %} is-closed{% endif %}"
+              data-conversation-status>{{ conversation.is_closed|yesno:"Closed,Open" }}</span>
+      </div>
       <span class="msg-inbox-unread"
             data-unread-count
             {% if not conversation.unread_count %}hidden{% endif %}>{{ conversation.unread_count }}</span>

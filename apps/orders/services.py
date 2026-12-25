@@ -3,6 +3,7 @@ Order Services - Centralized inventory management for orders.
 Call these functions from views only, never from models.
 """
 import logging
+from collections import namedtuple
 
 from django.db import transaction
 from django.utils import timezone
@@ -2536,3 +2537,109 @@ def legacy_restore_by_disposition(order, dispositions, actor=None):
         # Mark the legacy ledger as settled.
         order.stock_deducted = False
         order.save(update_fields=['stock_deducted'])
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Phase 7 Step 3 — Customer-initiated order cancellation
+# ══════════════════════════════════════════════════════════════════════════════
+
+#: Result of ``cancel_order_as_customer``.
+#: ``already_cancelled`` is True when the order was already cancelled before
+#: this call (idempotent duplicate request), so no new records were written.
+CustomerCancellationResult = namedtuple(
+    'CustomerCancellationResult', ['order', 'already_cancelled'],
+)
+
+
+class CustomerOrderCancellationError(ValueError):
+    """The order is not eligible for customer self-service cancellation."""
+
+
+def cancel_order_as_customer(order_id, customer, reason=''):
+    """Cancel one customer-owned unpaid order before payment/preparation.
+
+    Approved customer policy:
+      - Only the owning authenticated customer may cancel.
+      - Only status ``awaiting_payment`` with ``is_paid=False``.
+      - Pending GCash submissions and approved delivery quotations do not
+        block cancellation; their records are preserved unchanged.
+      - Staff and guest orders are not eligible.
+
+    All writes (cancellation record, inventory restoration/dispositions,
+    order status/timestamp, and strict audit entry) commit or roll back in
+    one transaction.  The order row is locked first, matching
+    ``on_status_changed`` so concurrent customer/staff requests serialise.
+
+    Raises
+    ------
+    Order.DoesNotExist
+        The order does not exist or does not belong to ``customer``.
+    CustomerOrderCancellationError
+        The order is paid, already beyond ``awaiting_payment``, or otherwise
+        not eligible.  No state is changed.
+    ValueError
+        The reason exceeds the stored limit.
+    """
+    from apps.orders.models import CustomerOrderCancellation, Order
+
+    with transaction.atomic():
+        # Owner-filtered locked lookup: a foreign or missing pk is identical.
+        order = Order.objects.select_for_update().get(
+            pk=order_id, customer=customer,
+        )
+
+        # Duplicate request after cancellation: safe no-op.  This also covers
+        # orders cancelled earlier by staff (no customer record exists then).
+        if order.status == 'cancelled':
+            return CustomerCancellationResult(
+                order=order, already_cancelled=True,
+            )
+
+        if order.status != 'awaiting_payment' or order.is_paid:
+            raise CustomerOrderCancellationError(
+                'This order can no longer be cancelled. Customer cancellation '
+                'is only available before payment and before preparation starts.'
+            )
+
+        reason_text = '' if reason is None else str(reason).strip()
+        if len(reason_text) > CustomerOrderCancellation.REASON_MAX_LENGTH:
+            raise ValueError(
+                'Cancellation reason is too long. Please use '
+                f'{CustomerOrderCancellation.REASON_MAX_LENGTH} characters or fewer.'
+            )
+
+        # Dedicated append-only customer cancellation record.  Reason text
+        # stays here (and on staff order detail); it is never copied into
+        # audit metadata or inventory disposition rows.
+        CustomerOrderCancellation.objects.create(
+            order=order,
+            cancelled_by=customer,
+            reason=reason_text,
+        )
+
+        # Reuse the existing coordinator: creates system_unpaid dispositions,
+        # restores legacy stock, and releases ingredient/packaging reservations
+        # exactly once.  The order is still awaiting_payment here.
+        on_status_changed(order.pk, 'cancelled', actor=customer, disposition=None)
+
+        # Refresh to pick up stock_deducted and any coordinator-side updates.
+        order.refresh_from_db()
+        order.status = 'cancelled'
+        if not order.cancelled_at:
+            order.cancelled_at = timezone.now()
+        # Full save updates updated_at so staff polling observes the change.
+        order.save()
+
+        # Strict audit: if the audit entry cannot be written, the whole
+        # cancellation rolls back.  No raw customer reason text is included.
+        log_action(
+            customer, 'order.cancel', order,
+            detail=(
+                f'Cancelled by customer before payment; '
+                f'order_number={order.order_number}; '
+                f'previous_status=awaiting_payment'
+            ),
+            strict=True,
+        )
+
+        return CustomerCancellationResult(order=order, already_cancelled=False)

@@ -20,7 +20,15 @@ from django.db import connection, transaction, IntegrityError, OperationalError
 from django.db.models import Count, Q, Max
 from django.core.paginator import Paginator
 from decimal import Decimal, InvalidOperation
-from .models import Order, OrderItem, Cart, CartItem, DeliveryZone, DeliveryQuotation
+from .models import (
+    Order,
+    OrderItem,
+    Cart,
+    CartItem,
+    DeliveryZone,
+    DeliveryQuotation,
+    CustomerOrderCancellation,
+)
 from .forms import CheckoutForm, DeliveryZoneForm, DeliveryQuotationForm
 from apps.menu.models import Category, Product
 from apps.customers.models import CustomerAddress
@@ -1506,8 +1514,15 @@ def _delivery_quotation_context(order, quotation_form=None):
         quotation_form = DeliveryQuotationForm(
             order=order, is_revision=latest is not None,
         )
+    customer_cancellation = (
+        CustomerOrderCancellation.objects
+        .filter(order=order)
+        .select_related('cancelled_by')
+        .first()
+    )
     return {
         'order': order,
+        'customer_cancellation': customer_cancellation,
         'items': order.items.select_related('product').all(),
         'status_choices': Order.STATUS_CHOICES,
         'quotations': quotations,
@@ -1675,6 +1690,14 @@ def update_order_status(request, pk):
                     except ValueError as e:
                         return JsonResponse({'success': False, 'error': str(e)})
 
+                    # Already cancelled: return idempotent success without
+                    # repeating cancellation side effects or audit entries.
+                    if new_status == 'cancelled' and previous_status == 'cancelled':
+                        return JsonResponse({
+                            'success': True,
+                            'status': order.get_status_display(),
+                        })
+
                     # -- Phase 6A: disposition-based cancellation ---------------
                     if new_status == 'cancelled':
                         if previous_status in ('preparing', 'ready'):
@@ -1730,6 +1753,7 @@ def update_order_status(request, pk):
                         log_action(
                             request.user, 'order.cancel', order,
                             detail=f'Cancelled -- was {previous_status}',
+                            strict=True,
                         )
                     else:
                         log_action(
@@ -2195,6 +2219,10 @@ def verify_gcash_payment(request, pk):
     })
 
 
+#: Maximum length for a staff GCash rejection note (server-side validation).
+GCASH_REJECTION_NOTE_MAX_LENGTH = 500
+
+
 @login_required
 @cashier_or_admin_required
 def reject_gcash_payment(request, pk):
@@ -2203,14 +2231,16 @@ def reject_gcash_payment(request, pk):
     After rejection:
     - gcash_status → 'rejected'
     - is_paid stays False
-    - order status stays 'awaiting_payment'
+    - order status is unchanged ('awaiting_payment' or 'cancelled')
     - gcash_verified_at and gcash_verified_by recorded
-    - optional rejection note stored
-    - realtime: gcash_rejected sent to customer so they can re-submit
-    - audit log entry created
+    - optional rejection note stored (max 500 characters)
+    - realtime: gcash_rejected sent to customer
+    - strict audit log entry created in the same transaction
 
-    The customer may re-submit corrected payment information (the submit view
-    allows re-submission when gcash_status='rejected').
+    A pending submission on a customer-cancelled order may be rejected so the
+    proof does not stay pending forever.  Verification stays blocked for
+    cancelled orders.  The customer may re-submit corrected payment
+    information only while the order is still awaiting payment.
     """
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'Method not allowed'}, status=405)
@@ -2230,13 +2260,25 @@ def reject_gcash_payment(request, pk):
                 'error': 'No pending GCash submission to reject.',
             }, status=400)
 
-        if order.status in ('cancelled', 'completed'):
+        # Approved scope: normal awaiting-payment submissions and pending
+        # proof on a cancelled order.  Completed and all other statuses stay
+        # ineligible.
+        if order.status not in ('awaiting_payment', 'cancelled'):
             return JsonResponse({
                 'success': False,
                 'error': f'Order is {order.get_status_display().lower()}.',
             }, status=400)
 
         rejection_note = request.POST.get('rejection_note', '').strip()
+        if len(rejection_note) > GCASH_REJECTION_NOTE_MAX_LENGTH:
+            return JsonResponse({
+                'success': False,
+                'error': (
+                    'Rejection reason is too long. Please use '
+                    f'{GCASH_REJECTION_NOTE_MAX_LENGTH} characters or fewer.'
+                ),
+            }, status=400)
+
         now = timezone.now()
 
         order.gcash_status = 'rejected'
@@ -2250,9 +2292,16 @@ def reject_gcash_payment(request, pk):
             'gcash_notes', 'updated_at',
         ])
 
+        # Strict audit: if the audit entry cannot be written, the whole
+        # rejection rolls back.  No raw rejection-note text goes into audit
+        # metadata.
         log_action(
             request.user, 'order.gcash_rejected', order,
-            detail=f'GCash ref {order.gcash_reference} rejected. Note: {rejection_note or "(none)"}',
+            detail=(
+                f'GCash ref {order.gcash_reference} rejected; '
+                f'order_status={order.status}'
+            ),
+            strict=True,
         )
 
         from apps.realtime.broker import publish as rt_publish
@@ -2262,10 +2311,15 @@ def reject_gcash_payment(request, pk):
             'rejection_note': rejection_note,
         })
 
+    message = (
+        'Payment submission rejected. Order remains cancelled.'
+        if order.status == 'cancelled'
+        else 'Payment submission rejected. Customer can re-submit.'
+    )
     return JsonResponse({
         'success': True,
         'order_number': order.order_number,
-        'message': 'Payment submission rejected. Customer can re-submit.',
+        'message': message,
     })
 
 
@@ -2301,14 +2355,19 @@ def gcash_payment_detail(request, pk):
     order = get_object_or_404(
         Order.objects.only(
             'order_number', 'customer_name', 'total',
-            'payment_method', 'is_paid',
+            'payment_method', 'is_paid', 'status',
             'gcash_status', 'gcash_reference',
             'gcash_submitted_at', 'gcash_proof',
         ),
         pk=pk,
     )
 
-    if order.payment_method != 'gcash' or order.gcash_status != 'pending' or order.is_paid:
+    if (
+        order.payment_method != 'gcash'
+        or order.gcash_status != 'pending'
+        or order.is_paid
+        or order.status not in ('awaiting_payment', 'cancelled')
+    ):
         return JsonResponse({'error': 'Not a pending GCash order'}, status=400)
 
     gcash_submitted_at = None
@@ -2336,6 +2395,8 @@ def gcash_payment_detail(request, pk):
         'order_number':      order.order_number,
         'customer_name':     order.customer_name,
         'total':             float(order.total),
+        'order_status':      order.status,
+        'is_cancelled':      order.status == 'cancelled',
         'gcash_status':      order.gcash_status,
         'gcash_reference':   order.gcash_reference,
         'gcash_submitted_at': gcash_submitted_at,

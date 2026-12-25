@@ -126,6 +126,35 @@ class CustomerAddressForm(forms.ModelForm):
         return normalized
 
 
+class CustomerOrderCancelForm(forms.Form):
+    """Optional reason for a customer self-service order cancellation.
+
+    The reason is optional.  Server-side ``max_length`` validation rejects
+    oversized input; no client-side validation is trusted.  The view and
+    service still enforce ownership and order eligibility.
+    """
+
+    reason = forms.CharField(
+        required=False,
+        max_length=500,
+        label='Reason (optional)',
+        widget=forms.Textarea(attrs={
+            'class': 'form-control',
+            'rows': 3,
+            'maxlength': '500',
+            'placeholder': 'Optional: tell us why you are cancelling (max 500 characters)',
+            'autocomplete': 'off',
+            'id': 'id_cancel_reason',
+        }),
+        error_messages={
+            'max_length': 'Cancellation reason must be 500 characters or fewer.',
+        },
+    )
+
+    def clean_reason(self):
+        return (self.cleaned_data.get('reason') or '').strip()
+
+
 class CustomerCloseAccountForm(forms.Form):
     """Confirmation form for customer self-service account closure.
 

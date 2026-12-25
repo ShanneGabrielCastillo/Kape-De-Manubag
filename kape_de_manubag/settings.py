@@ -156,6 +156,7 @@ TEMPLATES = [
                 'django.contrib.messages.context_processors.messages',
                 'apps.orders.context_processors.cart_count',
                 'apps.messaging.context_processors.customer_unread',
+                'apps.accounts.context_processors.customer_session_warning',
             ],
         },
     },
@@ -501,6 +502,11 @@ PAGE_SIZE = 10
 SESSION_COOKIE_AGE = int(os.environ.get('SESSION_COOKIE_AGE', str(60 * 60 * 24)))  # 24h
 SESSION_IDLE_TIMEOUT_MINUTES = int(
     os.environ.get('SESSION_IDLE_TIMEOUT_MINUTES', '30')
+)
+# Customer session-expiry warning threshold: seconds before the effective
+# server-side expiry when the warning banner is shown.
+SESSION_WARNING_SECONDS = int(
+    os.environ.get('SESSION_WARNING_SECONDS', '120')
 )
 
 # ── Session / CSRF cookie security ────────────────────────────────────────────

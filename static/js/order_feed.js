@@ -204,13 +204,17 @@
         var rendered = initialSnapshotFor(id);
         var firstStatusChanged = false;
         var firstGcashSubmitted = false;
+        var firstGcashRejected = false;
         if (rendered) {
           firstStatusChanged = (rendered.status || '') !== snapshot.status ||
                                !!rendered.is_paid !== snapshot.is_paid;
           firstGcashSubmitted = (rendered.gcash_status || 'none') !== 'pending' &&
                                 snapshot.gcash_status === 'pending' &&
                                 !snapshot.is_paid &&
-                                snapshot.status === 'awaiting_payment';
+                                (snapshot.status === 'awaiting_payment' ||
+                                 snapshot.status === 'cancelled');
+          firstGcashRejected = (rendered.gcash_status || 'none') !== 'rejected' &&
+                               snapshot.gcash_status === 'rejected';
         }
 
         if (typeof opts.onRow === 'function') {
@@ -219,6 +223,7 @@
             firstSighting: true,
             statusChanged: firstStatusChanged,
             gcashSubmitted: firstGcashSubmitted,
+            gcashRejected: firstGcashRejected,
           });
         }
         return;
@@ -229,7 +234,10 @@
       var gcashSubmitted = prev.gcash_status !== 'pending' &&
                            snapshot.gcash_status === 'pending' &&
                            !snapshot.is_paid &&
-                           snapshot.status === 'awaiting_payment';
+                           (snapshot.status === 'awaiting_payment' ||
+                            snapshot.status === 'cancelled');
+      var gcashRejected = prev.gcash_status !== 'rejected' &&
+                          snapshot.gcash_status === 'rejected';
 
       // C10 follow-up: refresh the LRU position on EVERY delivered row,
       // even an unchanged one. rememberSeen's delete+set is a value no-op
@@ -251,6 +259,7 @@
           firstSighting: false,
           statusChanged: statusChanged,
           gcashSubmitted: gcashSubmitted,
+          gcashRejected: gcashRejected,
         });
       }
     }

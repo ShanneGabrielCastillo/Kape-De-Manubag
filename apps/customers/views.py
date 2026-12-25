@@ -11,10 +11,18 @@ from django.views.decorators.http import (
 
 from apps.accounts.decorators import customer_required
 from apps.audit.services import log_action
-from apps.orders.models import Order
+from apps.orders.models import CustomerOrderCancellation, Order
+from apps.orders.services import (
+    CustomerOrderCancellationError,
+    cancel_order_as_customer,
+)
 
 from . import services
-from .forms import CustomerAddressForm, CustomerCloseAccountForm
+from .forms import (
+    CustomerAddressForm,
+    CustomerCloseAccountForm,
+    CustomerOrderCancelForm,
+)
 from .models import CustomerAddress
 
 
@@ -115,10 +123,64 @@ def order_detail(request, pk):
     """
     order = get_object_or_404(Order, pk=pk, customer=request.user)
     items = order.items.order_by('pk')
+    cancellation = (
+        CustomerOrderCancellation.objects
+        .filter(order=order)
+        .select_related('cancelled_by')
+        .first()
+    )
+    can_cancel = order.status == 'awaiting_payment' and not order.is_paid
     return render(request, 'customers/order_detail.html', {
         'order': order,
         'items': items,
+        'can_cancel': can_cancel,
+        'customer_cancellation': cancellation,
     })
+
+
+@customer_required
+@require_POST
+def order_cancel(request, pk):
+    """Cancel one customer-owned unpaid order before payment/preparation.
+
+    POST only, CSRF protected.  The order lookup is scoped to
+    ``customer=request.user`` so another customer's order and a missing
+    order both return 404.  All eligibility checks run against the fresh,
+    locked row inside the service; browser-supplied fields other than the
+    optional reason are ignored.
+    """
+    # Ownership check first so an invalid reason on a foreign order still
+    # returns 404 rather than leaking existence through a validation error.
+    get_object_or_404(Order, pk=pk, customer=request.user)
+
+    form = CustomerOrderCancelForm(request.POST)
+    if not form.is_valid():
+        errors = form.errors.get('reason')
+        message = (
+            '; '.join(errors)
+            if errors else 'Invalid cancellation reason.'
+        )
+        messages.error(request, message)
+        return redirect('customers:order_detail', pk=pk)
+
+    try:
+        result = cancel_order_as_customer(
+            pk, request.user, form.cleaned_data.get('reason', ''),
+        )
+    except Order.DoesNotExist:
+        raise Http404('No Order matches the given query.')
+    except CustomerOrderCancellationError as exc:
+        messages.error(request, str(exc))
+        return redirect('customers:order_detail', pk=pk)
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect('customers:order_detail', pk=pk)
+
+    if result.already_cancelled:
+        messages.info(request, 'This order is already cancelled.')
+    else:
+        messages.success(request, 'Your order has been cancelled.')
+    return redirect('customers:order_detail', pk=pk)
 
 
 @customer_required

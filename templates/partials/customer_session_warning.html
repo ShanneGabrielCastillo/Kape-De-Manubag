@@ -1,0 +1,54 @@
+{% comment %}
+Customer session-expiry warning (Phase 7 Step 4).
+Rendered once from templates/base.html only when the context processor has
+provided safe server-authoritative session data for an authenticated customer.
+{% endcomment %}
+<div id="customer-session-warning"
+     class="customer-session-warning"
+     data-session-warning
+     data-status-url="{% url 'customers:session_status' %}"
+     data-continue-url="{% url 'customers:session_continue' %}"
+     data-logout-url="{% url 'accounts:logout' %}"
+     data-login-url="{% url 'accounts:login' %}"
+     data-server-time="{{ customer_session_status.server_time }}"
+     data-expires-at="{{ customer_session_status.expires_at }}"
+     data-warning-seconds="{{ customer_session_status.warning_seconds }}"
+     role="status"
+     aria-live="polite"
+     aria-atomic="true"
+     hidden>
+  <div class="customer-session-warning-inner">
+    <div class="customer-session-warning-body" data-session-warning-body>
+      <p class="customer-session-warning-message">
+        Your session will expire in
+        <strong class="customer-session-warning-countdown" data-session-countdown>0:00</strong>.
+        Continue your session to stay signed in.
+      </p>
+      <p class="customer-session-warning-error" data-session-error role="alert" hidden></p>
+      <div class="customer-session-warning-actions">
+        <button type="button" class="btn btn-primary btn-sm customer-session-warning-continue"
+                data-session-continue>
+          Continue Session
+        </button>
+        <a class="btn btn-outline btn-sm customer-session-warning-logout"
+           href="{% url 'accounts:logout' %}"
+           data-session-logout>
+          Logout
+        </a>
+      </div>
+    </div>
+    <div class="customer-session-warning-body customer-session-warning-expired"
+         data-session-expired-body hidden>
+      <p class="customer-session-warning-message">
+        Your session has expired due to inactivity. Sign in again to continue.
+      </p>
+      <div class="customer-session-warning-actions">
+        <a class="btn btn-primary btn-sm customer-session-warning-signin"
+           href="{% url 'accounts:login' %}?next={{ request.get_full_path|urlencode:'' }}"
+           data-session-signin>
+          Sign In
+        </a>
+      </div>
+    </div>
+  </div>
+</div>

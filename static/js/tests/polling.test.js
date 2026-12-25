@@ -1408,6 +1408,30 @@ test('feed: a malformed page never reports onCycle and is not retried', async ()
   feed.stop();
 });
 
+test('feed: a cancelled order gets late GCash proof and rejection diffs', async () => {
+  const { feed, factory, rows } = makeFeed();
+  feed.start();
+  await flush();
+
+  const cancelled = (gcashStatus) => feedRow(3, {
+    status: 'cancelled',
+    gcash_status: gcashStatus,
+  });
+  await factory.last.options.onData(page([cancelled('none')], 'wm-2'));
+  await factory.last.options.onData(page([cancelled('pending')], 'wm-3'));
+  let last = rows.filter((r) => r.row.order_id === 3).pop();
+  assert.strictEqual(last.meta.gcashSubmitted, true,
+    'late proof on a cancelled order is delivered as gcash_submitted');
+  assert.strictEqual(last.meta.gcashRejected, false);
+
+  await factory.last.options.onData(page([cancelled('rejected')], 'wm-4'));
+  last = rows.filter((r) => r.row.order_id === 3).pop();
+  assert.strictEqual(last.meta.gcashRejected, true,
+    'rejection on a cancelled order is delivered as gcash_rejected');
+  assert.strictEqual(last.meta.gcashSubmitted, false);
+  feed.stop();
+});
+
 test('feed: valid multi-page pagination still completes normally', async () => {
   const cycles = [];
   const pages = [

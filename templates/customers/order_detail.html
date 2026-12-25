@@ -64,6 +64,39 @@
     margin-top: 16px;
   }
   .cust-order-detail-actions .btn { flex: 1 1 auto; }
+  .cust-order-cancel-note {
+    margin: 0 0 12px;
+    font-size: 0.86rem;
+    line-height: 1.5;
+    color: #5d5146;
+  }
+  .cust-order-cancel-label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--brown-dark, #3b2a1e);
+  }
+  .cust-order-cancel-optional {
+    font-weight: 400;
+    color: #7c6a5a;
+  }
+  .cust-order-cancel-reason {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    min-height: 84px;
+  }
+  .cust-order-cancel-actions {
+    display: flex;
+    margin-top: 12px;
+  }
+  .cust-order-cancel-submit {
+    flex: 1 1 auto;
+    color: #b91c1c;
+    border-color: #b91c1c;
+    min-height: 42px;
+  }
 </style>
 {% endblock %}
 
@@ -178,6 +211,47 @@
     <span>Landmark</span><span>{{ order.landmark }}</span>
   </div>
   {% endif %}
+</div>
+{% endif %}
+
+{% if customer_cancellation %}
+<div class="cust-order-detail-card">
+  <h2 class="cust-order-detail-title">Cancellation</h2>
+  <div class="cust-order-detail-row">
+    <span>Cancelled At</span>
+    <span>{{ customer_cancellation.created_at|date:"M j, Y g:i A" }}</span>
+  </div>
+  {% if customer_cancellation.reason %}
+  <div class="cust-order-detail-row">
+    <span>Reason</span>
+    <span>{{ customer_cancellation.reason }}</span>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if can_cancel %}
+<div class="cust-order-detail-card">
+  <h2 class="cust-order-detail-title">Cancel Order</h2>
+  <p class="cust-order-cancel-note">
+    You can cancel this order only before payment and before preparation
+    starts. Cancelling restores reserved stock. This action cannot be undone.
+  </p>
+  <form method="post" action="{% url 'customers:order_cancel' order.pk %}"
+        class="cust-order-cancel-form">
+    {% csrf_token %}
+    <label for="id_cancel_reason" class="cust-order-cancel-label">
+      Reason for cancelling <span class="cust-order-cancel-optional">(optional)</span>
+    </label>
+    <textarea id="id_cancel_reason" name="reason" rows="3" maxlength="500"
+              class="form-control cust-order-cancel-reason"
+              placeholder="Optional: tell us why you are cancelling (max 500 characters)"></textarea>
+    <div class="cust-order-cancel-actions">
+      <button type="submit" class="btn btn-outline cust-order-cancel-submit">
+        Cancel Order
+      </button>
+    </div>
+  </form>
 </div>
 {% endif %}
 

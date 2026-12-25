@@ -14,7 +14,8 @@
  *          new_order       a row whose id is above the baseline boundary
  *                          and that this tab has not reported yet
  *          status_changed  status / is_paid changed for a known order
- *          gcash_submitted gcash_status became "pending" while awaiting
+ *          gcash_submitted gcash_status became "pending" while awaiting or cancelled
+ *          gcash_rejected  gcash_status became "rejected"
  *
  *   2. the awaiting-payment count every 30 s (paused while hidden) for the
  *      notification badge. The badge also reacts immediately to the events
@@ -127,6 +128,8 @@ window.RealtimeConnection = (function () {
       new_status: row.status,
       new_status_display: statusLabel(row.status),
       is_paid: !!row.is_paid,
+      payment_method: row.payment_method,
+      gcash_status: row.gcash_status,
     };
   }
 
@@ -168,6 +171,14 @@ window.RealtimeConnection = (function () {
         order_id: row.order_id,
         order_number: row.order_number,
         gcash_status: row.gcash_status,
+      });
+    }
+    if (meta && meta.gcashRejected) {
+      dispatch('gcash_rejected', {
+        order_id: row.order_id,
+        order_number: row.order_number,
+        gcash_status: row.gcash_status,
+        status: row.status,
       });
     }
   }

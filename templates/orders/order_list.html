@@ -1,4 +1,5 @@
 {% extends "base_admin.html" %}
+{% load static %}
 {% block page_title %}Order Management{% endblock %}
 {% block body_attrs %}data-realtime="true" data-live-resync="reload" data-page-max-order-id="{{ page_max_order_id|default:0 }}" data-page-rendered-at="{{ page_rendered_at|date:'c' }}"{% endblock %}
 
@@ -386,7 +387,7 @@
             data-payment-method="{{ order.payment_method }}"
             data-gcash-status="{{ order.gcash_status }}"
             data-gcash-detail-url="{% url 'orders:gcash_payment_detail' order.pk %}"
-            data-gcash-verify-url="{% url 'orders:verify_gcash_payment' order.pk %}"
+            data-gcash-verify-url="{% if order.status == 'awaiting_payment' %}{% url 'orders:verify_gcash_payment' order.pk %}{% endif %}"
             data-gcash-reject-url="{% url 'orders:reject_gcash_payment' order.pk %}"
         >
           <td><a href="{% url 'orders:order_detail' order.pk %}" class="order-num-link">{{ order.order_number }}</a></td>
@@ -417,7 +418,12 @@
             {% endif %}
           </td>
           <td>
-            {% if order.order_type == 'delivery' %}
+            {% if order.status == 'cancelled' and order.payment_method == 'gcash' and order.gcash_status == 'pending' and not order.is_paid %}
+              <button type="button" class="btn btn-sm btn-outline js-gcash-review"
+                      data-order-id="{{ order.pk }}"
+                      data-detail-url="{% url 'orders:gcash_payment_detail' order.pk %}"
+                      data-reject-url="{% url 'orders:reject_gcash_payment' order.pk %}"><i data-lucide="clipboard-list" class="btn-icon" aria-hidden="true"></i> Review GCash</button>
+            {% elif order.order_type == 'delivery' %}
               <a href="{% url 'orders:order_detail' order.pk %}" class="btn btn-sm btn-outline">Delivery</a>
             {% elif order.status == 'awaiting_payment' %}
               {# Show payment action based on exact GCash state #}
@@ -542,8 +548,12 @@
           </div>
         </div>
         <div id="gcash-om-no-screenshot" style="display:none;font-size:0.82rem;color:#aaa;margin-bottom:14px">No screenshot uploaded.</div>
+        <!-- Cancelled-order notice -->
+        <div id="gcash-om-cancelled-notice" style="display:none;background:#fee2e2;border:1.5px solid #fca5a5;border-radius:8px;padding:10px 14px;font-size:0.85rem;color:#991b1b;line-height:1.55">
+          <strong>This order is cancelled.</strong> Verification is not available. You may reject the pending GCash proof below.
+        </div>
         <!-- Verification warning -->
-        <div style="background:#fffbeb;border:1.5px solid #fbbf24;border-radius:8px;padding:10px 14px;display:flex;align-items:flex-start;gap:8px;margin-bottom:4px">
+        <div id="gcash-om-verify-warning" style="background:#fffbeb;border:1.5px solid #fbbf24;border-radius:8px;padding:10px 14px;display:flex;align-items:flex-start;gap:8px;margin-bottom:4px">
           <span style="font-size:1rem;flex-shrink:0;margin-top:1px"><i data-lucide="triangle-alert" class="status-icon" aria-hidden="true"></i></span>
           <p style="margin:0;font-size:0.83rem;color:#92400e;line-height:1.55">
             Review the screenshot and confirm the payment is visible in the business GCash account before verifying. Do not verify if you have not checked.
@@ -552,7 +562,7 @@
         <!-- Rejection reason input (shown only when rejecting) -->
         <div id="gcash-om-reject-wrap" style="display:none;margin-top:12px">
           <label for="gcash-om-reject-note" class="form-label" style="font-size:0.82rem">Rejection reason <span style="color:#aaa;font-weight:400">(optional)</span></label>
-          <textarea id="gcash-om-reject-note" class="form-control" rows="2" maxlength="300"
+          <textarea id="gcash-om-reject-note" class="form-control" rows="2" maxlength="500"
                     placeholder="e.g. Reference not found in GCash account"
                     style="resize:vertical;font-size:0.88rem"></textarea>
         </div>
@@ -583,6 +593,7 @@
 {% endblock %}
 
 {% block extra_js %}
+<script src="{% static 'js/order_list_gcash.js' %}"></script>
 {# VALID_TRANSITIONS and STATUS_LABELS are injected from the view context so they stay in sync with services.py automatically. The json_script filter renders each value as a <script type="application/json"> element which the JS below reads back — this is Django's built-in XSS-safe JSON embed. #}
 {{ valid_transitions_json|json_script:"vt-data" }}
 {{ status_labels_json|json_script:"sl-data" }}
@@ -634,6 +645,15 @@ function createGcashVerifyButton(orderId, detailUrl, verifyUrl, rejectUrl) {
   btn.dataset.orderId = orderId == null ? '' : String(orderId);
   btn.dataset.detailUrl = detailUrl || '';
   btn.dataset.verifyUrl = verifyUrl || '';
+  btn.dataset.rejectUrl = rejectUrl || '';
+  return btn;
+}
+
+function createGcashReviewButton(orderId, detailUrl, rejectUrl) {
+  const btn = _makeActionButton('btn btn-sm btn-outline js-gcash-review', 'Review GCash', 'clipboard-list');
+  btn.dataset.orderId = orderId == null ? '' : String(orderId);
+  btn.dataset.detailUrl = detailUrl || '';
+  btn.dataset.verifyUrl = '';
   btn.dataset.rejectUrl = rejectUrl || '';
   return btn;
 }
@@ -1005,7 +1025,15 @@ RealtimeConnection.on('status_changed', function(data) {
         row.dataset.paymentMethod || 'cash'
       ));
     } else if (newStatus === 'cancelled') {
-      payCell.innerHTML = '';
+      if (window.OrderListGcash) {
+        window.OrderListGcash.applyCancelledStatus(row, {
+          isPaid: isPaid,
+          gcashStatus: data.gcash_status,
+          paymentMethod: data.payment_method
+        });
+      } else {
+        payCell.innerHTML = '';
+      }
     } else if (isPaid) {
       payCell.innerHTML = '<span class="badge badge-paid">Paid</span>';
     }
@@ -1073,6 +1101,51 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     return;
   }
 
+  // Ensure the row has the gcash URL dataset attributes (in case the row
+  // was inserted before the event and the data-attrs were not set yet).
+  if (!row.dataset.gcashDetailUrl) {
+    row.dataset.gcashDetailUrl = `{% url 'orders:gcash_payment_detail' 0 %}`.replace('/0/', `/${data.order_id}/`);
+  }
+  if (!row.dataset.gcashVerifyUrl) {
+    row.dataset.gcashVerifyUrl = `{% url 'orders:verify_gcash_payment' 0 %}`.replace('/0/', `/${data.order_id}/`);
+  }
+  if (!row.dataset.gcashRejectUrl) {
+    row.dataset.gcashRejectUrl = `{% url 'orders:reject_gcash_payment' 0 %}`.replace('/0/', `/${data.order_id}/`);
+  }
+
+  let gcashState = null;
+  if (window.OrderListGcash) {
+    gcashState = window.OrderListGcash.handleGcashSubmitted(row, data, document);
+  }
+
+  // A cancelled order stays cancelled: show Review GCash only for pending
+  // proof, never Verify/Pay or a rewritten status badge.
+  if (gcashState === 'cancelled') {
+    if (typeof window.initResponsiveTables === 'function') {
+      window.initResponsiveTables();
+    }
+    window.reinitLucide && window.reinitLucide();
+    return;
+  }
+  if (!window.OrderListGcash && (row.dataset.status || '') === 'cancelled') {
+    row.dataset.gcashStatus = 'pending';
+    if (row.dataset.paymentMethod === 'gcash' && row.dataset.isPaid !== 'true') {
+      const payCell = row.cells[6];
+      if (payCell) {
+        payCell.replaceChildren(createGcashReviewButton(
+          data.order_id,
+          row.dataset.gcashDetailUrl,
+          row.dataset.gcashRejectUrl
+        ));
+      }
+    }
+    if (typeof window.initResponsiveTables === 'function') {
+      window.initResponsiveTables();
+    }
+    window.reinitLucide && window.reinitLucide();
+    return;
+  }
+
   // 1. Update the dataset so the mobile card builder reads the correct state.
   row.dataset.gcashStatus = 'pending';
 
@@ -1084,18 +1157,7 @@ RealtimeConnection.on('gcash_submitted', function(data) {
 
   // 3. Update the Payment column (column index 6).
   const payCell = row.cells[6];
-  if (payCell) {
-    // Ensure the row has the gcash URL dataset attributes (in case the row
-    // was inserted before the SSE event and the data-attrs were not set yet).
-    if (!row.dataset.gcashDetailUrl) {
-      row.dataset.gcashDetailUrl = `{% url 'orders:gcash_payment_detail' 0 %}`.replace('/0/', `/${data.order_id}/`);
-    }
-    if (!row.dataset.gcashVerifyUrl) {
-      row.dataset.gcashVerifyUrl = `{% url 'orders:verify_gcash_payment' 0 %}`.replace('/0/', `/${data.order_id}/`);
-    }
-    if (!row.dataset.gcashRejectUrl) {
-      row.dataset.gcashRejectUrl = `{% url 'orders:reject_gcash_payment' 0 %}`.replace('/0/', `/${data.order_id}/`);
-    }
+  if (payCell && gcashState !== 'awaiting') {
     payCell.replaceChildren(createGcashVerifyButton(
       data.order_id,
       row.dataset.gcashDetailUrl,
@@ -1117,6 +1179,31 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     : '📋 GCash payment reference submitted';
   showToast(msg, 'info', 5000);
   playNotificationSound();
+});
+
+// ── Real-time: GCash proof rejected ───────────────────────────────────────
+// A pending proof on a cancelled order can be rejected; keep the row cancelled
+// and remove the Review GCash action. Other open staff tabs observe the feed
+// diff as this narrow event. Non-cancelled rows keep their existing behavior.
+RealtimeConnection.on('gcash_rejected', function(data) {
+  const row = document.querySelector(`tr[data-order-id="${data.order_id}"]`);
+  if (!row) return;
+  if ((row.dataset.status || '') !== 'cancelled') return;
+
+  if (window.OrderListGcash) {
+    window.OrderListGcash.applyCancelledRejected(row);
+  } else {
+    row.dataset.gcashStatus = 'rejected';
+    const payCell = row.cells[6];
+    if (payCell) {
+      payCell.innerHTML = `<span class="badge" style="background:#fee2e2;color:#991b1b;font-size:0.8rem;padding:5px 10px"><i data-lucide="circle-x" class="status-icon" aria-hidden="true"></i> GCash Rejected</span>`;
+    }
+  }
+
+  if (typeof window.initResponsiveTables === 'function') {
+    window.initResponsiveTables();
+  }
+  window.reinitLucide && window.reinitLucide();
 });
 
 // ── Custom mobile card builder for the order list page ───────────────────
@@ -1181,11 +1268,18 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     let payHtml;
     let payButton = null;
     let advanceButton = null;
-    if (isDeliveryOrder) {
+    const cardGcashStatus = d.gcashStatus || 'none';
+    const cardPayMethod   = d.paymentMethod || 'cash';
+    if (status === 'cancelled' && !isPaid && cardPayMethod === 'gcash' && cardGcashStatus === 'pending') {
+      payButton = createGcashReviewButton(
+        d.orderId, d.gcashDetailUrl, d.gcashRejectUrl
+      );
+      payHtml = '<span class="pay-slot"></span>';
+    } else if (isDeliveryOrder) {
       payHtml = `<a href="${escHtml(d.detailUrl || '')}" class="btn btn-sm btn-outline">Delivery</a>`;
     } else if (status === 'awaiting_payment' && !isPaid) {
-      const gcashStatus = d.gcashStatus || 'none';
-      const payMethod   = d.paymentMethod || 'cash';
+      const gcashStatus = cardGcashStatus;
+      const payMethod   = cardPayMethod;
 
       if (payMethod === 'gcash' && gcashStatus === 'pending') {
         // Customer has submitted a GCash reference — show Verify button (opens modal)
@@ -1386,6 +1480,9 @@ RealtimeConnection.on('gcash_submitted', function(data) {
   const screenshotImg  = document.getElementById('gcash-om-screenshot-img');
   const fullsizeLink   = document.getElementById('gcash-om-fullsize-link');
   const noScreenEl   = document.getElementById('gcash-om-no-screenshot');
+  const titleEl      = document.getElementById('gcash-om-title');
+  const cancelledNoticeEl = document.getElementById('gcash-om-cancelled-notice');
+  const verifyWarningEl   = document.getElementById('gcash-om-verify-warning');
   const rejectWrapEl = document.getElementById('gcash-om-reject-wrap');
   const rejectNoteEl = document.getElementById('gcash-om-reject-note');
   const actionErrEl  = document.getElementById('gcash-om-action-error');
@@ -1417,6 +1514,20 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     if (e.key === 'Escape' && !_submitting) _closeModal();
   }
 
+  function _applyModalMode(isCancelled) {
+    // Cancelled orders can only reject pending proof — never verify.
+    if (titleEl) titleEl.textContent = isCancelled
+      ? 'Review GCash Payment — Cancelled Order'
+      : 'Verify GCash Payment';
+    if (cancelledNoticeEl) {
+      if (isCancelled) _showEl(cancelledNoticeEl); else _hideEl(cancelledNoticeEl);
+    }
+    if (verifyWarningEl) {
+      if (isCancelled) _hideEl(verifyWarningEl); else _showEl(verifyWarningEl, 'flex');
+    }
+    if (verifyBtn) verifyBtn.style.display = isCancelled ? 'none' : '';
+  }
+
   function _resetModal() {
     _submitting = false;
     // Reset footer to main state
@@ -1429,6 +1540,7 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     if (verifyBtn)     { verifyBtn.disabled = false; verifyBtn.innerHTML = '<i data-lucide="badge-check" class="btn-icon" aria-hidden="true"></i> Verify Payment'; }
     if (rejectStart)   { rejectStart.disabled = false; }
     if (rejectConfirm) { rejectConfirm.disabled = false; rejectConfirm.innerHTML = '<i data-lucide="x" class="btn-icon" aria-hidden="true"></i> Confirm Rejection'; }
+    _applyModalMode(false);
     _hideActionError();
   }
 
@@ -1458,6 +1570,7 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     _hideEl(contentEl);
     _hideEl(footerMain);
     _hideEl(footerReject);
+    _applyModalMode(false);
     _hideActionError();
 
     // Escape key support
@@ -1492,6 +1605,7 @@ RealtimeConnection.on('gcash_submitted', function(data) {
       })
       .then(function(data) {
         // Populate order summary
+        _applyModalMode(!!data.is_cancelled);
         orderNumEl.textContent  = data.order_number  || '';
         customerEl.textContent  = data.customer_name || '';
         amountEl.textContent    = '₱' + parseFloat(data.total || 0).toFixed(2);
@@ -1625,7 +1739,7 @@ RealtimeConnection.on('gcash_submitted', function(data) {
     .then(function(data) {
       if (data.success) {
         _closeModal();
-        showToast('Payment submission rejected. Customer has been notified.', 'info');
+        showToast(data.message || 'Payment submission rejected.', 'info');
         updateRowAfterGcashReject(_orderId);
       } else {
         _submitting = false;
@@ -1672,7 +1786,7 @@ RealtimeConnection.on('gcash_submitted', function(data) {
       return;
     }
 
-    const gcashBtn = e.target.closest('.js-gcash-verify');
+    const gcashBtn = e.target.closest('.js-gcash-verify, .js-gcash-review');
     if (gcashBtn) {
       e.preventDefault();
       // openGcashVerifyModal() records document.activeElement so focus can
@@ -1761,23 +1875,39 @@ function updateRowAfterGcashReject(orderId) {
   const row = document.querySelector('tr[data-order-id="' + orderId + '"]');
   if (!row) return;
 
+  const wasCancelled = row.dataset.status === 'cancelled';
+
   // Update row dataset
   row.dataset.gcashStatus = 'rejected';
-  row.dataset.status      = 'awaiting_payment';
-
-  // Status column (index 5)
-  const statusCell = row.cells[5];
-  if (statusCell) {
-    statusCell.innerHTML = `<span class="badge" style="background:#fee2e2;color:#991b1b;font-size:0.8rem;padding:5px 10px"><i data-lucide="circle-x" class="status-icon" aria-hidden="true"></i> GCash Rejected</span>`;
+  if (!wasCancelled) {
+    row.dataset.status = 'awaiting_payment';
   }
 
-  // Payment column (index 6) — show Pay button for resubmission
-  const payCell = row.cells[6];
-  if (payCell) {
-    const payUrl     = row.dataset.payUrl      || '';
-    const total      = parseFloat(row.dataset.totalRaw || '0').toFixed(2);
-    const payMethod  = row.dataset.paymentMethod || 'gcash';
-    payCell.replaceChildren(createPayButton(orderId, total, payUrl, payMethod));
+  if (wasCancelled) {
+    // Cancelled orders stay cancelled — show rejected badge, no Pay button.
+    if (window.OrderListGcash) {
+      window.OrderListGcash.applyCancelledRejected(row);
+    } else {
+      const payCell = row.cells[6];
+      if (payCell) {
+        payCell.innerHTML = `<span class="badge" style="background:#fee2e2;color:#991b1b;font-size:0.8rem;padding:5px 10px"><i data-lucide="circle-x" class="status-icon" aria-hidden="true"></i> GCash Rejected</span>`;
+      }
+    }
+  } else {
+    // Status column (index 5)
+    const statusCell = row.cells[5];
+    if (statusCell) {
+      statusCell.innerHTML = `<span class="badge" style="background:#fee2e2;color:#991b1b;font-size:0.8rem;padding:5px 10px"><i data-lucide="circle-x" class="status-icon" aria-hidden="true"></i> GCash Rejected</span>`;
+    }
+
+    // Payment column (index 6) — show Pay button for resubmission
+    const payCell = row.cells[6];
+    if (payCell) {
+      const payUrl     = row.dataset.payUrl      || '';
+      const total      = parseFloat(row.dataset.totalRaw || '0').toFixed(2);
+      const payMethod  = row.dataset.paymentMethod || 'gcash';
+      payCell.replaceChildren(createPayButton(orderId, total, payUrl, payMethod));
+    }
   }
 
   window.initResponsiveTables && window.initResponsiveTables();

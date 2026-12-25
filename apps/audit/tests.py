@@ -1051,7 +1051,7 @@ class MessagingCategoryAuditTests(TestCase):
     def setUp(self):
         self.admin = _create_user('msgcat_admin', 'admin')
 
-    def test_all_four_messaging_actions_map_to_messaging_category(self):
+    def test_all_messaging_actions_map_to_messaging_category(self):
         from apps.audit.views import ACTION_CATEGORIES, ACTION_TO_CATEGORY
         self.assertEqual(
             sorted(ACTION_CATEGORIES['messaging']),
@@ -1060,6 +1060,8 @@ class MessagingCategoryAuditTests(TestCase):
                 'messaging.customer_message_sent',
                 'messaging.staff_message_sent',
                 'messaging.staff_read',
+                'messaging.conversation_closed',
+                'messaging.conversation_reopened',
             ]),
         )
         for action in ACTION_CATEGORIES['messaging']:
