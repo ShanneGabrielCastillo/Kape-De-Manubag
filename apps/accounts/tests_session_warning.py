@@ -217,14 +217,21 @@ class CustomerSessionWarningTemplateTests(TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertContains(response, 'data-session-warning')
 
-    def test_staff_receives_no_warning_data(self):
+    def test_staff_receives_staff_warning_not_customer_data(self):
         self.client.force_login(self.admin)
         for url in (reverse('dashboard:index'), reverse('menu:index')):
             with self.subTest(url=url):
                 response = self.client.get(url)
                 self.assertEqual(response.status_code, 200)
-                self.assertNotContains(response, 'data-session-warning')
+                self.assertContains(response, 'data-session-warning')
+                self.assertContains(
+                    response, reverse('accounts:staff_session_status'),
+                )
+                self.assertContains(
+                    response, reverse('accounts:staff_session_continue'),
+                )
                 context = _context(response)
+                self.assertIn('staff_session_status', context)
                 self.assertNotIn('customer_session_status', context)
 
     def test_anonymous_menu_has_no_warning_data(self):
@@ -536,3 +543,378 @@ class SessionWarningRegressionTests(TestCase):
         order = Order.objects.get()
         self.assertEqual(order.customer_name, 'Guest Warning Test')
         self.assertIsNone(order.customer_id)
+
+
+class StaffSessionWarningContextTests(TestCase):
+    def setUp(self):
+        self.cashier = _user('cashier')
+        self.admin = _user('admin', is_staff=True, is_superuser=True)
+        self.owner = _user('customer', is_staff=True, is_superuser=True)
+        self.kitchen = _user('kitchen_staff')
+        self.customer = _user('customer')
+
+    def test_cashier_admin_and_owner_receive_staff_warning_context(self):
+        for user in (self.cashier, self.admin, self.owner):
+            with self.subTest(role=user.role, is_superuser=user.is_superuser):
+                self.client.force_login(user)
+                response = self.client.get(reverse('dashboard:index'))
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, 'data-session-warning')
+                self.assertContains(
+                    response, reverse('accounts:staff_session_status'),
+                )
+                context = _context(response)
+                staff = context['staff_session_status']
+                self.assertEqual(
+                    set(staff.keys()),
+                    {'server_time', 'expires_at', 'warning_seconds'},
+                )
+                self.assertEqual(staff['warning_seconds'], 120)
+                self.assertNotIn('customer_session_status', context)
+
+    def test_staff_pages_show_staff_warning(self):
+        self.client.force_login(self.admin)
+        urls = (
+            reverse('dashboard:index'),
+            reverse('orders:order_list'),
+            reverse('orders:pos'),
+            reverse('inventory:ingredient_list'),
+            reverse('finance:index'),
+            reverse('reports:index'),
+            reverse('messaging:inbox'),
+        )
+        for url in urls:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, 'data-session-warning')
+                self.assertContains(
+                    response, reverse('accounts:staff_session_status'),
+                )
+                self.assertIn('staff_session_status', _context(response))
+
+    def test_kitchen_staff_does_not_receive_staff_warning_context(self):
+        self.client.force_login(self.kitchen)
+        response = self.client.get(reverse('kitchen:orders'))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'data-session-warning')
+        context = _context(response)
+        self.assertNotIn('staff_session_status', context)
+        self.assertNotIn('customer_session_status', context)
+
+    def test_customer_does_not_receive_staff_warning_context(self):
+        self.client.force_login(self.customer)
+        response = self.client.get(reverse('menu:index'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-session-warning')
+        self.assertContains(
+            response, reverse('customers:session_status'),
+        )
+        self.assertNotContains(
+            response, reverse('accounts:staff_session_status'),
+        )
+        context = _context(response)
+        self.assertIn('customer_session_status', context)
+        self.assertNotIn('staff_session_status', context)
+
+    def test_guest_receives_no_warning_context(self):
+        response = self.client.get(reverse('menu:index'))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'data-session-warning')
+        context = _context(response)
+        self.assertNotIn('customer_session_status', context)
+        self.assertNotIn('staff_session_status', context)
+
+
+class StaffSessionStatusEndpointTests(TestCase):
+    def setUp(self):
+        self.cashier = _user('cashier')
+        self.admin = _user('admin', is_staff=True, is_superuser=True)
+        self.owner = _user('customer', is_staff=True, is_superuser=True)
+        self.kitchen = _user('kitchen_staff')
+        self.customer = _user('customer')
+        self.url = reverse('accounts:staff_session_status')
+
+    def _backdate(self, seconds):
+        session = self.client.session
+        stored = time.time() - seconds
+        session[LAST_ACTIVITY_KEY] = stored
+        session.save()
+        return stored
+
+    def test_authorized_staff_get_safe_deadline_and_no_store(self):
+        for user in (self.cashier, self.admin, self.owner):
+            with self.subTest(role=user.role, is_superuser=user.is_superuser):
+                self.client.force_login(user)
+                self._backdate(300)
+                response = self.client.get(self.url, **POLL_HEADERS)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response['Cache-Control'], 'no-store')
+                data = response.json()
+                self.assertEqual(
+                    set(data.keys()),
+                    {'server_time', 'expires_at', 'warning_seconds'},
+                )
+                self.assertEqual(data['warning_seconds'], 120)
+                session_key = self.client.session.session_key
+                self.assertNotIn(
+                    session_key, response.content.decode(),
+                )
+
+    def test_status_get_does_not_slide_idle_timeout_even_unmarked(self):
+        self.client.force_login(self.cashier)
+        old_activity = self._backdate(300)
+        response = self.client.get(self.url, **JSON_HEADERS)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            self.client.session[LAST_ACTIVITY_KEY], old_activity,
+        )
+
+    def test_post_is_rejected(self):
+        self.client.force_login(self.cashier)
+        response = self.client.post(
+            self.url, data='{}', content_type='application/json',
+            **JSON_HEADERS,
+        )
+        self.assertEqual(response.status_code, 405)
+
+    def test_anonymous_access_returns_json_401(self):
+        response = self.client.get(self.url, **JSON_HEADERS)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()['error'], 'auth_required')
+        self.assertEqual(response['Cache-Control'], 'no-store')
+
+    def test_kitchen_customer_and_deactivated_staff_are_rejected(self):
+        for user in (self.kitchen, self.customer):
+            with self.subTest(role=user.role):
+                self.client.force_login(user)
+                response = self.client.get(self.url, **JSON_HEADERS)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.json()['error'], 'forbidden')
+
+        inactive = _user('cashier', is_active=False)
+        self.client.force_login(inactive)
+        response = self.client.get(self.url, **JSON_HEADERS)
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_expired_session_returns_json_401_and_stays_logged_out(self):
+        self.client.force_login(self.cashier)
+        self._backdate(31 * 60)
+        response = self.client.get(self.url, **POLL_HEADERS)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()['error'], 'session_expired')
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_expired_status_check_does_not_revive_session(self):
+        self.client.force_login(self.cashier)
+        self._backdate(31 * 60)
+        self.client.get(self.url, **POLL_HEADERS)
+        response = self.client.get(self.url, **POLL_HEADERS)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()['error'], 'auth_required')
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_non_json_unauthorized_requests_do_not_update_session(self):
+        # Guest: redirect to login, no authenticated session or activity key.
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse('accounts:login'), response.url)
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertNotIn(LAST_ACTIVITY_KEY, self.client.session)
+
+        # Customers and kitchen staff: redirect to menu without changing the
+        # stored activity timestamp (the status path never slides the timer).
+        for user in (self.customer, self.kitchen):
+            with self.subTest(role=user.role):
+                self.client.force_login(user)
+                old_activity = self._backdate(300)
+                response = self.client.get(self.url)
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response.url, reverse('menu:index'))
+                self.assertEqual(
+                    self.client.session[LAST_ACTIVITY_KEY], old_activity,
+                )
+
+
+class StaffSessionContinueEndpointTests(TestCase):
+    def setUp(self):
+        self.cashier = _user('cashier')
+        self.admin = _user('admin', is_staff=True, is_superuser=True)
+        self.owner = _user('customer', is_staff=True, is_superuser=True)
+        self.kitchen = _user('kitchen_staff')
+        self.customer = _user('customer')
+        self.url = reverse('accounts:staff_session_continue')
+
+    def _backdate(self, seconds):
+        session = self.client.session
+        stored = time.time() - seconds
+        session[LAST_ACTIVITY_KEY] = stored
+        session.save()
+        return stored
+
+    def test_authorized_staff_post_updates_activity_and_returns_new_expiry(self):
+        for user in (self.cashier, self.admin, self.owner):
+            with self.subTest(role=user.role, is_superuser=user.is_superuser):
+                self.client.force_login(user)
+                old_activity = self._backdate(600)
+                before = time.time()
+                response = self.client.post(
+                    self.url, data='{}', content_type='application/json',
+                    **JSON_HEADERS,
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response['Cache-Control'], 'no-store')
+                data = response.json()
+                self.assertEqual(
+                    set(data.keys()),
+                    {'server_time', 'expires_at', 'warning_seconds'},
+                )
+                stored = self.client.session[LAST_ACTIVITY_KEY]
+                self.assertGreater(stored, old_activity)
+                self.assertGreaterEqual(stored, before - 1)
+                self.assertLess(
+                    abs(data['expires_at'] - (
+                        data['server_time'] + 1800 * 1000
+                    )),
+                    5000,
+                )
+                raw = response.content.decode()
+                session_key = self.client.session.session_key
+                self.assertNotIn(session_key, raw)
+                self.assertNotIn('csrftoken', raw)
+
+    def test_successful_continuation_renews_database_session_expiry(self):
+        from django.contrib.sessions.models import Session
+
+        self.client.force_login(self.cashier)
+        self._backdate(600)
+        self.client.post(
+            self.url, data='{}', content_type='application/json',
+            **JSON_HEADERS,
+        )
+        session = Session.objects.get(
+            session_key=self.client.session.session_key,
+        )
+        self.assertGreater(
+            session.expire_date,
+            timezone.now() + timedelta(hours=23),
+        )
+
+    def test_csrf_is_enforced(self):
+        strict = Client(enforce_csrf_checks=True)
+        strict.force_login(self.cashier)
+        rejected = strict.post(
+            self.url, data='{}', content_type='application/json',
+            **JSON_HEADERS,
+        )
+        self.assertEqual(rejected.status_code, 403)
+
+        page = strict.get(reverse('accounts:profile'))
+        self.assertEqual(page.status_code, 200)
+        token = strict.cookies['csrftoken'].value
+        accepted = strict.post(
+            self.url, data='{}', content_type='application/json',
+            HTTP_X_CSRFTOKEN=token, **JSON_HEADERS,
+        )
+        self.assertEqual(accepted.status_code, 200)
+
+    def test_get_is_rejected(self):
+        self.client.force_login(self.cashier)
+        response = self.client.get(self.url, **JSON_HEADERS)
+        self.assertEqual(response.status_code, 405)
+
+    def test_anonymous_access_is_rejected(self):
+        response = self.client.post(
+            self.url, data='{}', content_type='application/json',
+            **JSON_HEADERS,
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()['error'], 'auth_required')
+
+    def test_kitchen_and_customer_are_rejected(self):
+        for user in (self.kitchen, self.customer):
+            with self.subTest(role=user.role):
+                self.client.force_login(user)
+                response = self.client.post(
+                    self.url, data='{}', content_type='application/json',
+                    **JSON_HEADERS,
+                )
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.json()['error'], 'forbidden')
+
+    def test_deactivated_staff_cannot_continue_session(self):
+        inactive = _user('cashier', is_active=False)
+        self.client.force_login(inactive)
+        response = self.client.post(
+            self.url, data='{}', content_type='application/json',
+            **JSON_HEADERS,
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_expired_session_cannot_be_revived(self):
+        self.client.force_login(self.cashier)
+        self._backdate(31 * 60)
+        response = self.client.post(
+            self.url, data='{}', content_type='application/json',
+            **JSON_HEADERS,
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()['error'], 'session_expired')
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_staff_mfa_remains_enforced_on_session_endpoints(self):
+        StaffMFADevice.objects.create(
+            user=self.cashier,
+            secret_encrypted='test-secret',
+            confirmed_at=timezone.now(),
+        )
+        self.client.force_login(self.cashier)
+        status_response = self.client.get(
+            reverse('accounts:staff_session_status'), **JSON_HEADERS,
+        )
+        self.assertEqual(status_response.status_code, 403)
+        self.assertEqual(status_response.json()['error'], 'mfa_required')
+        self.assertIn(
+            reverse('accounts:mfa_challenge'),
+            status_response.json()['redirect'],
+        )
+        continue_response = self.client.post(
+            self.url, data='{}', content_type='application/json',
+            **JSON_HEADERS,
+        )
+        self.assertEqual(continue_response.status_code, 403)
+        self.assertEqual(continue_response.json()['error'], 'mfa_required')
+
+    def test_customer_authorization_remains_unchanged(self):
+        self.client.force_login(self.customer)
+        self.assertEqual(
+            self.client.get(reverse('dashboard:index')).status_code, 302,
+        )
+        self.client.force_login(self.cashier)
+        self.assertEqual(
+            self.client.get(reverse('customers:home')).status_code, 302,
+        )
+
+    def test_non_json_unauthorized_requests_do_not_update_session(self):
+        # Guest: redirect to login, no authenticated session or activity key.
+        response = self.client.post(self.url)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse('accounts:login'), response.url)
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertNotIn(LAST_ACTIVITY_KEY, self.client.session)
+
+        # Customers and kitchen staff: redirect to menu.  The activity value is
+        # recent (inside the 60-second step), so the idle middleware does not
+        # slide it; the continuation view must not update it either.
+        for user in (self.customer, self.kitchen):
+            with self.subTest(role=user.role):
+                self.client.force_login(user)
+                old_activity = self._backdate(5)
+                response = self.client.post(self.url)
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response.url, reverse('menu:index'))
+                self.assertEqual(
+                    self.client.session[LAST_ACTIVITY_KEY], old_activity,
+                )

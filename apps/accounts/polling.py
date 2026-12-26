@@ -50,18 +50,21 @@ POLLING_PATH_PREFIXES = (
 POLLING_PATH_PATTERNS = (
     re.compile(r'^/customers/messages/api/$'),
     re.compile(r'^/customers/session/status/$'),
+    re.compile(r'^/accounts/session/status/$'),
     re.compile(r'^/messages/manage/api/unread/$'),
     re.compile(r'^/messages/manage/\d+/api/$'),
 )
 
-# Exact read-only customer session status path.  It must never refresh the
-# idle timer, even if a caller forgets the poll header.
+# Exact read-only session status paths.  They must never refresh the idle
+# timer, even if a caller forgets the poll header.
 SESSION_STATUS_PATH = '/customers/session/status/'
+STAFF_SESSION_STATUS_PATH = '/accounts/session/status/'
+SESSION_STATUS_PATHS = (SESSION_STATUS_PATH, STAFF_SESSION_STATUS_PATH)
 
 
 def is_session_status_path(path):
-    """True only for the exact customer session status endpoint."""
-    return path == SESSION_STATUS_PATH
+    """True only for an exact customer or staff session status endpoint."""
+    return path in SESSION_STATUS_PATHS
 
 
 def _is_poll_path(path):

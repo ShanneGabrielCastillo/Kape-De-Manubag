@@ -1,8 +1,10 @@
-"""Customer session status and explicit continuation endpoints (Phase 7 Step 4).
+"""Session status and explicit continuation endpoints.
 
-Both endpoints are customer-only JSON views.  The status endpoint is a
-read-only poll path; the continue endpoint is an explicit POST that updates
-the existing idle-activity timestamp and saves the session.
+Customer endpoints are customer-only JSON views (Phase 7 Step 4).  Staff
+endpoints extend the same behaviour to active cashier/admin/owner accounts.
+The status endpoint is a read-only poll path; the continue endpoint is an
+explicit POST that updates the existing idle-activity timestamp and saves
+the session.
 """
 
 import time
@@ -10,7 +12,7 @@ import time
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET, require_POST
 
-from .decorators import customer_required
+from .decorators import customer_required, staff_session_required
 from .middleware import LAST_ACTIVITY_KEY
 from .session_status import get_session_expiry_status
 
@@ -51,6 +53,37 @@ def customer_session_continue(request):
     Only an already-valid customer request reaches this view; expired idle
     sessions are rejected by SessionIdleTimeoutMiddleware before the view
     runs.  The session is saved so Django writes its renewed expiry.
+    """
+    request.session[LAST_ACTIVITY_KEY] = time.time()
+    request.session.save()
+    status = get_session_expiry_status(request)
+    if status is None:
+        return _unavailable()
+    return _no_store_json(status)
+
+
+@staff_session_required
+@require_GET
+def staff_session_status(request):
+    """Return the current effective staff session deadline.
+
+    Read-only: marked as a session status path, so the idle middleware never
+    refreshes the timer for it.  The view does not modify or save the session.
+    """
+    status = get_session_expiry_status(request)
+    if status is None:
+        return _unavailable()
+    return _no_store_json(status)
+
+
+@staff_session_required
+@require_POST
+def staff_session_continue(request):
+    """Explicitly extend the staff member's idle session.
+
+    Only an already-valid authorized staff request reaches this view; expired
+    or deactivated sessions are rejected before the view runs.  The session is
+    saved so Django writes its renewed expiry.
     """
     request.session[LAST_ACTIVITY_KEY] = time.time()
     request.session.save()

@@ -1,5 +1,5 @@
 from django.urls import path
-from . import mfa_views, views
+from . import mfa_views, session_views, views
 
 app_name = 'accounts'
 
@@ -8,6 +8,11 @@ urlpatterns = [
     path('register/', views.register_view, name='register'),
     path('logout/', views.logout_view, name='logout'),
     path('profile/', views.profile_view, name='profile'),
+    # ── Staff session status / explicit continuation ─────────────────────────
+    path('session/status/', session_views.staff_session_status,
+         name='staff_session_status'),
+    path('session/continue/', session_views.staff_session_continue,
+         name='staff_session_continue'),
     path('staff/', views.staff_list, name='staff_list'),
     path('staff/create/', views.staff_create, name='staff_create'),
     path('staff/<int:pk>/toggle/', views.staff_toggle, name='staff_toggle'),

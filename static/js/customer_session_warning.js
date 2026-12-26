@@ -1,11 +1,13 @@
 /**
- * Customer session-expiry warning client (Phase 7 Step 4).
+ * Shared customer/staff session-expiry warning client (Phase 7 Step 4).
  *
  * The server renders only safe data (server_time, expires_at, warning_seconds)
  * and endpoint URLs.  This script uses performance.now() for elapsed time,
  * reconciles read-only with the status endpoint before showing the warning at
  * the threshold, and sends exactly one explicit CSRF-protected POST only when
- * the customer clicks Continue Session.
+ * the user clicks Continue Session.  Customer and staff pages share this
+ * client; endpoint URLs and optional sync identifiers come from data
+ * attributes, with the customer values as backward-compatible defaults.
  *
  * Exposed as window.KDMCustomerSessionWarning with create(), notifyExpired()
  * and the auto-init instance.  All browser APIs are injectable/guarded so the
@@ -45,6 +47,17 @@
   function find(root, selector) {
     if (!root || typeof root.querySelector !== 'function') return null;
     return root.querySelector(selector);
+  }
+
+  function isSafeSameOriginRedirect(url) {
+    if (typeof url !== 'string' || url.length === 0) return false;
+    // Reject control characters, whitespace (leading or embedded), and
+    // backslashes anywhere: browsers may strip some of these or treat a
+    // backslash like a slash, which can turn a path into an external URL.
+    if (/[\x00-\x1F\x7F\s\\]/.test(url)) return false;
+    if (url.charAt(0) !== '/') return false;
+    if (url.charAt(1) === '/') return false;
+    return true;
   }
 
   function getCookie(doc, name) {
@@ -95,6 +108,9 @@
     var win = options.window || global;
     var root = options.root || find(doc, '[data-session-warning]');
     if (!root) return null;
+
+    var syncChannelName = attr(root, 'data-sync-channel') || BROADCAST_CHANNEL;
+    var syncStorageKey = attr(root, 'data-sync-storage-key') || STORAGE_KEY;
 
     var statusUrl = options.statusUrl || attr(root, 'data-status-url');
     var continueUrl = options.continueUrl || attr(root, 'data-continue-url');
@@ -186,6 +202,26 @@
       errorEl.hidden = !text;
     }
 
+    function navigateTo(url) {
+      if (!isSafeSameOriginRedirect(url)) return false;
+      var loc = (win && win.location) || (global && global.location);
+      if (loc && typeof loc.assign === 'function') {
+        try {
+          loc.assign(url);
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+      return false;
+    }
+
+    function isMfaRedirect(data) {
+      return !!(data &&
+        (data.error === 'mfa_required' || data.error === 'mfa_setup_required') &&
+        isSafeSameOriginRedirect(data.redirect));
+    }
+
     function updateCountdown() {
       if (!countdownEl) return;
       var text = formatCountdown(deadlineMono - now());
@@ -205,9 +241,9 @@
       }
       if (storage && typeof storage.setItem === 'function') {
         try {
-          storage.setItem(STORAGE_KEY, JSON.stringify(message));
+          storage.setItem(syncStorageKey, JSON.stringify(message));
           if (typeof storage.removeItem === 'function') {
-            storage.removeItem(STORAGE_KEY);
+            storage.removeItem(syncStorageKey);
           }
         } catch (e) { /* storage unavailable */ }
       }
@@ -334,7 +370,7 @@
     }
     if (bcCtor) {
       try {
-        channel = new bcCtor(BROADCAST_CHANNEL);
+        channel = new bcCtor(syncChannelName);
         if (channel && typeof channel.addEventListener === 'function') {
           channel.addEventListener('message', function (event) {
             onBroadcastMessage(event && event.data);
@@ -350,7 +386,7 @@
     }
     if (win && typeof win.addEventListener === 'function') {
       win.addEventListener('storage', function (event) {
-        if (!event || event.key !== STORAGE_KEY || !event.newValue) return;
+        if (!event || event.key !== syncStorageKey || !event.newValue) return;
         try {
           onBroadcastMessage(JSON.parse(event.newValue));
         } catch (e) { /* ignore malformed storage data */ }
@@ -400,7 +436,11 @@
             return;
           }
           if (response.status === 403) {
-            // Authorization failure is not a session extension.
+            // A staff MFA challenge is not a session extension. Follow only a
+            // safe same-origin redirect supplied by the server.
+            if (isMfaRedirect(result.data) && navigateTo(result.data.redirect)) {
+              showStopped();
+            }
             return;
           }
           if (!response.ok) return;
@@ -549,6 +589,11 @@
             return;
           }
           if (response.status === 403) {
+            if (isMfaRedirect(result.data) && navigateTo(result.data.redirect)) {
+              showStopped();
+              finishContinue();
+              return;
+            }
             showError('You cannot continue this session. Please sign in again.');
             finishContinue();
             return;

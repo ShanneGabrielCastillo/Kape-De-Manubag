@@ -164,3 +164,42 @@ def poll_staff_required(view_func):
         messages.error(request, 'Access denied. Staff privileges required.')
         return redirect('menu:index')
     return wrapper
+
+
+def staff_session_required(view_func):
+    """Allow only active cashier/admin/owner accounts for staff session APIs.
+
+    Guest requests get JSON 401 (or a login redirect for normal navigation).
+    Authenticated users outside the approved staff set -- customers, kitchen
+    staff, and deactivated accounts -- get JSON 403 for AJAX/fetch requests
+    and are redirected to the menu for normal navigation.
+    """
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            login_url = redirect_to_login(request.get_full_path()).url
+            response = poll_json_error(
+                request, 'auth_required',
+                'Your session has ended. Sign in again to continue.',
+                status=401, redirect_to=login_url,
+            )
+            if response is not None:
+                return response
+            return redirect_to_login(request.get_full_path())
+
+        if (
+            getattr(request.user, 'is_active', False)
+            and (request.user.is_admin_user or request.user.is_cashier)
+        ):
+            return view_func(request, *args, **kwargs)
+
+        response = poll_json_error(
+            request, 'forbidden',
+            'Staff privileges are required.',
+            status=403,
+        )
+        if response is not None:
+            return response
+        messages.error(request, 'Access denied. Staff privileges required.')
+        return redirect('menu:index')
+    return wrapper

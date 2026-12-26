@@ -128,7 +128,9 @@ function makeBroadcastChannelFactory() {
   FakeBroadcastChannel.prototype.postMessage = function (message) {
     this.posted.push(message);
     channels.forEach((channel) => {
-      if (channel !== this) channel.deliver(message);
+      if (channel !== this && channel.name === this.name) {
+        channel.deliver(message);
+      }
     });
   };
   FakeBroadcastChannel.prototype.deliver = function (message) {
@@ -155,11 +157,19 @@ function makeHarness(options = {}) {
     ? 120 : options.warningSeconds;
   const expiresAt = options.expiresAt !== undefined
     ? options.expiresAt : serverTime + remaining;
+  const statusUrl = options.statusUrl || '/customers/session/status/';
+  const continueUrl = options.continueUrl || '/customers/session/continue/';
 
-  root.setAttribute('data-status-url', '/customers/session/status/');
-  root.setAttribute('data-continue-url', '/customers/session/continue/');
+  root.setAttribute('data-status-url', statusUrl);
+  root.setAttribute('data-continue-url', continueUrl);
   root.setAttribute('data-logout-url', '/accounts/logout/');
   root.setAttribute('data-login-url', '/accounts/login/');
+  if (options.syncChannel) {
+    root.setAttribute('data-sync-channel', options.syncChannel);
+  }
+  if (options.syncStorageKey) {
+    root.setAttribute('data-sync-storage-key', options.syncStorageKey);
+  }
   root.setAttribute('data-server-time', String(serverTime));
   root.setAttribute('data-expires-at', String(expiresAt));
   root.setAttribute('data-warning-seconds', String(warningSeconds));
@@ -193,12 +203,15 @@ function makeHarness(options = {}) {
   if (options.usePerformance) {
     win.performance = { now: clock.now };
   }
+  if (options.location) {
+    win.location = options.location;
+  }
 
   const fetchCalls = [];
   let defaultStatusResponse = options.statusResponse;
   const fetchFn = options.fetch || function (url, init) {
     fetchCalls.push({ url, init });
-    if (url.indexOf('/customers/session/status/') !== -1) {
+    if (url.indexOf(statusUrl) !== -1) {
       if (typeof defaultStatusResponse === 'function') {
         return Promise.resolve(defaultStatusResponse(url, init, clock));
       }
@@ -249,11 +262,11 @@ function makeHarness(options = {}) {
     setStatusResponse(value) { defaultStatusResponse = value; },
     statusCalls() {
       return fetchCalls.filter((call) =>
-        call.url.indexOf('/customers/session/status/') !== -1);
+        call.url.indexOf(statusUrl) !== -1);
     },
     continueCalls() {
       return fetchCalls.filter((call) =>
-        call.url.indexOf('/customers/session/continue/') !== -1);
+        call.url.indexOf(continueUrl) !== -1);
     },
   };
 }
@@ -649,4 +662,262 @@ test('missing optional browser APIs do not break initialization', async () => {
   } finally {
     global.fetch = realFetch;
   }
+});
+
+// ── Staff warning reuse ─────────────────────────────────────────────────────
+
+const STAFF_STATUS_URL = '/accounts/session/status/';
+const STAFF_CONTINUE_URL = '/accounts/session/continue/';
+const STAFF_OPTIONS = {
+  statusUrl: STAFF_STATUS_URL,
+  continueUrl: STAFF_CONTINUE_URL,
+  syncChannel: 'kdm-staff-session',
+  syncStorageKey: 'kdm_staff_session_event',
+};
+
+test('staff warning uses staff endpoints and appears at the threshold', async () => {
+  const h = makeHarness({ remainingMs: 200000, ...STAFF_OPTIONS });
+  h.clock.advance(79999);
+  await flush();
+  assert.strictEqual(h.instance.getState(), 'hidden');
+  assert.strictEqual(h.root.hidden, true);
+  assert.strictEqual(h.statusCalls().length, 0);
+
+  h.clock.advance(1);
+  await flush();
+  assert.strictEqual(h.statusCalls().length, 1);
+  assert.strictEqual(h.statusCalls()[0].url, STAFF_STATUS_URL);
+  assert.strictEqual(h.statusCalls()[0].init.method, 'GET');
+  assert.strictEqual(h.statusCalls()[0].init.headers['X-KDM-Poll'], '1');
+  assert.strictEqual(h.instance.getState(), 'warning');
+  assert.strictEqual(h.root.hidden, false);
+  assert.strictEqual(h.countdownEl.textContent, '2:00');
+
+  h.clock.advance(1000);
+  assert.strictEqual(h.countdownEl.textContent, '1:59');
+});
+
+test('staff Continue Session posts to the staff endpoint and hides warning', async () => {
+  const h = makeHarness({ remainingMs: 5000, ...STAFF_OPTIONS });
+  await flush();
+  assert.strictEqual(h.instance.getState(), 'warning');
+
+  h.continueBtn.click();
+  await flush();
+  const calls = h.continueCalls();
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].url, STAFF_CONTINUE_URL);
+  assert.strictEqual(calls[0].init.method, 'POST');
+  assert.strictEqual(calls[0].init.headers['X-CSRFToken'], 'test-csrf');
+  assert.strictEqual(h.instance.getState(), 'hidden');
+  assert.strictEqual(h.root.hidden, true);
+  assert.strictEqual(h.toasts.length, 1);
+  assert.strictEqual(h.toasts[0].type, 'success');
+});
+
+test('staff countdown reaches expired state without calling Continue', async () => {
+  const h = makeHarness({ remainingMs: 5000, ...STAFF_OPTIONS });
+  await flush();
+  assert.strictEqual(h.instance.getState(), 'warning');
+
+  h.clock.advance(5000);
+  await flush();
+  assert.strictEqual(h.instance.getState(), 'expired');
+  assert.strictEqual(h.root.hidden, false);
+  assert.strictEqual(h.warningBody.hidden, true);
+  assert.strictEqual(h.expiredBody.hidden, false);
+  assert.strictEqual(h.continueCalls().length, 0);
+});
+
+test('MFA 403 on status follows a safe same-origin redirect', async () => {
+  const assigned = [];
+  const location = { assign(url) { assigned.push(url); } };
+  const redirect = '/accounts/mfa/challenge/?next=%2Fdashboard%2F';
+  const h = makeHarness({
+    remainingMs: 5000,
+    ...STAFF_OPTIONS,
+    location,
+    statusResponse: response(403, {
+      error: 'mfa_required',
+      message: 'Two-factor verification is required.',
+      redirect,
+    }),
+  });
+  await flush();
+  assert.deepStrictEqual(assigned, [redirect]);
+  assert.strictEqual(h.instance.getState(), 'stopped');
+});
+
+test('MFA 403 on Continue follows a safe same-origin redirect', async () => {
+  const assigned = [];
+  const location = { assign(url) { assigned.push(url); } };
+  const redirect = '/accounts/mfa/setup/?next=%2Fdashboard%2F';
+  const h = makeHarness({
+    remainingMs: 5000,
+    ...STAFF_OPTIONS,
+    location,
+    fetch(url, init) {
+      h.fetchCalls.push({ url, init });
+      if (url.indexOf(STAFF_STATUS_URL) !== -1) {
+        return Promise.resolve(response(200, {
+          server_time: 1000000,
+          expires_at: 1005000,
+          warning_seconds: 120,
+        }));
+      }
+      return Promise.resolve(response(403, {
+        error: 'mfa_setup_required',
+        message: 'Two-factor authentication setup is required.',
+        redirect,
+      }));
+    },
+  });
+  await flush();
+  h.continueBtn.click();
+  await flush();
+  assert.deepStrictEqual(assigned, [redirect]);
+  assert.strictEqual(h.instance.getState(), 'stopped');
+});
+
+test('MFA 403 with external or protocol-relative redirect is rejected', async () => {
+  const badRedirects = [
+    'https://evil.example/steal',
+    'http://evil.example/steal',
+    '//evil.example/steal',
+    '/\\evil.example/steal',
+    '\\evil.example/steal',
+    'javascript:alert(1)',
+    '',
+    '/\t/evil.example',
+    '/\n/evil.example',
+    '/\r/evil.example',
+    '/\x00/evil.example',
+    '/\x1f/evil.example',
+    '/\x7f/evil.example',
+    ' /accounts/mfa/challenge/',
+    '/accounts/mfa/challenge/ /extra',
+    '/accounts/mfa/challenge/\tnext=/dashboard/',
+  ];
+  for (const redirect of badRedirects) {
+    const assigned = [];
+    const location = { assign(url) { assigned.push(url); } };
+    const h = makeHarness({
+      remainingMs: 5000,
+      ...STAFF_OPTIONS,
+      location,
+      statusResponse: response(403, {
+        error: 'mfa_required',
+        message: 'Two-factor verification is required.',
+        redirect,
+      }),
+    });
+    await flush();
+    assert.deepStrictEqual(assigned, [], `rejected ${redirect}`);
+  }
+});
+
+test('403 without MFA error code does not trigger navigation', async () => {
+  const assigned = [];
+  const location = { assign(url) { assigned.push(url); } };
+  const statusH = makeHarness({
+    remainingMs: 5000,
+    ...STAFF_OPTIONS,
+    location,
+    statusResponse: response(403, {
+      error: 'forbidden',
+      message: 'Staff privileges are required.',
+      redirect: '/accounts/mfa/challenge/?next=%2Fdashboard%2F',
+    }),
+  });
+  await flush();
+  assert.deepStrictEqual(assigned, []);
+  assert.notStrictEqual(statusH.instance.getState(), 'stopped');
+
+  const continueH = makeHarness({
+    remainingMs: 5000,
+    ...STAFF_OPTIONS,
+    location,
+    fetch(url, init) {
+      continueH.fetchCalls.push({ url, init });
+      if (url.indexOf(STAFF_STATUS_URL) !== -1) {
+        return Promise.resolve(response(200, {
+          server_time: 1000000,
+          expires_at: 1005000,
+          warning_seconds: 120,
+        }));
+      }
+      return Promise.resolve(response(403, {
+        error: 'forbidden',
+        message: 'Staff privileges are required.',
+        redirect: '/accounts/mfa/challenge/?next=%2Fdashboard%2F',
+      }));
+    },
+  });
+  await flush();
+  continueH.continueBtn.click();
+  await flush();
+  assert.deepStrictEqual(assigned, []);
+  assert.strictEqual(continueH.instance.getState(), 'warning');
+  assert.match(continueH.errorEl.textContent, /cannot continue this session/i);
+});
+
+test('staff cross-tab continuation syncs only staff tabs', async () => {
+  const bc = makeBroadcastChannelFactory();
+  const staffA = makeHarness({
+    remainingMs: 5000,
+    ...STAFF_OPTIONS,
+    broadcastChannelFactory: bc,
+  });
+  const staffB = makeHarness({
+    remainingMs: 5000,
+    ...STAFF_OPTIONS,
+    broadcastChannelFactory: bc,
+  });
+  const customer = makeHarness({
+    remainingMs: 5000,
+    broadcastChannelFactory: bc,
+  });
+  await flush();
+  assert.strictEqual(bc.channels.length, 3);
+  assert.strictEqual(bc.channels.filter(
+    (channel) => channel.name === 'kdm-staff-session',
+  ).length, 2);
+
+  staffA.continueBtn.click();
+  await flush();
+  assert.strictEqual(staffB.instance.getState(), 'hidden');
+  assert.strictEqual(customer.instance.getState(), 'warning');
+});
+
+test('staff storage fallback uses the staff sync key', async () => {
+  const writes = [];
+  const storage = {
+    setItem(key, value) { writes.push({ key, value }); },
+    removeItem() {},
+  };
+  const h = makeHarness({ remainingMs: 5000, ...STAFF_OPTIONS, storage });
+  await flush();
+  h.continueBtn.click();
+  await flush();
+  assert.strictEqual(writes.length, 1);
+  assert.strictEqual(writes[0].key, 'kdm_staff_session_event');
+});
+
+test('staff expired state cannot be overridden by stale broadcasts', async () => {
+  const bc = makeBroadcastChannelFactory();
+  const h = makeHarness({
+    remainingMs: 5000,
+    ...STAFF_OPTIONS,
+    broadcastChannelFactory: bc,
+  });
+  await flush();
+  h.instance.showExpired(true);
+  assert.strictEqual(h.instance.getState(), 'expired');
+  bc.channels[0].deliver({
+    type: 'continued',
+    server_time: 9999999,
+    expires_at: 9999999999,
+  });
+  assert.strictEqual(h.instance.getState(), 'expired');
+  assert.strictEqual(h.expiredBody.hidden, false);
 });

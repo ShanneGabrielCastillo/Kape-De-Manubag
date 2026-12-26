@@ -1,0 +1,58 @@
+{% comment %}
+Staff session-expiry warning (cashier/admin/owner accounts).
+Rendered once from templates/base.html only when the context processor has
+provided safe server-authoritative session data for an authorized staff user.
+Uses the same markup/CSS contract as the customer warning and the same shared
+JavaScript, with dedicated staff endpoints and sync identifiers.
+{% endcomment %}
+<div id="staff-session-warning"
+     class="customer-session-warning"
+     data-session-warning
+     data-status-url="{% url 'accounts:staff_session_status' %}"
+     data-continue-url="{% url 'accounts:staff_session_continue' %}"
+     data-sync-channel="kdm-staff-session"
+     data-sync-storage-key="kdm_staff_session_event"
+     data-logout-url="{% url 'accounts:logout' %}"
+     data-login-url="{% url 'accounts:login' %}"
+     data-server-time="{{ staff_session_status.server_time }}"
+     data-expires-at="{{ staff_session_status.expires_at }}"
+     data-warning-seconds="{{ staff_session_status.warning_seconds }}"
+     role="status"
+     aria-live="polite"
+     aria-atomic="true"
+     hidden>
+  <div class="customer-session-warning-inner">
+    <div class="customer-session-warning-body" data-session-warning-body>
+      <p class="customer-session-warning-message">
+        Your session will expire in
+        <strong class="customer-session-warning-countdown" data-session-countdown>0:00</strong>.
+        Continue your session to stay signed in.
+      </p>
+      <p class="customer-session-warning-error" data-session-error role="alert" hidden></p>
+      <div class="customer-session-warning-actions">
+        <button type="button" class="btn btn-primary btn-sm customer-session-warning-continue"
+                data-session-continue>
+          Continue Session
+        </button>
+        <a class="btn btn-outline btn-sm customer-session-warning-logout"
+           href="{% url 'accounts:logout' %}"
+           data-session-logout>
+          Logout
+        </a>
+      </div>
+    </div>
+    <div class="customer-session-warning-body customer-session-warning-expired"
+         data-session-expired-body hidden>
+      <p class="customer-session-warning-message">
+        Your session has expired due to inactivity. Sign in again to continue.
+      </p>
+      <div class="customer-session-warning-actions">
+        <a class="btn btn-primary btn-sm customer-session-warning-signin"
+           href="{% url 'accounts:login' %}?next={{ request.get_full_path|urlencode:'' }}"
+           data-session-signin>
+          Sign In
+        </a>
+      </div>
+    </div>
+  </div>
+</div>

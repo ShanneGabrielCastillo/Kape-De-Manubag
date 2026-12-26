@@ -220,8 +220,9 @@ class SessionIdleTimeoutMiddleware:
         # Polling requests are background traffic: they must NOT slide the
         # idle timer, otherwise an unattended page would keep its session
         # alive indefinitely. The expiry check above still applies, so a
-        # poll can never outlive the idle window. The read-only customer
-        # session status endpoint is also always treated as a status request.
+        # poll can never outlive the idle window. The read-only customer and
+        # staff session status endpoints are also always treated as status
+        # requests.
         if is_poll_request(request) or is_session_status_path(request.path or ''):
             return None
 

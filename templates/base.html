@@ -25,6 +25,7 @@
 </head>
 <body class="{% block body_class %}{% endblock %}" {% block body_attrs %}{% endblock %}>
   {% if customer_session_status %}{% include "partials/customer_session_warning.html" %}{% endif %}
+  {% if staff_session_status %}{% include "partials/staff_session_warning.html" %}{% endif %}
   {% block body %}{% endblock %}
 
   
@@ -251,7 +252,7 @@
   {% block chat_js %}{% endblock %}
   <script src="{% static 'js/order_feed.js' %}"></script>
   <script src="{% static 'js/toast.js' %}"></script>
-  {% if customer_session_status %}<script src="{% static 'js/customer_session_warning.js' %}"></script>{% endif %}
+  {% if customer_session_status or staff_session_status %}<script src="{% static 'js/customer_session_warning.js' %}"></script>{% endif %}
   <script src="{% static 'js/main.js' %}"></script>
   <script src="{% static 'js/sidebar-scroll.js' %}"></script>
   {% block realtime_js %}{% endblock %}
