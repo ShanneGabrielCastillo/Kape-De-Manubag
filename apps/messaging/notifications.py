@@ -64,6 +64,8 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 
+from kape_de_manubag import email_transport
+
 from .models import StaffReplyNotification
 
 logger = logging.getLogger(__name__)
@@ -626,6 +628,8 @@ def _mark_needs_review(notification_id, reason, claim_attempts):
 
 def _safe_error_code(exc):
     """Map an exception to a short safe code without provider payload text."""
+    if isinstance(exc, email_transport.EmailTransportError):
+        return exc.code
     name = type(exc).__name__.lower()
     code = str(getattr(exc, 'code', '') or '')
     status = str(getattr(exc, 'status_code', '') or '')
@@ -673,80 +677,29 @@ def _extract_provider_id(response_json):
 
 
 def _send_via_resend_api(notification, recipient):
-    """Send the notification email through a direct HTTP call to the Resend API.
+    """Send the notification email through the shared HTTPS transport.
 
-    This function assembles exactly the same HTTP request that the Resend SDK
-    would produce — same endpoint, same authentication header, same JSON
-    payload structure, same ``Idempotency-Key`` header — but calls
-    ``requests.request()`` directly with an explicit ``timeout`` argument.
-
-    Using a direct call instead of ``resend.Emails.send()`` avoids the need
-    for ``socket.setdefaulttimeout()`` (process-global) or patching shared
-    SDK module references.  No other email flows are affected.
+    The public signature is preserved for existing callers and tests.  The
+    shared transport keeps the same Resend endpoint, headers, JSON payload,
+    explicit timeout, and idempotency key, and returns the validated provider
+    message ID on success.  Failures raise ``EmailTransportError`` with a
+    safe code (and are classified by ``_safe_error_code``).
 
     API key, recipient address, and message body are never logged.
-
-    Returns the provider message ID string on success.  Raises
-    ``ValueError('provider_id_missing')`` if the response does not contain a
-    valid non-empty ``id`` field, so the caller treats it as a delivery
-    failure rather than falsely marking the notification sent.
-
-    Raises ``requests.exceptions.Timeout`` on timeout,
-    ``requests.exceptions.ConnectionError`` on connection failure, or any
-    other exception from the HTTP layer.  All are caught by
-    ``dispatch_staff_reply_notification`` and mapped to safe error codes.
     """
-    api_key = settings.RESEND_API_KEY
     messages_url = notification.messages_url or reverse('customer_messages:index')
     body = render_to_string(
         'messaging/staff_reply_notification_email.html',
         {'messages_url': messages_url},
     )
-    url = getattr(settings, 'RESEND_API_URL', RESEND_API_URL) + RESEND_EMAILS_PATH
-    headers = {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-        'Authorization': f'Bearer {api_key}',
-        'Idempotency-Key': idempotency_key(notification.pk),
-        'User-Agent': 'kdm-notifications/1',
-    }
-    payload = {
-        'from': settings.DEFAULT_FROM_EMAIL,
-        'to': [recipient],
-        'subject': SUBJECT,
-        'text': body,
-    }
-    timeout = request_timeout_seconds()
-    response = _requests.request(
-        'post',
-        url,
-        json=payload,
-        headers=headers,
-        timeout=timeout,
+    return email_transport.send_email(
+        recipient,
+        SUBJECT,
+        body,
+        idempotency_key=idempotency_key(notification.pk),
+        timeout=request_timeout_seconds(),
+        user_agent='kdm-notifications/1',
     )
-
-    # Raise for HTTP error statuses so the caller's exception handler maps
-    # them through _safe_error_code().  Pass a minimal message that contains
-    # only the status code, never the response body.
-    if response.status_code != 200:
-        err = _requests.exceptions.HTTPError(
-            f'HTTP {response.status_code}',
-            response=response,
-        )
-        # Attach the status code as an attribute so _safe_error_code can read
-        # it without parsing a message string.
-        err.status_code = str(response.status_code)
-        raise err
-
-    try:
-        response_json = response.json()
-    except Exception:
-        raise ValueError('provider_id_missing')
-
-    provider_id = _extract_provider_id(response_json)
-    if not provider_id:
-        raise ValueError('provider_id_missing')
-    return provider_id
 
 
 def dispatch_staff_reply_notification(notification_id):

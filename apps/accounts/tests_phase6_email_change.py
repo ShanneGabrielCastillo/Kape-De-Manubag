@@ -18,6 +18,7 @@ from django.utils import timezone
 from unittest import mock
 
 from apps.accounts.models import CustomUser, EmailChangeAttempt
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.accounts import email_change as _ec
 from apps.accounts import email_change_throttle
 from apps.audit.models import AuditLog
@@ -204,7 +205,7 @@ class ChangeEmailViewTests(TestCase):
 
     def setUp(self):
         self.user = _user('step1_user', 'original@example.com')
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
         EmailChangeAttempt.objects.all().delete()
 
     def test_get_renders_form(self):
@@ -218,41 +219,61 @@ class ChangeEmailViewTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn('/accounts/login/', response['Location'])
 
-    @mock.patch('resend.Emails.send')
-    def test_valid_new_address_sends_email_and_shows_generic_message(self, mock_send):
-        response = self.client.post(CHANGE_URL, {'new_email': 'fresh@example.com'})
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
+    def test_valid_new_address_sends_otp_to_current_email_and_shows_message(self, mock_send):
+        response = self.client.post(CHANGE_URL, {
+            'new_email': 'fresh@example.com', 'current_password': PASSWORD,
+        })
         self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
         mock_send.assert_called_once()
-        # Check generic message was queued
+        self.assertEqual(mock_send.call_args[0][0], 'original@example.com')
         messages = list(response.wsgi_request._messages)
-        self.assertTrue(any('verification email' in str(m).lower() or 'eligible' in str(m).lower() for m in messages))
+        self.assertTrue(any(
+            'verification code' in str(m).lower()
+            and 'current email' in str(m).lower()
+            for m in messages
+        ))
 
-    @mock.patch('resend.Emails.send')
-    def test_same_address_does_not_send_email_but_shows_same_message(self, mock_send):
-        """Same address is silently discarded — same response shown."""
-        response = self.client.post(CHANGE_URL, {'new_email': 'original@example.com'})
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
+    def test_same_address_sends_otp_to_current_email_with_same_response(self, mock_send):
+        """Same address is not disclosed before the email OTP succeeds."""
+        response = self.client.post(CHANGE_URL, {
+            'new_email': 'original@example.com', 'current_password': PASSWORD,
+        })
         self.assertEqual(response.status_code, 302)
-        mock_send.assert_not_called()
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        mock_send.assert_called_once()
+        self.assertEqual(mock_send.call_args[0][0], 'original@example.com')
 
-    @mock.patch('resend.Emails.send')
-    def test_occupied_address_does_not_send_email_but_shows_same_message(self, mock_send):
-        """Occupied address is silently discarded — same response shown."""
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
+    def test_occupied_address_does_not_disclose_availability_before_otp(self, mock_send):
         _user('other_user', 'taken@example.com')
-        response = self.client.post(CHANGE_URL, {'new_email': 'taken@example.com'})
+        response = self.client.post(CHANGE_URL, {
+            'new_email': 'taken@example.com', 'current_password': PASSWORD,
+        })
         self.assertEqual(response.status_code, 302)
-        mock_send.assert_not_called()
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        mock_send.assert_called_once()
+        self.assertEqual(mock_send.call_args[0][0], 'original@example.com')
 
-    @mock.patch('resend.Emails.send')
-    def test_occupied_address_case_insensitive(self, mock_send):
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
+    def test_occupied_address_case_insensitive_does_not_disclose_before_otp(self, mock_send):
         _user('other_user2', 'TAKEN2@example.com')
-        response = self.client.post(CHANGE_URL, {'new_email': 'taken2@example.com'})
+        response = self.client.post(CHANGE_URL, {
+            'new_email': 'taken2@example.com', 'current_password': PASSWORD,
+        })
         self.assertEqual(response.status_code, 302)
-        mock_send.assert_not_called()
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        mock_send.assert_called_once()
+        self.assertEqual(mock_send.call_args[0][0], 'original@example.com')
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_throttle_increments_on_every_valid_submission(self, mock_send):
         for email in ['a@x.com', 'taken@example.com', 'original@example.com']:
-            self.client.post(CHANGE_URL, {'new_email': email})
+            self.client.post(CHANGE_URL, {
+                'new_email': email, 'current_password': PASSWORD,
+            })
         row = EmailChangeAttempt.objects.filter(
             scope=EmailChangeAttempt.SCOPE_USER,
             value=str(self.user.pk),
@@ -260,35 +281,47 @@ class ChangeEmailViewTests(TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row.attempts, 3)
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_throttle_blocks_fourth_request(self, mock_send):
         # Three valid, available addresses — each sends one email
         for i in range(3):
-            self.client.post(CHANGE_URL, {'new_email': f'unique{i}@example.com'})
+            self.client.post(CHANGE_URL, {
+                'new_email': f'unique{i}@example.com',
+                'current_password': PASSWORD,
+            })
         self.assertEqual(mock_send.call_count, 3)  # exactly 3 sent so far
         # 4th request — should be throttled before any send
         mock_send.reset_mock()
-        response = self.client.post(CHANGE_URL, {'new_email': 'fourth@example.com'})
+        response = self.client.post(CHANGE_URL, {
+            'new_email': 'fourth@example.com', 'current_password': PASSWORD,
+        })
         self.assertEqual(response.status_code, 302)
         # No additional send on the throttled request
         mock_send.assert_not_called()
 
     def test_invalid_email_shows_form_errors(self):
-        response = self.client.post(CHANGE_URL, {'new_email': 'not-an-email'})
+        response = self.client.post(CHANGE_URL, {
+            'new_email': 'not-an-email', 'current_password': PASSWORD,
+        })
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Enter a valid email')
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_resend_failure_shows_same_generic_message(self, mock_send):
         mock_send.side_effect = Exception('Resend down')
-        response = self.client.post(CHANGE_URL, {'new_email': 'fresh@example.com'})
+        response = self.client.post(CHANGE_URL, {
+            'new_email': 'fresh@example.com', 'current_password': PASSWORD,
+        })
         self.assertEqual(response.status_code, 302)
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_send_called_with_correct_to_address(self, mock_send):
-        self.client.post(CHANGE_URL, {'new_email': 'recipient@example.com'})
-        call_kwargs = mock_send.call_args[0][0]
-        self.assertEqual(call_kwargs['to'], ['recipient@example.com'])
+        self.client.post(CHANGE_URL, {
+            'new_email': 'recipient@example.com',
+            'current_password': PASSWORD,
+        })
+        # Email OTP is sent to the CURRENT registered address.
+        self.assertEqual(mock_send.call_args[0][0], 'original@example.com')
 
     # ── Method restriction (Finding 1 — @require_http_methods) ───────────────
 
@@ -334,7 +367,7 @@ class ConfirmEmailChangeTests(TestCase):
 
     def setUp(self):
         self.user = _user('conf_user', 'original@example.com')
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
         AuditLog.objects.all().delete()
 
     def _confirm_url(self, new_email='new@example.com', user=None):
@@ -355,7 +388,7 @@ class ConfirmEmailChangeTests(TestCase):
         self.assertIn('invalid_link', response.context)
         self.assertTrue(response.context['invalid_link'])
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_post_valid_token_updates_email(self, mock_send):
         url = self._confirm_url('updated@example.com')
         with self.captureOnCommitCallbacks(execute=True):
@@ -364,14 +397,14 @@ class ConfirmEmailChangeTests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.email, 'updated@example.com')
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_post_valid_token_redirects_to_profile_when_authenticated(self, mock_send):
         url = self._confirm_url('redir@example.com')
         with self.captureOnCommitCallbacks(execute=True):
             response = self.client.post(url)
         self.assertRedirects(response, reverse('accounts:profile'))
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_post_valid_token_creates_audit_entry(self, mock_send):
         url = self._confirm_url('audit@example.com')
         with self.captureOnCommitCallbacks(execute=True):
@@ -380,7 +413,7 @@ class ConfirmEmailChangeTests(TestCase):
             AuditLog.objects.filter(action='account.email_change').count(), 1
         )
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_post_valid_token_sends_notification_to_old_address(self, mock_send):
         old_email = self.user.email
         url = self._confirm_url('notif@example.com')
@@ -389,8 +422,7 @@ class ConfirmEmailChangeTests(TestCase):
         # Exactly one Resend call during the confirmation POST — the old-address
         # notification.  The verification email was sent during Step 1.
         self.assertEqual(mock_send.call_count, 1)
-        call_kwargs = mock_send.call_args[0][0]
-        self.assertEqual(call_kwargs['to'], [old_email])
+        self.assertEqual(mock_send.call_args[0][0], old_email)
 
     def test_post_invalid_token_shows_invalid_link(self):
         response = self.client.post(
@@ -399,7 +431,7 @@ class ConfirmEmailChangeTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context['invalid_link'])
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_post_occupied_address_shows_unavailable(self, mock_send):
         _user('blocker', 'blocker@example.com')
         url = self._confirm_url('blocker@example.com')
@@ -407,7 +439,7 @@ class ConfirmEmailChangeTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context.get('address_unavailable'))
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_stale_token_after_email_change_shows_invalid_link(self, mock_send):
         """A token minted before an email change is invalid after the change."""
         old_token_url = self._confirm_url('new1@example.com')
@@ -420,7 +452,7 @@ class ConfirmEmailChangeTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context['invalid_link'])
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_stale_token_after_password_change_shows_invalid_link(self, mock_send):
         """A token minted before a password change is invalid after."""
         url = self._confirm_url('pw_stale@example.com')
@@ -431,7 +463,7 @@ class ConfirmEmailChangeTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context['invalid_link'])
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_deactivated_user_token_shows_invalid_link(self, mock_send):
         """A token for a deactivated user never updates the email.
 
@@ -455,7 +487,7 @@ class ConfirmEmailChangeTests(TestCase):
             AuditLog.objects.filter(action='account.email_change').count(), 0
         )
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_email_not_changed_on_invalid_token(self, mock_send):
         original = self.user.email
         self.client.post(
@@ -464,7 +496,7 @@ class ConfirmEmailChangeTests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.email, original)
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_no_audit_on_invalid_token(self, mock_send):
         self.client.post(
             reverse('accounts:email_change_confirm', args=['bad.token'])
@@ -487,10 +519,10 @@ class StaleTokenRaceTests(TestCase):
 
     def setUp(self):
         self.user = _user('race_user', 'race_original@example.com')
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
         AuditLog.objects.all().delete()
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_two_tokens_sequential_first_wins(self, mock_send):
         token_a = _ec.make_email_change_token(self.user, 'addr_a@example.com')
         token_b = _ec.make_email_change_token(self.user, 'addr_b@example.com')
@@ -525,7 +557,7 @@ class StaleTokenRaceTests(TestCase):
 )
 class NotificationCasingTests(TestCase):
 
-    @mock.patch('resend.Emails.send')
+    @mock.patch('kape_de_manubag.email_transport.send_email', return_value='re_test_1')
     def test_notification_uses_original_case_of_old_email(self, mock_send):
         # Django's BaseUserManager.normalize_email lowercases the domain part
         # on create_user, so 'Maria.Santos@Example.COM' is stored as
@@ -536,15 +568,14 @@ class NotificationCasingTests(TestCase):
         # Verify what Django stored after domain-part normalization
         user.refresh_from_db()
         stored_email = user.email
-        self.client.force_login(user)
+        establish_otp_proof(self.client, user)
         token = _ec.make_email_change_token(user, 'new.maria@example.com')
         url = reverse('accounts:email_change_confirm', args=[token])
         with self.captureOnCommitCallbacks(execute=True):
             self.client.post(url)
         # Exactly one Resend call during the confirmation POST — the notification.
         self.assertEqual(mock_send.call_count, 1)
-        call_kwargs = mock_send.call_args[0][0]
-        self.assertEqual(call_kwargs['to'], [stored_email])
+        self.assertEqual(mock_send.call_args[0][0], stored_email)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -558,7 +589,10 @@ class EmailChangeFormTests(TestCase):
 
     def _form(self, email):
         from apps.accounts.forms import EmailChangeForm
-        return EmailChangeForm(user=self.user, data={'new_email': email})
+        return EmailChangeForm(
+            user=self.user,
+            data={'new_email': email, 'current_password': PASSWORD},
+        )
 
     def test_valid_email_passes(self):
         form = self._form('valid@example.com')
@@ -586,7 +620,7 @@ class ProfileFormEmailRemovedTests(TestCase):
 
     def setUp(self):
         self.user = _user('prof_user', 'prof@example.com')
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
 
     def test_profile_form_has_no_email_field(self):
         from apps.accounts.forms import ProfileUpdateForm

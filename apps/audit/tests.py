@@ -19,6 +19,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.audit.admin import AuditLogAdmin
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
@@ -31,6 +32,7 @@ PASSWORD = 'kdm-audit-pass-123'
 def _create_user(username, role='admin'):
     return CustomUser.objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=f'{username}@example.com',
     )
 
 
@@ -95,7 +97,7 @@ class StaffAuditTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('audit_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_staff_create_is_logged_and_never_stores_password(self):
         response = self.client.post('/accounts/staff/create/', {
@@ -131,7 +133,7 @@ class MenuAuditTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('audit_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
 
     def _product_data(self, **overrides):
@@ -238,7 +240,7 @@ class InventoryAuditTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('audit_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.product = Product.objects.create(
             category=self.category, name='Milk Tea', price='70.00',
@@ -266,7 +268,7 @@ class FinanceAuditTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('audit_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _finance_data(self, **overrides):
         data = {
@@ -303,7 +305,7 @@ class SettingsAuditTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('audit_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_removed_settings_page_is_not_rendered(self):
         response = self.client.get('/dashboard/settings/')
@@ -330,7 +332,7 @@ class ScopeBoundaryTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('audit_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.product = Product.objects.create(
             category=self.category, name='Americano', price='50.00',
@@ -368,7 +370,7 @@ class OrderAuditTests(TestCase):
     def setUp(self):
         self.admin = _create_user('order_audit_admin', 'admin')
         self.cashier = _create_user('order_audit_cashier', 'cashier')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.category = Category.objects.create(name='Drinks', slug='drinks-oa')
         self.product = Product.objects.create(
             category=self.category, name='Latte', price='60.00',
@@ -545,12 +547,12 @@ class ActivityLogViewTests(TestCase):
         self.category = Category.objects.create(name='Coffee', slug='coffee-vt')
 
     def test_admin_can_access_activity_log(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get('/audit/')
         self.assertEqual(response.status_code, 200)
 
     def test_cashier_cannot_access_activity_log(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/audit/')
         # @admin_required redirects non-admin to dashboard.
         self.assertIn(response.status_code, [302, 403])
@@ -561,7 +563,7 @@ class ActivityLogViewTests(TestCase):
         self.assertIn('/accounts/login/', response['Location'])
 
     def test_page_shows_entries_newest_first(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         cat = Category.objects.get(slug='coffee-vt')
         log_action(self.admin, 'category.create', cat, detail='first')
         log_action(self.admin, 'category.update', cat, detail='second')
@@ -572,7 +574,7 @@ class ActivityLogViewTests(TestCase):
         self.assertEqual(logs[1].detail, 'first')
 
     def test_search_filters_by_username(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         cat = Category.objects.get(slug='coffee-vt')
         log_action(self.admin, 'category.create', cat)
         log_action(self.cashier, 'category.update', cat)
@@ -582,7 +584,7 @@ class ActivityLogViewTests(TestCase):
         self.assertTrue(all(e.user == self.admin for e in logs))
 
     def test_search_filters_by_detail(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         log_action(self.admin, 'settings.update', detail='unique_detail_xyz')
         log_action(self.admin, 'settings.update', detail='other_detail')
         response = self.client.get('/audit/', {'q': 'unique_detail_xyz'})
@@ -591,7 +593,7 @@ class ActivityLogViewTests(TestCase):
         self.assertEqual(logs[0].detail, 'unique_detail_xyz')
 
     def test_category_filter_shows_only_matching_actions(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         cat = Category.objects.get(slug='coffee-vt')
         log_action(self.admin, 'order.payment', object_repr='Order #001')
         log_action(self.admin, 'category.create', cat)
@@ -600,7 +602,7 @@ class ActivityLogViewTests(TestCase):
         self.assertTrue(all(e.action.startswith('order.') for e in logs))
 
     def test_user_filter_works(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         cat = Category.objects.get(slug='coffee-vt')
         log_action(self.admin, 'category.create', cat)
         log_action(self.cashier, 'category.update', cat)
@@ -609,7 +611,7 @@ class ActivityLogViewTests(TestCase):
         self.assertTrue(all(e.user == self.cashier for e in logs))
 
     def test_date_filter_works(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         from django.utils import timezone as tz
         today_str = tz.localdate().isoformat()
         log_action(self.admin, 'settings.update', detail='today_entry')
@@ -623,7 +625,7 @@ class ActivityLogViewTests(TestCase):
     def test_pagination_10_per_page(self):
         # The view uses Paginator(qs, 10) — 10 entries per page.
         # (Renamed from test_pagination_50_per_page which had incorrect assertions.)
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         # Create 15 entries so page 2 has exactly 5.
         for i in range(15):
             log_action(self.admin, 'settings.update', detail=f'entry {i}')
@@ -635,7 +637,7 @@ class ActivityLogViewTests(TestCase):
         self.assertEqual(len(response2.context['logs']), 5)
 
     def test_empty_state_renders(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         AuditLog.objects.all().delete()
         response = self.client.get('/audit/')
         self.assertEqual(response.status_code, 200)
@@ -643,7 +645,7 @@ class ActivityLogViewTests(TestCase):
 
     def test_category_label_attached_to_entries(self):
         """Each log entry should have category_label set by the view."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         log_action(self.admin, 'order.payment', object_repr='Order #001')
         response = self.client.get('/audit/')
         logs = list(response.context['logs'])
@@ -671,7 +673,7 @@ class RegressionTests(TestCase):
         # writes NO InventoryLog / AuditLog rows; the historical log itself
         # remains viewable and recordable via InventoryLog.record().
         from apps.inventory.models import InventoryLog
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(
             f'/inventory/{self.product.pk}/restock/',
             {'quantity': '10', 'notes': 'test restock'},
@@ -693,7 +695,7 @@ class RegressionTests(TestCase):
 
     def test_customer_order_stock_deduction_creates_no_order_audit_entries(self):
         """POS order creation is intentionally not logged per scope."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         AuditLog.objects.all().delete()
         response = self.client.post(
             '/orders/pos/create/',
@@ -710,7 +712,7 @@ class RegressionTests(TestCase):
         )
 
     def test_payment_processing_still_works_functionally(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         r = self.client.post(
             '/orders/pos/create/',
             json.dumps({
@@ -735,7 +737,7 @@ class RegressionTests(TestCase):
         self.assertEqual(order.status, 'preparing')
 
     def test_cancel_order_restores_inventory_and_creates_cancel_audit(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         original_stock = self.product.stock_quantity
         r = self.client.post(
             '/orders/pos/create/',
@@ -762,7 +764,7 @@ class RegressionTests(TestCase):
     def test_inventory_stock_movements_not_duplicated_in_audit_log(self):
         """InventoryLog records stock movements; AuditLog only records restock actions."""
         from apps.inventory.models import InventoryLog
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         initial_stock = self.product.stock_quantity
         # Place an order — deducts stock.
         r = self.client.post(
@@ -810,7 +812,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_date_from_only(self):
         """date_from with no date_to returns entries on or after that date."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         from django.utils import timezone as tz
         today = tz.localdate().isoformat()
         response = self.client.get('/audit/', {'date_from': today})
@@ -821,7 +823,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_date_to_only(self):
         """date_to with no date_from returns entries on or before that date."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         from django.utils import timezone as tz
         today = tz.localdate().isoformat()
         response = self.client.get('/audit/', {'date_to': today})
@@ -833,7 +835,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_multiple_filters_combined(self):
         """q + category + user together narrow the result to the correct entry."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         # Only the cashier's entry matches category=categories AND user=cashier pk.
         response = self.client.get('/audit/', {
             'q': 'bravo_entry',
@@ -850,7 +852,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_whitespace_only_search(self):
         """A query consisting only of whitespace is treated as no search."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get('/audit/', {'q': '   '})
         self.assertEqual(response.status_code, 200)
         # The view strips whitespace → empty → no search filter applied.
@@ -860,14 +862,14 @@ class ActivityLogFilterTests(TestCase):
 
     def test_invalid_date_value(self):
         """A non-date string in date_from returns 200 and surfaces date_error."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get('/audit/', {'date_from': 'not-a-date'})
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context.get('date_error'))
 
     def test_start_date_later_than_end_date(self):
         """date_from > date_to returns 200 and surfaces date_error."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get('/audit/', {
             'date_from': '2099-12-31',
             'date_to':   '2000-01-01',
@@ -879,7 +881,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_empty_filters_return_all(self):
         """No params → all AuditLog entries returned (up to page size)."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get('/audit/')
         self.assertEqual(response.status_code, 200)
         self.assertGreaterEqual(len(response.context['logs']), 2)
@@ -887,7 +889,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_clear_link_resets_to_all(self):
         """GET bare /audit/ after filters returns full result and no error."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         # First load with filters.
         self.client.get('/audit/', {'q': 'alpha_entry', 'category': 'system'})
         # Then the Clear link — bare URL.
@@ -906,7 +908,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_pagination_preserves_text_filter(self):
         """Page 2 with q=<term> still returns only matching entries."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         AuditLog.objects.all().delete()
         # Create 15 entries matching 'pag_text'.
         for i in range(15):
@@ -919,7 +921,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_pagination_preserves_category_filter(self):
         """Page 2 with category=system still returns only system entries."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         AuditLog.objects.all().delete()
         self._create_bulk_entries('settings.update', 15)
         response = self.client.get('/audit/', {'category': 'system', 'page': '2'})
@@ -929,7 +931,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_pagination_preserves_user_filter(self):
         """Page 2 with user=<pk> still returns only that user's entries."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         AuditLog.objects.all().delete()
         self._create_bulk_entries('settings.update', 15)
         response = self.client.get('/audit/', {
@@ -941,7 +943,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_pagination_preserves_date_filter(self):
         """Page 2 with date_from/date_to still returns in-range entries."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         AuditLog.objects.all().delete()
         self._create_bulk_entries('settings.update', 15)
         from django.utils import timezone as tz
@@ -956,7 +958,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_filter_resets_pagination(self):
         """A filter URL without a page param defaults to page 1."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         AuditLog.objects.all().delete()
         self._create_bulk_entries('settings.update', 15)
         response = self.client.get('/audit/', {'category': 'system'})
@@ -965,7 +967,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_pagination_links_contain_filter_params(self):
         """When paginated, the rendered HTML contains filter params in page links."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         AuditLog.objects.all().delete()
         self._create_bulk_entries('settings.update', 15)
         response = self.client.get('/audit/', {'category': 'system'})
@@ -978,7 +980,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_url_encoding_space_in_search(self):
         """A search term with a space is correctly decoded by the view."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         # Django test client encodes params automatically.
         response = self.client.get('/audit/', {'q': 'alpha entry'})
         self.assertEqual(response.status_code, 200)
@@ -986,7 +988,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_url_encoding_special_chars(self):
         """Special chars in search do not crash the view."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get('/audit/', {'q': 'order&cancel=1'})
         self.assertEqual(response.status_code, 200)
 
@@ -994,7 +996,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_filter_does_not_create_audit_records(self):
         """Applying filters must not change AuditLog.objects.count()."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         before = AuditLog.objects.count()
         self.client.get('/audit/', {'q': 'alpha_entry', 'category': 'system'})
         after = AuditLog.objects.count()
@@ -1004,7 +1006,7 @@ class ActivityLogFilterTests(TestCase):
 
     def test_cashier_filter_request_still_denied(self):
         """A cashier GET /audit/?q=x must be denied (302 or 403)."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/audit/', {'q': 'x'})
         self.assertIn(response.status_code, [302, 403])
 
@@ -1017,7 +1019,7 @@ class ActivityLogAjaxTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('ajax_admin_al', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_activity_log_results_region_present(self):
         response = self.client.get(reverse('audit:activity_log'))
@@ -1076,7 +1078,7 @@ class MessagingCategoryAuditTests(TestCase):
         )
         log_action(self.admin, 'order.payment', object_repr='Order #001')
         log_action(self.admin, 'settings.update', detail='unrelated')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get('/audit/', {'category': 'messaging'})
         self.assertEqual(response.status_code, 200)
         logs = list(response.context['logs'])
@@ -1100,7 +1102,7 @@ class MessagingCategoryAuditTests(TestCase):
         # View-level: filtering untouched categories still isolates their rows.
         log_action(self.admin, 'order.payment', object_repr='Order #002')
         log_action(self.admin, 'settings.update', detail='sys entry')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         orders = self.client.get('/audit/', {'category': 'orders'})
         self.assertEqual(orders.status_code, 200)
         order_logs = list(orders.context['logs'])

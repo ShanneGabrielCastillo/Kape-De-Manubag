@@ -1,5 +1,6 @@
 """Tests for globally unique, case-insensitive user email addresses."""
 from io import StringIO
+from unittest import mock
 
 from django.contrib.auth.forms import UserChangeForm
 from django.core.exceptions import ValidationError
@@ -10,6 +11,9 @@ from django.test import TestCase
 
 from apps.accounts.forms import ProfileUpdateForm, StaffCreateForm
 from apps.accounts.models import CustomUser, EMAIL_DUPLICATE_MESSAGE
+from apps.accounts.otp_test_support import (
+    establish_otp_proof, login_with_email_otp,
+)
 
 PASSWORD = 'StrongPass!234'
 
@@ -76,7 +80,7 @@ class EmailUniquenessTests(TestCase):
         admin = self._user('admin', 'admin@example.com', role='admin',
                            is_staff=True, is_superuser=True)
         self._user('existing', 'taken@example.com', role='cashier')
-        self.client.force_login(admin)
+        establish_otp_proof(self.client, admin)
         response = self.client.post('/accounts/staff/create/', {
             'username': 'newstaff',
             'first_name': 'New',
@@ -95,7 +99,7 @@ class EmailUniquenessTests(TestCase):
     def test_staff_create_view_accepts_new_email(self):
         admin = self._user('admin', 'admin@example.com', role='admin',
                            is_staff=True, is_superuser=True)
-        self.client.force_login(admin)
+        establish_otp_proof(self.client, admin)
         response = self.client.post('/accounts/staff/create/', {
             'username': 'newstaff',
             'first_name': 'New',
@@ -195,18 +199,26 @@ class EmailUniquenessTests(TestCase):
                     email='FIRST@example.com'
                 )
 
-    def test_multiple_blank_emails_allowed(self):
-        self._user('blank1', '')
-        self._user('blank2', '   ')
-        self.assertEqual(
-            CustomUser.objects.filter(email='').count(), 2
-        )
+    def test_blank_emails_rejected_for_new_accounts(self):
+        with self.assertRaises(ValidationError):
+            self._user('blank1', '')
+        with self.assertRaises(ValidationError):
+            self._user('blank2', '   ')
+        self.assertEqual(CustomUser.objects.count(), 0)
 
-    # 10. Existing login still works.
+    # 10. Existing login still requires Email OTP.
     def test_login_still_works(self):
-        self._user('loginuser', 'login@example.com')
-        response = self.client.post('/accounts/login/', {
-            'username': 'loginuser', 'password': PASSWORD,
-        })
+        user = self._user('loginuser', 'login@example.com')
+        with mock.patch(
+            'kape_de_manubag.email_transport.send_email',
+            return_value='re_test_1',
+        ):
+            response = self.client.post('/accounts/login/', {
+                'username': 'loginuser', 'password': PASSWORD,
+            })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        self.assertNotIn('_auth_user_id', self.client.session)
+        response = login_with_email_otp(self.client, user, password=PASSWORD)
         self.assertEqual(response.status_code, 302)
         self.assertIn('_auth_user_id', self.client.session)

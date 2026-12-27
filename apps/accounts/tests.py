@@ -49,6 +49,9 @@ from django.utils import timezone
 
 from apps.accounts import bruteforce, client_ip, reset_throttle
 from apps.accounts.models import CustomUser, FailedLoginAttempt
+from apps.accounts.otp_test_support import (
+    CapturedEmailTransport, establish_otp_proof, login_with_email_otp,
+)
 
 
 def _plain_context_copy(self):
@@ -74,25 +77,41 @@ PASSWORD = 'kdm-test-pass-123'
 def _create_user(username, role):
     return CustomUser.objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=f'{username}@example.com',
     )
 
 
 class LoginRedirectTests(TestCase):
     """The security-critical behavior: 'next' is validated before use."""
 
+    RESEND_OVERRIDES = {
+        'RESEND_API_KEY': 're_test_only',
+        'DEFAULT_FROM_EMAIL': 'Kape De Manubag <noreply@kapedemanubag.com>',
+    }
+
     def setUp(self):
         self.admin = _create_user('admin_test', 'admin')
         self.cashier = _create_user('cashier_test', 'cashier')
         self.customer = _create_user('customer_test', 'customer')
+        override = override_settings(**self.RESEND_OVERRIDES)
+        override.enable()
+        self.addCleanup(override.disable)
+        patcher = mock.patch(
+            'kape_de_manubag.email_transport.send_email',
+            return_value='re_test_1',
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _login(self, username='admin_test', next_url=None):
         url = '/accounts/login/'
         if next_url is not None:
             url += '?' + urlencode({'next': next_url})
-        return self.client.post(url, {
-            'username': username,
-            'password': PASSWORD,
-        })
+        user = CustomUser.objects.get(username=username)
+        self.client.logout()
+        return login_with_email_otp(
+            self.client, user, password=PASSWORD, login_url=url,
+        )
 
     # --- Login without 'next' ---
 
@@ -174,6 +193,11 @@ class LoginWorkflowTests(TestCase):
         self.cashier = _create_user('cashier_wf', 'cashier')
         self.customer = _create_user('customer_wf', 'customer')
 
+    def _login(self, username):
+        user = CustomUser.objects.get(username=username)
+        self.client.logout()
+        return login_with_email_otp(self.client, user, password=PASSWORD)
+
     def test_login_page_renders(self):
         response = self.client.get('/accounts/login/')
         self.assertEqual(response.status_code, 200)
@@ -187,30 +211,30 @@ class LoginWorkflowTests(TestCase):
         self.assertContains(response, 'Invalid username or password.')
 
     def test_admin_login_reaches_dashboard(self):
-        self.client.post('/accounts/login/', {'username': 'admin_wf', 'password': PASSWORD})
+        self._login('admin_wf')
         response = self.client.get('/dashboard/')
         self.assertEqual(response.status_code, 200)
 
     def test_cashier_login_reaches_pos(self):
-        self.client.post('/accounts/login/', {'username': 'cashier_wf', 'password': PASSWORD})
+        self._login('cashier_wf')
         response = self.client.get('/orders/pos/')
         self.assertEqual(response.status_code, 200)
 
     def test_customer_login_is_denied_staff_pages(self):
-        self.client.post('/accounts/login/', {'username': 'customer_wf', 'password': PASSWORD})
+        self._login('customer_wf')
         response = self.client.get('/dashboard/')
         # cashier_or_admin_required bounces customers back to the menu.
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, '/')
 
     def test_authenticated_user_visiting_login_is_redirected(self):
-        self.client.post('/accounts/login/', {'username': 'customer_wf', 'password': PASSWORD})
+        self._login('customer_wf')
         response = self.client.get('/accounts/login/')
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, '/')
 
     def test_logout_still_works(self):
-        self.client.post('/accounts/login/', {'username': 'admin_wf', 'password': PASSWORD})
+        self._login('admin_wf')
         response = self.client.get('/accounts/logout/')
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, '/accounts/login/')
@@ -300,10 +324,29 @@ class BruteForceTests(TestCase):
     def setUp(self):
         self.user = _create_user('brute_user', 'customer')
         self.url = '/accounts/login/'
+        self.capture = CapturedEmailTransport()
+        override = override_settings(
+            RESEND_API_KEY='re_test_only',
+            DEFAULT_FROM_EMAIL='Kape De Manubag <noreply@kapedemanubag.com>',
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        patcher = mock.patch(
+            'kape_de_manubag.email_transport.send_email',
+            side_effect=self.capture,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _post(self, username, password, ip='127.0.0.1'):
         return self.client.post(
             self.url, {'username': username, 'password': password}, REMOTE_ADDR=ip,
+        )
+
+    def _verify_last_otp(self):
+        return self.client.post(
+            '/accounts/email-otp/verify/',
+            {'otp': self.capture.last_otp},
         )
 
     def _fail(self, times=1, username='brute_user', ip='127.0.0.1'):
@@ -429,6 +472,8 @@ class BruteForceTests(TestCase):
         )
         response = self._post('brute_user', PASSWORD)
         self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        self._verify_last_otp()
         self.assertIn('_auth_user_id', self.client.session)
         # Only the username counter is cleared on success; the IP row stays.
         self.assertFalse(FailedLoginAttempt.objects.filter(
@@ -441,6 +486,7 @@ class BruteForceTests(TestCase):
         self._fail(2, username='other_user', ip='10.0.0.5')
         response = self._post('brute_user', PASSWORD, ip='10.0.0.5')
         self.assertEqual(response.status_code, 302)
+        self._verify_last_otp()
         # The successful user's row is gone; the other user's row and the IP
         # counter remain intact.
         self.assertFalse(FailedLoginAttempt.objects.filter(
@@ -463,6 +509,7 @@ class BruteForceTests(TestCase):
         # A different username from the same shared proxy address is free.
         response = self._post('shared_ip_other', PASSWORD, ip='198.51.100.61')
         self.assertEqual(response.status_code, 302)
+        self._verify_last_otp()
         self.assertIn('_auth_user_id', self.client.session)
         self.assertFalse(FailedLoginAttempt.objects.filter(scope='ip').exists())
 
@@ -476,8 +523,22 @@ class AdminLoginBruteForceTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_superuser(
             username='admin_login_user', password=PASSWORD, role='admin',
+            email='admin_login_user@example.com',
         )
         self.non_staff = _create_user('admin_login_cashier', 'cashier')
+        self.capture = CapturedEmailTransport()
+        override = override_settings(
+            RESEND_API_KEY='re_test_only',
+            DEFAULT_FROM_EMAIL='Kape De Manubag <noreply@kapedemanubag.com>',
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        patcher = mock.patch(
+            'kape_de_manubag.email_transport.send_email',
+            side_effect=self.capture,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _post(self, username, password, ip='127.0.0.1', next_url=None):
         data = {'username': username, 'password': password}
@@ -516,8 +577,11 @@ class AdminLoginBruteForceTests(TestCase):
         response = self._post(
             'admin_login_user', PASSWORD, next_url=reverse('admin:index'),
         )
-
         self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        response = self.client.post(
+            '/accounts/email-otp/verify/', {'otp': self.capture.last_otp},
+        )
         self.assertIn('_auth_user_id', self.client.session)
         self.assertFalse(FailedLoginAttempt.objects.filter(
             scope='username', value='admin_login_user').exists())
@@ -534,11 +598,15 @@ class AdminLoginBruteForceTests(TestCase):
         # Another admin account from the same shared IP is not locked.
         CustomUser.objects.create_superuser(
             username='admin_login_other', password=PASSWORD, role='admin',
+            email='admin_login_other@example.com',
         )
         other = self._post(
             'admin_login_other', PASSWORD, ip='198.51.100.70',
         )
         self.assertEqual(other.status_code, 302)
+        self.client.post(
+            '/accounts/email-otp/verify/', {'otp': self.capture.last_otp},
+        )
         self.assertIn('_auth_user_id', self.client.session)
 
     def test_unknown_username_locks_out_like_known_username(self):
@@ -564,7 +632,11 @@ class AdminLoginBruteForceTests(TestCase):
         target = reverse('admin:accounts_customuser_changelist')
 
         response = self._post('admin_login_user', PASSWORD, next_url=target)
-
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        response = self.client.post(
+            '/accounts/email-otp/verify/', {'otp': self.capture.last_otp},
+        )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, target)
 
@@ -594,15 +666,15 @@ class RoleManagementTests(TestCase):
     # --- Authorization: only administrators may manage roles/staff ---
 
     def test_only_admins_can_open_staff_create(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/accounts/staff/create/')
         self.assertEqual(response.status_code, 302)
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get('/accounts/staff/create/')
         self.assertEqual(response.status_code, 302)
 
     def test_admin_can_create_staff(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post('/accounts/staff/create/', {
             'username': 'new_staff', 'first_name': 'New', 'last_name': 'Staff',
             'email': 'new@example.com', 'role': 'cashier',
@@ -614,18 +686,18 @@ class RoleManagementTests(TestCase):
         )
 
     def test_customer_cannot_toggle_staff(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.post(f'/accounts/staff/{self.admin.pk}/toggle/')
         self.assertEqual(response.status_code, 302)  # admin_required bounces
 
     def test_cannot_toggle_self(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(f'/accounts/staff/{self.admin.pk}/toggle/')
         self.assertEqual(response.json()['success'], False)
 
     def test_get_request_cannot_toggle_staff(self):
         """GET must be rejected: staff activation/deactivation requires POST."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(f'/accounts/staff/{self.cashier.pk}/toggle/')
 
         self.assertEqual(response.status_code, 405)
@@ -634,14 +706,14 @@ class RoleManagementTests(TestCase):
         self.assertIsNone(self.cashier.deactivated_at)
 
     def test_admin_can_deactivate_cashier(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(f'/accounts/staff/{self.cashier.pk}/toggle/')
         self.assertEqual(response.json(), {'success': True, 'status': 'deactivated'})
         self.cashier.refresh_from_db()
         self.assertFalse(self.cashier.is_active)
 
     def test_profile_update_cannot_escalate_role(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.post('/accounts/profile/', {
             'first_name': 'Hacker', 'last_name': 'McHack',
         })
@@ -731,6 +803,7 @@ class RoleManagementTests(TestCase):
     def test_superuser_is_protected_when_last_admin(self):
         su = CustomUser.objects.create_superuser(
             username='su_root', password=PASSWORD, role='admin',
+            email='su_root@example.com',
         )
         self.admin.delete()  # su remains, so this is fine
         su.role = 'customer'
@@ -742,6 +815,7 @@ class RoleManagementTests(TestCase):
     def test_superuser_removal_allowed_while_admin_exists(self):
         su = CustomUser.objects.create_superuser(
             username='su_root', password=PASSWORD, role='admin',
+            email='su_root@example.com',
         )
         su.role = 'customer'
         su.is_superuser = False
@@ -755,13 +829,14 @@ class RoleManagementTests(TestCase):
     def test_admin_site_blocks_last_admin_self_demotion(self):
         su = CustomUser.objects.create_superuser(
             username='su_root', password=PASSWORD, role='admin',
+            email='su_root@example.com',
         )
         self.admin.delete()  # su is now the only administrator
-        self.client.force_login(su)
+        establish_otp_proof(self.client, su)
         url = reverse('admin:accounts_customuser_change', args=[su.pk])
         response = self.client.post(url, {
             'username': 'su_root',
-            'first_name': '', 'last_name': '', 'email': '',
+            'first_name': '', 'last_name': '', 'email': su.email,
             'is_active': 'on',
             'role': 'customer',
             'is_staff': '',
@@ -782,13 +857,14 @@ class RoleManagementTests(TestCase):
     def test_admin_site_allows_demotion_when_another_admin_exists(self):
         su = CustomUser.objects.create_superuser(
             username='su_root', password=PASSWORD, role='admin',
+            email='su_root@example.com',
         )
         target = self.admin  # role='admin', another admin (su) still exists
-        self.client.force_login(su)
+        establish_otp_proof(self.client, su)
         url = reverse('admin:accounts_customuser_change', args=[target.pk])
         response = self.client.post(url, {
             'username': target.username,
-            'first_name': '', 'last_name': '', 'email': '',
+            'first_name': '', 'last_name': '', 'email': target.email,
             'is_active': 'on',
             'role': 'customer',
             'is_staff': '',
@@ -807,9 +883,10 @@ class RoleManagementTests(TestCase):
     def test_admin_site_hides_delete_for_last_admin(self):
         su = CustomUser.objects.create_superuser(
             username='su_root', password=PASSWORD, role='admin',
+            email='su_root@example.com',
         )
         self.admin.delete()  # su is now the only administrator
-        self.client.force_login(su)
+        establish_otp_proof(self.client, su)
         url = reverse('admin:accounts_customuser_delete', args=[su.pk])
         response = self.client.get(url)
         self.assertEqual(response.status_code, 403)  # permission denied
@@ -820,9 +897,10 @@ class RoleManagementTests(TestCase):
         # appears) -- a crafted POST is refused and nothing is deleted.
         su = CustomUser.objects.create_superuser(
             username='su_root', password=PASSWORD, role='admin',
+            email='su_root@example.com',
         )
         self.admin.delete()  # su is now the only administrator
-        self.client.force_login(su)
+        establish_otp_proof(self.client, su)
         url = reverse('admin:accounts_customuser_changelist')
         payload = {'action': 'delete_selected', '_selected_action': [str(su.pk)]}
         response = self.client.post(url, {**payload, 'post': 'yes'})
@@ -837,8 +915,9 @@ class RoleManagementTests(TestCase):
         # staff and customers (not just the last administrator).
         su = CustomUser.objects.create_superuser(
             username='su_root', password=PASSWORD, role='admin',
+            email='su_root@example.com',
         )
-        self.client.force_login(su)
+        establish_otp_proof(self.client, su)
         for target in (su, self.admin, self.cashier, self.customer):
             url = reverse('admin:accounts_customuser_delete', args=[target.pk])
             response = self.client.get(url)
@@ -850,8 +929,9 @@ class RoleManagementTests(TestCase):
         # records stay completely intact.
         su = CustomUser.objects.create_superuser(
             username='su_root', password=PASSWORD, role='admin',
+            email='su_root@example.com',
         )
-        self.client.force_login(su)
+        establish_otp_proof(self.client, su)
         url = reverse('admin:accounts_customuser_changelist')
         payload = {'action': 'delete_selected', '_selected_action': [str(self.cashier.pk)]}
         response = self.client.post(url, {**payload, 'post': 'yes'})
@@ -894,7 +974,7 @@ class SoftDeactivationTests(TestCase):
         self.assertIsNone(self.cashier.deactivated_at)
 
     def test_toggle_deactivates_and_reactivates(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         url = f'/accounts/staff/{self.cashier.pk}/toggle/'
         self.assertEqual(
             self.client.post(url).json(),
@@ -969,16 +1049,16 @@ class SoftDeactivationTests(TestCase):
     def test_reactivated_user_can_log_in_again(self):
         self.cashier.deactivate()
         self.cashier.activate()
-        response = self.client.post('/accounts/login/', {
-            'username': 'soft_cashier', 'password': PASSWORD,
-        })
+        response = login_with_email_otp(
+            self.client, self.cashier, password=PASSWORD,
+        )
         self.assertEqual(response.status_code, 302)
         self.assertIn('_auth_user_id', self.client.session)
 
     # --- Existing sessions are terminated (ActiveUserMiddleware) ---
 
     def test_inactive_user_with_open_session_is_logged_out(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         # Still usable before deactivation.
         self.assertEqual(self.client.get('/orders/pos/').status_code, 200)
         self.cashier.deactivate()
@@ -989,7 +1069,7 @@ class SoftDeactivationTests(TestCase):
         self.assertNotIn('_auth_user_id', self.client.session)
 
     def test_active_users_are_not_affected_by_middleware(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/orders/pos/')
         self.assertEqual(response.status_code, 200)
 
@@ -998,8 +1078,9 @@ class SoftDeactivationTests(TestCase):
     def test_admin_deactivate_action(self):
         su = CustomUser.objects.create_superuser(
             username='soft_su', password=PASSWORD, role='admin',
+            email='soft_su@example.com',
         )
-        self.client.force_login(su)
+        establish_otp_proof(self.client, su)
         url = reverse('admin:accounts_customuser_changelist')
         response = self.client.post(url, {
             'action': 'deactivate_users',
@@ -1013,9 +1094,10 @@ class SoftDeactivationTests(TestCase):
     def test_admin_activate_action(self):
         su = CustomUser.objects.create_superuser(
             username='soft_su', password=PASSWORD, role='admin',
+            email='soft_su@example.com',
         )
         self.cashier.deactivate()
-        self.client.force_login(su)
+        establish_otp_proof(self.client, su)
         url = reverse('admin:accounts_customuser_changelist')
         response = self.client.post(url, {
             'action': 'activate_users',
@@ -1029,12 +1111,13 @@ class SoftDeactivationTests(TestCase):
     def test_admin_deactivate_action_blocks_last_admin(self):
         su = CustomUser.objects.create_superuser(
             username='soft_su', password=PASSWORD, role='admin',
+            email='soft_su@example.com',
         )
         # self.admin has role='admin' and su is a superuser -- demote the
         # regular admin first so su is the ONLY administrator left.
         self.admin.role = 'cashier'
         self.admin.save()
-        self.client.force_login(su)
+        establish_otp_proof(self.client, su)
         url = reverse('admin:accounts_customuser_changelist')
         response = self.client.post(url, {
             'action': 'deactivate_users',
@@ -1048,7 +1131,7 @@ class SoftDeactivationTests(TestCase):
 
     def test_staff_list_shows_inactive_badge_and_since_date(self):
         self.cashier.deactivate()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get('/accounts/staff/')
         self.assertContains(response, 'Inactive')
         self.assertContains(response, 'since')
@@ -1072,7 +1155,7 @@ class ProfileImageUploadTests(TestCase):
 
     def setUp(self):
         self.user = _create_user('pic_user', 'customer')
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
         # Keep uploaded files out of the repo's media/ directory.
         self._media_root = tempfile.mkdtemp()
         self._media_override = override_settings(MEDIA_ROOT=self._media_root)
@@ -1251,9 +1334,9 @@ class SessionSecurityTests(TestCase):
         self.cashier = _create_user('sess_cashier', 'cashier')
 
     def _login(self, username='sess_admin'):
-        return self.client.post('/accounts/login/', {
-            'username': username, 'password': PASSWORD,
-        })
+        user = CustomUser.objects.get(username=username)
+        self.client.logout()
+        return login_with_email_otp(self.client, user, password=PASSWORD)
 
     def _idle_session(self, minutes_idle):
         """Backdate the idle-activity timestamp in the current session."""
@@ -1381,12 +1464,12 @@ class StaffListSearchTests(TestCase):
         )
         self.customer = CustomUser.objects.create_user(
             username='customer_user', password=PASSWORD,
-            role='customer',
+            role='customer', email='customer_user@example.com',
         )
         self.url = reverse('accounts:staff_list')
 
     def _get(self, params=None):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         return self.client.get(self.url, params or {})
 
     def test_staff_list_requires_login(self):
@@ -1396,7 +1479,7 @@ class StaffListSearchTests(TestCase):
 
     def test_staff_list_requires_admin(self):
         """Non-admin (cashier) is denied."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(self.url)
         self.assertNotEqual(response.status_code, 200)
 
@@ -1510,12 +1593,14 @@ class StaffListAjaxTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_user(
             username='ajax_staff_admin', password=PASSWORD, role='admin',
+            email='ajax_staff_admin@example.com',
         )
         self.cashier = CustomUser.objects.create_user(
             username='ajax_staff_cashier', password=PASSWORD,
             first_name='Cashier', last_name='User', role='cashier',
+            email='ajax_staff_cashier@example.com',
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_results_region_present_on_base_page(self):
         """Unfiltered GET returns id="results-region"."""
@@ -1579,8 +1664,10 @@ class PasswordResetThrottleTests(TestCase):
             username='reset_admin', password=PASSWORD, role='admin',
             email='Reset.Admin@Example.COM',
         )
-        # Patch the resend SDK at the module attribute the view imports.
-        patcher = mock.patch('resend.Emails.send')
+        patcher = mock.patch(
+            'kape_de_manubag.email_transport.send_email',
+            return_value='re_test_1',
+        )
         self.send_mock = patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1613,8 +1700,7 @@ class PasswordResetThrottleTests(TestCase):
         self.assertEqual(self.send_mock.call_count, 1)
         # The email goes to the ACCOUNT's stored address (the view looks
         # the user up by email and sends to user.email).
-        self.assertEqual(self.send_mock.call_args.args[0]['to'],
-                         [self.admin.email])
+        self.assertEqual(self.send_mock.call_args.args[0], self.admin.email)
 
     # 3. Active customers are eligible; inactive accounts stay ineligible and
     #    every address still receives the same outward response.
@@ -1636,8 +1722,7 @@ class PasswordResetThrottleTests(TestCase):
         self.assertEqual(inactive_response.status_code, 302)
         self.assertEqual(inactive_response.url, self.DONE_URL)
         self.assertEqual(self.send_mock.call_count, 1)
-        self.assertEqual(self.send_mock.call_args.args[0]['to'],
-                         ['customer@example.com'])
+        self.assertEqual(self.send_mock.call_args.args[0], 'customer@example.com')
 
     # 4. Repeated requests for one email eventually stop sending emails.
 
@@ -1754,7 +1839,7 @@ class PasswordResetThrottleTests(TestCase):
     def test_reset_token_flow_still_works(self):
         self._post('reset.admin@example.com')
         self.assertEqual(self.send_mock.call_count, 1)
-        body = self.send_mock.call_args.args[0]['text']
+        body = self.send_mock.call_args.args[2]
         # Extract the reset URL from the rendered email body.
         start = body.index('http')
         end = body.index('\n', start) if '\n' in body[start:] else len(body)
@@ -1835,9 +1920,23 @@ class MFATests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_superuser(
             username='mfa_admin', password=PASSWORD, role='admin',
+            email='mfa_admin@example.com',
         )
         self.cashier = _create_user('mfa_cashier', 'cashier')
         self.customer = _create_user('mfa_customer', 'customer')
+        self.capture = CapturedEmailTransport()
+        override = override_settings(
+            RESEND_API_KEY='re_test_only',
+            DEFAULT_FROM_EMAIL='Kape De Manubag <noreply@kapedemanubag.com>',
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        patcher = mock.patch(
+            'kape_de_manubag.email_transport.send_email',
+            side_effect=self.capture,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     # ── helpers ──────────────────────────────────────────────────────────────
 
@@ -1856,7 +1955,7 @@ class MFATests(TestCase):
 
     def _begin_enrollment(self, user=None, password=PASSWORD):
         """Sign in and confirm the current password to start enrollment."""
-        self.client.force_login(user or self.admin)
+        establish_otp_proof(self.client, user or self.admin)
         return self.client.post(
             reverse('accounts:mfa_setup'), {'password': password})
 
@@ -1892,7 +1991,7 @@ class MFATests(TestCase):
         self.assertIn('/accounts/login/', response.url)
 
     def test_customer_cannot_enroll(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self.assertEqual(
             self.client.get(reverse('accounts:mfa_setup')).status_code, 403)
         self.assertEqual(
@@ -1903,7 +2002,7 @@ class MFATests(TestCase):
 
     @override_settings(MFA_SETUP_SECRET_TIMEOUT_SECONDS=900)
     def test_setup_generates_secret_but_does_not_enable_mfa(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         gate = self.client.get(reverse('accounts:mfa_setup'))
         self.assertEqual(gate.status_code, 200)
         self.assertContains(gate, 'Current password')
@@ -1997,7 +2096,7 @@ class MFATests(TestCase):
     # ── enrollment password confirmation (remediation) ───────────────────────
 
     def test_enrollment_requires_current_password(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.client.get(reverse('accounts:mfa_setup'))
         self.assertNotIn('mfa_setup_secret', self.client.session)
 
@@ -2014,7 +2113,7 @@ class MFATests(TestCase):
         self.assertFalse(StaffMFADevice.objects.exists())
 
     def test_enrollment_password_confirmation_is_rate_limited(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         for _ in range(5):
             self.client.post(
                 reverse('accounts:mfa_setup'), {'password': 'wrong-password'})
@@ -2025,7 +2124,7 @@ class MFATests(TestCase):
         self.assertFalse(StaffMFADevice.objects.exists())
 
     def test_get_cannot_start_enrollment(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         for _ in range(2):
             self.assertEqual(
                 self.client.get(reverse('accounts:mfa_setup')).status_code, 200)
@@ -2036,7 +2135,7 @@ class MFATests(TestCase):
     def test_inactive_user_cannot_enroll(self):
         self.cashier.is_active = False
         self.cashier.save(update_fields=['is_active'])
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         # An inactive account is not authenticated by the middleware, so the
         # request is redirected to login (or rejected with 403) -- never 200.
         self.assertIn(
@@ -2078,7 +2177,7 @@ class MFATests(TestCase):
 
     def test_totp_permits_disable_then_reenroll(self):
         _device, old_secret, _codes = self._enroll()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self._mark_session_verified()
         self.client.post(
             reverse('accounts:mfa_disable'), {'code': self._code(old_secret)})
@@ -2098,7 +2197,7 @@ class MFATests(TestCase):
 
     def test_recovery_code_permits_disable_then_reenroll(self):
         _device, _secret, codes = self._enroll()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self._mark_session_verified()
         response = self.client.post(
             reverse('accounts:mfa_disable'), {'recovery_code': codes[0]})
@@ -2110,94 +2209,88 @@ class MFATests(TestCase):
             self.client.get(reverse('accounts:mfa_setup')).status_code, 200)
         self.assertIn('mfa_setup_secret', self.client.session)
 
-    # ── 7-15: login and admin flows ──────────────────────────────────────────
+    # ── 7-15: Email OTP login and admin flows ────────────────────────────────
 
-    def test_password_alone_does_not_create_session_when_enrolled(self):
-        _device, secret, _codes = self._enroll()
+    def test_enrolled_admin_password_alone_starts_email_otp_not_totp(self):
+        self._enroll()
         response = self._login('mfa_admin')
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.url, self.CHALLENGE_URL)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
         self.assertNotIn('_auth_user_id', self.client.session)
-        self.assertNotIn('mfa_verified', self.client.session)
+        self.assertNotIn('mfa_pending', self.client.session)
 
-    def test_valid_totp_completes_login(self):
-        _device, secret, _codes = self._enroll()
-        self._login('mfa_admin')
-        response = self._challenge(code=self._code(secret))
+    def test_enrolled_admin_email_otp_verifies_and_reaches_dashboard(self):
+        self._enroll()
+        response = login_with_email_otp(
+            self.client, self.admin, password=PASSWORD,
+        )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse('dashboard:index'))
         self.assertIn('_auth_user_id', self.client.session)
-        self.assertTrue(mfa.session_is_verified(self._request_with_session()))
-        self.assertEqual(self.client.get(reverse('dashboard:index')).status_code, 200)
         self.assertNotIn('mfa_pending', self.client.session)
+        self.assertEqual(self.client.get(reverse('dashboard:index')).status_code, 200)
 
-    def test_invalid_totp_is_rejected(self):
-        _device, secret, _codes = self._enroll()
-        self._login('mfa_admin')
-        response = self._challenge(code=self._code(secret, drift=5))
+    def test_invalid_email_otp_is_rejected_for_enrolled_staff(self):
+        self._enroll()
+        response = self._login('mfa_admin')
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        otp = self.capture.last_otp
+        wrong = '000000' if otp != '000000' else '000001'
+        response = self.client.post(
+            '/accounts/email-otp/verify/', {'otp': wrong},
+        )
         self.assertEqual(response.status_code, 400)
         self.assertNotIn('_auth_user_id', self.client.session)
 
-    def test_expired_challenge_is_rejected(self):
-        _device, secret, _codes = self._enroll()
-        self._login('mfa_admin')
-
-        session = self.client.session
-        pending = dict(session['mfa_pending'])
-        pending['issued'] = int(time.time()) - 400   # past the 300 s timeout
-        pending['sig'] = mfa._sign_pending(
-            pending['uid'], pending['nonce'], pending['issued'], pending['mode'])
-        session['mfa_pending'] = pending
-        session.save()
-
-        self.assertEqual(
-            self.client.get(self.CHALLENGE_URL).status_code, 302)  # back to login
-        response = self._challenge(code=self._code(secret))
-        self.assertEqual(response.status_code, 302)
-        self.assertIn('/accounts/login/', response.url)
-        self.assertNotIn('_auth_user_id', self.client.session)
-
-    def test_tampered_pending_challenge_is_rejected(self):
-        _device, secret, _codes = self._enroll(self.cashier)
-        self.client.force_login(self.admin)
-        self.client.logout()
-
-        self._login('mfa_cashier')
-        self.assertIn('mfa_pending', self.client.session)
-        session = self.client.session
-        pending = dict(session['mfa_pending'])
-        pending['uid'] = self.admin.pk          # try to switch identity
-        session['mfa_pending'] = pending
-        session.save()
-
-        response = self._challenge(code=self._code(secret))
+    def test_legacy_totp_challenge_without_pending_is_rejected(self):
+        self._enroll()
+        response = self._challenge(code=self._code('JBSWY3DPEHPK3PXP'))
         self.assertNotIn('_auth_user_id', self.client.session)
         self.assertEqual(response.status_code, 302)
         self.assertIn('/accounts/login/', response.url)
+
+    def test_tampered_legacy_mfa_pending_cannot_authenticate(self):
+        self._enroll(self.cashier)
+        response = self._login('mfa_cashier')
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        session = self.client.session
+        session['mfa_pending'] = {
+            'uid': self.cashier.pk, 'nonce': 'x', 'issued': int(time.time()),
+            'mode': 'app', 'sig': 'tampered',
+        }
+        session.save()
+        response = self._challenge(code='123456')
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertEqual(response.status_code, 302)
 
     def test_customer_login_unchanged(self):
-        response = self._login('mfa_customer')
+        response = login_with_email_otp(
+            self.client, self.customer, password=PASSWORD,
+        )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse('menu:index'))
         self.assertIn('_auth_user_id', self.client.session)
         self.assertNotIn('mfa_pending', self.client.session)
 
     def test_nonstaff_and_unenrolled_cashier_cannot_reach_admin(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/admin/')
         self.assertIn(response.status_code, (302, 403))
         self.assertNotEqual(response.status_code, 200)
 
     def test_safe_next_is_preserved_and_external_next_rejected(self):
-        _device, secret, _codes = self._enroll()
-        self._login('mfa_admin', next_url=reverse('accounts:profile'))
-        response = self._challenge(code=self._code(secret))
+        self._enroll()
+        response = login_with_email_otp(
+            self.client, self.admin, password=PASSWORD,
+            login_url='/accounts/login/?next=/accounts/profile/',
+        )
         self.assertEqual(response.url, reverse('accounts:profile'))
 
         self.client.logout()
-        self._login('mfa_admin', next_url='https://evil.example/steal')
-        # The earlier code is spent (replay protection), so use the next step.
-        response = self._challenge(code=self._code(secret, drift=1))
+        response = login_with_email_otp(
+            self.client, self.admin, password=PASSWORD,
+            login_url='/accounts/login/?next=https://evil.example/steal',
+        )
         self.assertEqual(response.url, reverse('dashboard:index'))
         self.assertNotIn('evil.example', response.url)
 
@@ -2215,100 +2308,112 @@ class MFATests(TestCase):
         self.assertNotIn('mfa_pending', self.client.session)
         self.assertNotIn('_auth_user_id', self.client.session)
 
-    def test_enrolled_admin_login_requires_totp_before_session(self):
-        _device, secret, _codes = self._enroll()
+    def test_enrolled_admin_login_requires_email_otp_before_session(self):
+        self._enroll()
 
         first = self.client.post('/admin/login/', {
             'username': 'mfa_admin', 'password': PASSWORD,
             'next': reverse('admin:index'),
         })
         self.assertEqual(first.status_code, 302)
-        self.assertEqual(first.url, self.CHALLENGE_URL)
+        self.assertEqual(first.url, '/accounts/email-otp/verify/')
         self.assertNotIn('_auth_user_id', self.client.session)
 
-        second = self._challenge(code=self._code(secret))
+        second = self.client.post(
+            '/accounts/email-otp/verify/', {'otp': self.capture.last_otp},
+        )
         self.assertEqual(second.status_code, 302)
         self.assertEqual(second.url, reverse('admin:index'))
         self.assertEqual(self.client.get('/admin/').status_code, 200)
 
-    def test_direct_admin_url_blocked_until_verified(self):
+    def test_direct_admin_url_requires_email_otp_proof(self):
         self._enroll()
-        self.client.force_login(self.admin)     # simulates a pre-MFA session
-        response = self.client.get('/admin/')
+        unproven = Client()
+        unproven.force_login(self.admin)
+        response = unproven.get('/admin/')
         self.assertEqual(response.status_code, 302)
-        self.assertIn(self.CHALLENGE_URL, response.url)
-        self.assertNotEqual(self.client.get('/admin/').status_code, 200)
+        self.assertIn('/admin/login/', response.url)
+        self.assertNotIn('_auth_user_id', unproven.session)
 
-    def test_mfa_session_verification_expires(self):
+        establish_otp_proof(self.client, self.admin)
+        self.assertEqual(self.client.get('/admin/').status_code, 200)
+
+    def test_stale_totp_verification_does_not_override_email_proof(self):
         self._enroll()
-        self.client.force_login(self.admin)
-        self._mark_session_verified(age=13 * 60 * 60)   # past the 12 h limit
+        establish_otp_proof(self.client, self.admin)
+        self._mark_session_verified(age=13 * 60 * 60)
         response = self.client.get(reverse('accounts:profile'))
-        self.assertEqual(response.status_code, 302)
-        self.assertIn(self.CHALLENGE_URL, response.url)
+        self.assertEqual(response.status_code, 200)
 
     @override_settings(MFA_REQUIRE_ADMIN_ENROLLMENT=True)
-    def test_unenrolled_admin_is_sent_to_enrolment_when_required(self):
-        self.client.force_login(self.admin)
+    def test_email_proof_bypasses_admin_enrollment_requirement(self):
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get('/admin/')
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.url, reverse('accounts:mfa_setup'))
+        self.assertEqual(response.status_code, 200)
 
     @override_settings(MFA_REQUIRE_ADMIN_ENROLLMENT=False)
     def test_unenrolled_admin_keeps_existing_access_by_default(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.assertEqual(self.client.get('/admin/').status_code, 200)
 
-    # ── pending-eligibility consistency (remediation) ────────────────────────
+    # ── pending-eligibility and recovery-code tests ──────────────────────────
 
     def _admin_login(self, username, password=PASSWORD):
         return self.client.post('/admin/login/', {
             'username': username, 'password': password,
         }, REMOTE_ADDR='198.51.100.30')
 
-    def test_cashier_with_mfa_is_challenged_on_app_login(self):
-        _device, secret, _codes = self._enroll(self.cashier)
+    def test_cashier_with_mfa_requires_email_otp_on_app_login(self):
+        self._enroll(self.cashier)
         response = self._login('mfa_cashier')
-        self.assertEqual(response.url, self.CHALLENGE_URL)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
         self.assertNotIn('_auth_user_id', self.client.session)
-        completed = self._challenge(code=self._code(secret))
+        completed = self.client.post(
+            '/accounts/email-otp/verify/', {'otp': self.capture.last_otp},
+        )
         self.assertEqual(completed.status_code, 302)
         self.assertIn('_auth_user_id', self.client.session)
 
-    def test_kitchen_staff_with_mfa_is_challenged_on_app_login(self):
+    def test_kitchen_staff_with_mfa_requires_email_otp_on_app_login(self):
         kitchen = _create_user('mfa_kitchen', 'kitchen_staff')
-        _device, secret, _codes = self._enroll(kitchen)
+        self._enroll(kitchen)
         response = self._login('mfa_kitchen')
-        self.assertEqual(response.url, self.CHALLENGE_URL)
-        completed = self._challenge(code=self._code(secret))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        completed = self.client.post(
+            '/accounts/email-otp/verify/', {'otp': self.capture.last_otp},
+        )
         self.assertEqual(completed.status_code, 302)
         self.assertIn('_auth_user_id', self.client.session)
 
-    def test_superuser_with_customer_role_can_complete_admin_mfa(self):
-        # Django Admin eligibility (is_staff/is_superuser) and the pending
-        # challenge must agree; a role-label mismatch must not strand them.
+    def test_superuser_with_customer_role_completes_admin_email_otp(self):
         su = CustomUser.objects.create_superuser(
-            username='mfa_super_customer', password=PASSWORD, role='customer')
-        _device, secret, _codes = self._enroll(su)
+            username='mfa_super_customer', password=PASSWORD, role='customer',
+            email='mfa_super_customer@example.com')
+        self._enroll(su)
 
         first = self._admin_login('mfa_super_customer')
         self.assertEqual(first.status_code, 302)
-        self.assertEqual(first.url, self.CHALLENGE_URL)
+        self.assertEqual(first.url, '/accounts/email-otp/verify/')
         self.assertNotIn('_auth_user_id', self.client.session)
 
-        second = self._challenge(code=self._code(secret))
+        second = self.client.post(
+            '/accounts/email-otp/verify/', {'otp': self.capture.last_otp},
+        )
         self.assertEqual(second.status_code, 302)
         self.assertEqual(second.url, reverse('admin:index'))
         self.assertEqual(self.client.get('/admin/').status_code, 200)
 
-    def test_ordinary_customer_cannot_use_staff_mfa(self):
+    def test_ordinary_customer_cannot_use_staff_otp_login(self):
         response = self._admin_login('mfa_customer')
-        self.assertEqual(response.status_code, 200)   # rejected by admin form
+        self.assertEqual(response.status_code, 200)
         self.assertNotIn('mfa_pending', self.client.session)
         self.assertNotIn('_auth_user_id', self.client.session)
 
-        # Customer login stays password-only.
-        response = self._login('mfa_customer')
+        response = login_with_email_otp(
+            self.client, self.customer, password=PASSWORD,
+        )
         self.assertEqual(response.url, reverse('menu:index'))
         self.assertIn('_auth_user_id', self.client.session)
 
@@ -2316,63 +2421,44 @@ class MFATests(TestCase):
 
     def test_recovery_code_works_once_and_reuse_is_rejected(self):
         _device, _secret, codes = self._enroll()
-        self._login('mfa_admin')
-        response = self._challenge(recovery=codes[0])
-        self.assertEqual(response.status_code, 302)
-        self.assertIn('_auth_user_id', self.client.session)
+        self.assertTrue(mfa.consume_recovery_code(self.admin, codes[0]))
         self.assertEqual(
             MFARecoveryCode.objects.filter(
                 user=self.admin, used_at__isnull=False).count(), 1)
-
-        self.client.logout()
-        self._login('mfa_admin')
-        reuse = self._challenge(recovery=codes[0])
-        self.assertEqual(reuse.status_code, 400)
-        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertFalse(mfa.consume_recovery_code(self.admin, codes[0]))
 
     def test_invalid_recovery_code_is_rejected(self):
-        _device, _secret, _codes = self._enroll()
-        self._login('mfa_admin')
-        response = self._challenge(recovery='AAAA-BBBB-CCCC-DDDD')
-        self.assertEqual(response.status_code, 400)
-        self.assertNotIn('_auth_user_id', self.client.session)
+        self._enroll()
+        self.assertFalse(
+            mfa.consume_recovery_code(self.admin, 'AAAA-BBBB-CCCC-DDDD'))
 
-    def test_recovery_attempts_are_rate_limited(self):
-        _device, secret, codes = self._enroll()
-        self._login('mfa_admin')
-        for _ in range(5):
-            self._challenge(recovery='AAAA-BBBB-CCCC-DDDD')
+    def test_legacy_recovery_login_challenge_needs_email_otp(self):
+        _device, _secret, codes = self._enroll()
+        response = self._login('mfa_admin')
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        self.assertNotIn('_auth_user_id', self.client.session)
         response = self._challenge(recovery=codes[0])
-        self.assertEqual(response.status_code, 429)   # even the valid code waits
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('/accounts/login/', response.url)
         self.assertNotIn('_auth_user_id', self.client.session)
 
     @override_settings(AUTH_IP_FALLBACK='disabled')
     def test_per_user_throttle_active_without_ip_bucket(self):
-        _device, _secret, codes = self._enroll()
-        self._login('mfa_admin')
+        request = RequestFactory().post('/')
+        request.META['REMOTE_ADDR'] = '198.51.100.90'
         for _ in range(5):
-            self._challenge(recovery='AAAA-BBBB-CCCC-DDDD')
-        response = self._challenge(recovery=codes[0])
-        self.assertEqual(response.status_code, 429)
+            mfa.register_failure(request, self.admin)
+        self.assertIsNotNone(mfa.throttle_remaining(request, self.admin))
         self.assertFalse(MFAVerificationAttempt.objects.filter(scope='ip').exists())
 
     @override_settings(AUTH_IP_FALLBACK='disabled')
     def test_shared_remote_addr_does_not_share_lockout_between_users(self):
-        self._enroll(self.admin)
-        _cashier_device, cashier_secret, _cashier_codes = self._enroll(self.cashier)
-        self._login('mfa_admin', ip='198.51.100.90')
+        request = RequestFactory().post('/')
+        request.META['REMOTE_ADDR'] = '198.51.100.90'
         for _ in range(5):
-            self._challenge(recovery='AAAA-BBBB-CCCC-DDDD', ip='198.51.100.90')
-        blocked = self._challenge(recovery='AAAA-BBBB-CCCC-DDDD', ip='198.51.100.90')
-        self.assertEqual(blocked.status_code, 429)
-
-        # A different staff user from the same shared proxy IP is not blocked.
-        self._login('mfa_cashier', ip='198.51.100.90')
-        ok = self._challenge(
-            code=self._code(cashier_secret), ip='198.51.100.90',
-        )
-        self.assertEqual(ok.status_code, 302)
-        self.assertIn('_auth_user_id', self.client.session)
+            mfa.register_failure(request, self.admin)
+        self.assertIsNotNone(mfa.throttle_remaining(request, self.admin))
+        self.assertIsNone(mfa.throttle_remaining(request, self.cashier))
         self.assertFalse(MFAVerificationAttempt.objects.filter(scope='ip').exists())
 
     @override_settings(AUTH_IP_FALLBACK='remote_addr')
@@ -2389,8 +2475,8 @@ class MFATests(TestCase):
         self.assertIsNotNone(mfa.throttle_remaining(request, third))
 
     @override_settings(AUTH_IP_FALLBACK='remote_addr')
-    def test_successful_mfa_clears_only_matching_user_counter(self):
-        _device, secret, _codes = self._enroll()
+    def test_mfa_clear_failures_clears_only_matching_user_counter(self):
+        self._enroll()
         self._enroll(self.cashier)
         now = timezone.now()
         MFAVerificationAttempt.objects.create(
@@ -2404,11 +2490,9 @@ class MFATests(TestCase):
         MFAVerificationAttempt.objects.create(
             scope='ip', value='192.0.2.10', attempts=4, last_attempt_at=now,
         )
-
-        self._login('mfa_admin')
-        response = self._challenge(code=self._code(secret))
-
-        self.assertEqual(response.status_code, 302)
+        request = RequestFactory().post('/')
+        request.META['REMOTE_ADDR'] = '192.0.2.10'
+        mfa.clear_failures(request, self.admin)
         self.assertFalse(MFAVerificationAttempt.objects.filter(
             scope='user', value=str(self.admin.pk)).exists())
         self.assertEqual(MFAVerificationAttempt.objects.get(
@@ -2436,7 +2520,7 @@ class MFATests(TestCase):
 
     def test_disable_requires_recent_verification_and_valid_code(self):
         _device, secret, _codes = self._enroll()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         # No recent verification at all -> redirected to re-verify.
         response = self.client.post(
@@ -2453,7 +2537,7 @@ class MFATests(TestCase):
 
     def test_valid_code_disables_mfa_and_audits(self):
         _device, secret, _codes = self._enroll()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self._mark_session_verified()
 
         response = self.client.post(
@@ -2464,15 +2548,16 @@ class MFATests(TestCase):
         self.assertFalse(MFARecoveryCode.objects.filter(user=self.admin).exists())
         self.assertNotIn('mfa_verified', self.client.session)
         self.assertTrue(AuditLog.objects.filter(action='mfa.disable').exists())
-        # After disabling, login is password-only again.
+        # After disabling, login still uses Email OTP and never TOTP.
         self.client.logout()
         response = self._login('mfa_admin')
         self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
         self.assertNotIn('mfa_pending', self.client.session)
 
     def test_regenerate_recovery_codes_requires_valid_code(self):
         _device, secret, old_codes = self._enroll()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self._mark_session_verified()
 
         self.client.post(
@@ -2492,7 +2577,7 @@ class MFATests(TestCase):
 
     def test_unenrolled_staff_cannot_touch_other_users_mfa(self):
         _device, _secret, codes = self._enroll(self.admin)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self._mark_session_verified(self.cashier)
 
         self.client.post(reverse('accounts:mfa_disable'), {'recovery_code': codes[0]})
@@ -2510,7 +2595,7 @@ class MFATests(TestCase):
 
     def test_audit_entries_never_contain_secrets_or_codes(self):
         _device, secret, codes = self._enroll()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self._mark_session_verified()
         self.client.post(reverse('accounts:mfa_disable'), {'code': self._code(secret)})
 
@@ -2534,24 +2619,19 @@ class MFATests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.assertTrue(StaffMFADevice.objects.filter(user=self.admin).exists())
-        # And the new password still requires MFA at login.
+        # The new password still requires Email OTP, never a TOTP challenge.
         response = self._login('mfa_admin', password='NewStrongPass!2026')
-        self.assertEqual(response.url, self.CHALLENGE_URL)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
         self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertNotIn('mfa_pending', self.client.session)
 
     # ── replay protection ────────────────────────────────────────────────────
 
     def test_totp_code_cannot_be_replayed(self):
-        _device, secret, _codes = self._enroll()
+        device, secret, _codes = self._enroll()
         code = self._code(secret)
-        self._login('mfa_admin')
-        self.assertEqual(self._challenge(code=code).status_code, 302)
-        self.client.logout()
-
-        self._login('mfa_admin')
-        replay = self._challenge(code=code)
-        self.assertEqual(replay.status_code, 400)
-        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertIsNotNone(mfa.verify_device_code(device, code))
+        self.assertIsNone(mfa.verify_device_code(device, code))
 
     def test_totp_newer_step_accepted_and_older_step_rejected(self):
         device, secret, _codes = self._enroll()
@@ -2612,10 +2692,10 @@ class MFATests(TestCase):
 
     def test_management_command_revokes_only_the_target_sessions(self):
         self._enroll(self.admin)
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         target_key = self.client.session.session_key
         other_client = Client()
-        other_client.force_login(self.cashier)
+        establish_otp_proof(other_client, self.cashier)
         other_key = other_client.session.session_key
         self.assertTrue(Session.objects.filter(session_key=target_key).exists())
 

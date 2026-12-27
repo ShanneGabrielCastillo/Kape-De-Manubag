@@ -8,7 +8,7 @@
   <div class="login-card" style="max-width:520px">
     <div class="login-brand">
       <h1>🔐 Two-Factor Authentication</h1>
-      <p>Protect your staff account with an authenticator app</p>
+      <p>Add optional authenticator protection for sensitive security actions</p>
     </div>
 
     {% if error %}
@@ -67,7 +67,8 @@
     </form>
 
     <p style="text-align:center;margin-top:16px;font-size:0.8rem;color:#a0978a">
-      Two-factor authentication is not enabled until you verify a code.
+      This optional authenticator is not enabled until you verify a code.
+      Sign-in always uses a code sent to your registered email.
       <a href="{% url 'accounts:profile' %}" style="color:var(--caramel);font-weight:600">Cancel</a>
     </p>
     {% endif %}

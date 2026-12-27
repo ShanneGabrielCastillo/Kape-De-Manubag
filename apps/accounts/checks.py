@@ -11,6 +11,8 @@ from cryptography.fernet import Fernet
 from django.conf import settings
 from django.core.checks import Error, Tags, Warning, register
 
+from kape_de_manubag import email_transport
+
 KEY_HINT = (
     'Generate one with: python -c "from cryptography.fernet import Fernet; '
     'print(Fernet.generate_key().decode())" and set it in the environment.'
@@ -57,3 +59,36 @@ def mfa_encryption_key_check(app_configs, **kwargs):
             id='accounts.E002',
         )]
     return []
+
+
+@register(Tags.security)
+def resend_email_configuration_check(app_configs, **kwargs):
+    """Require valid Resend settings for production email delivery.
+
+    The app cannot verify the Resend domain/DNS status without provider
+    access, so a correctly formatted sender address is not proof that the
+    domain is verified. This check only rejects missing/malformed/placeholder
+    configuration; provider rejection is handled safely at send time.
+    """
+    if getattr(settings, 'DEBUG', False):
+        return []
+    hints = {
+        'accounts.E003': (
+            'Set RESEND_API_KEY when DEBUG=False. Email OTP sign-in cannot '
+            'work without Resend delivery.'
+        ),
+        'accounts.E004': (
+            'Set DEFAULT_FROM_EMAIL to a valid sender address on a verified '
+            'Resend domain.'
+        ),
+        'accounts.E005': (
+            'Replace the placeholder DEFAULT_FROM_EMAIL with an address on a '
+            'domain verified in Resend.'
+        ),
+    }
+    errors = []
+    for check_id, message in email_transport.configuration_errors():
+        errors.append(Error(
+            message, hint=hints.get(check_id, ''), id=check_id,
+        ))
+    return errors

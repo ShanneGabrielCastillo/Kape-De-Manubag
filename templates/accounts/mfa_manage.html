@@ -14,7 +14,8 @@
     {% if mfa_enabled %}
     <p style="font-size:0.9rem;color:#6b5d4d;line-height:1.6">
       <strong style="color:var(--green-accent)">Enabled.</strong>
-      Sign-in requires a code from your authenticator app.
+      This optional authenticator adds protection to sensitive security actions.
+      Sign-in uses a six-digit code sent to your registered email.
       You have <strong>{{ unused_codes }}</strong> unused recovery code{{ unused_codes|pluralize }}.
     </p>
 
@@ -67,8 +68,9 @@
 
     {% else %}
     <p style="font-size:0.9rem;color:#6b5d4d;line-height:1.6">
-      <strong>Not enabled.</strong> Add an authenticator app to protect this
-      account with a one-time code at sign-in.
+      <strong>Not enabled.</strong> Add an optional authenticator app to protect
+      sensitive security actions. Sign-in uses a six-digit code sent to your
+      registered email.
     </p>
     <a href="{% url 'accounts:mfa_setup' %}" class="btn btn-primary">Set up two-factor authentication</a>
     {% endif %}

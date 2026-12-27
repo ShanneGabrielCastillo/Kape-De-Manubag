@@ -85,23 +85,26 @@ class CreateSuperuserEnvTests(TestCase):
         self.assertIn('env_admin', output)
         self.assertNotIn(password, output)
 
-    def test_email_is_optional(self):
+    def test_email_is_required_for_new_superuser(self):
         password = 'Env-Guard-Str0ng!2026'
 
         with _env(
             DJANGO_SUPERUSER_USERNAME='env_admin_no_email',
             DJANGO_SUPERUSER_PASSWORD=password,
         ):
-            self._run()
+            with self.assertRaises(CommandError):
+                self._run()
 
-        user = CustomUser.objects.get(username='env_admin_no_email')
-        self.assertEqual(user.email, '')
+        self.assertFalse(
+            CustomUser.objects.filter(username='env_admin_no_email').exists(),
+        )
 
     def test_existing_user_is_not_overwritten_or_reset(self):
         existing = CustomUser.objects.create_user(
             username='existing_env_admin',
             password='Existing-Guard!2026',
             role='cashier',
+            email='existing_env_admin@example.com',
         )
         original_password_hash = existing.password
         attempted_password = 'Different-Guard!2026'

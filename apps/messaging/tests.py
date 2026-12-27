@@ -39,6 +39,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import CustomUser, StaffMFADevice
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.accounts.polling import is_poll_request
 from apps.customers.models import CustomerAddress
 from apps.messaging import cursors, notifications, services
@@ -342,7 +343,7 @@ class CustomerPermissionTests(TestCase):
         self.assertEqual(read.status_code, 401)
 
     def test_customer_sees_only_own_conversation_and_messages(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         page = self.client.get(reverse('customer_messages:index'))
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, 'My private message')
@@ -355,7 +356,7 @@ class CustomerPermissionTests(TestCase):
 
     def test_staff_cannot_access_customer_chat(self):
         for user in (_cashier(), _admin(), _kitchen()):
-            self.client.force_login(user)
+            establish_otp_proof(self.client, user)
             page = self.client.get(reverse('customer_messages:index'))
             self.assertEqual(page.status_code, 302)
             self.assertEqual(page.url, reverse('menu:index'))
@@ -370,7 +371,7 @@ class CustomerPermissionTests(TestCase):
 
     def test_deactivated_customer_is_denied(self):
         self.customer.deactivate()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         page = self.client.get(reverse('customer_messages:index'))
         self.assertIn(page.status_code, (302, 401))
         poll = _customer_poll(self.client)
@@ -378,9 +379,9 @@ class CustomerPermissionTests(TestCase):
         self.assertEqual(poll['Cache-Control'], 'no-store')
 
     def test_cross_customer_cursor_is_rejected(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         token = _customer_poll(self.client).json()['cursor']
-        self.client.force_login(self.other)
+        establish_otp_proof(self.client, self.other)
         # `after` from customer A is bound to A's conversation and user id.
         response = self.client.get(
             reverse('customer_messages:api'),
@@ -396,7 +397,7 @@ class CustomerPermissionTests(TestCase):
         self.assertIsNone(self.other_conversation.customer_read_at)
 
     def test_sender_and_ownership_spoofing_is_ignored(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = _post_json(
             self.client,
             reverse('customer_messages:send'),
@@ -422,7 +423,7 @@ class CustomerPermissionTests(TestCase):
 
     def test_no_conversation_is_created_by_page_or_failed_send(self):
         fresh = _customer()
-        self.client.force_login(fresh)
+        establish_otp_proof(self.client, fresh)
         self.client.get(reverse('customer_messages:index'))
         self.assertFalse(Conversation.objects.filter(customer=fresh).exists())
         failed = _send_customer(self.client, '   ')
@@ -431,7 +432,7 @@ class CustomerPermissionTests(TestCase):
 
     def test_empty_state_and_staff_identity(self):
         fresh = _customer()
-        self.client.force_login(fresh)
+        establish_otp_proof(self.client, fresh)
         empty = self.client.get(reverse('customer_messages:index'))
         self.assertContains(
             empty, 'No messages yet. Send a message to the cashier.',
@@ -450,7 +451,7 @@ class CustomerPermissionTests(TestCase):
         staff_reply = _message(
             self.conversation, role='cashier', body='Unread note',
         )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         home = self.client.get(reverse('customers:home'))
         self.assertContains(home, reverse('customer_messages:index'))
         self.assertContains(home, 'Messages')
@@ -494,7 +495,7 @@ class StaffPermissionTests(TestCase):
         self.kitchen = _kitchen()
 
     def test_cashier_can_access_and_reply(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.assertEqual(
             self.client.get(reverse('messaging:inbox')).status_code, 200,
         )
@@ -515,7 +516,7 @@ class StaffPermissionTests(TestCase):
         )
 
     def test_admin_can_access_and_reply_with_admin_role(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.assertEqual(
             self.client.get(reverse('messaging:inbox')).status_code, 200,
         )
@@ -532,7 +533,7 @@ class StaffPermissionTests(TestCase):
             username=f'p5super_{_uid()}', password=PASSWORD, role='cashier',
             email=f'p5super_{_uid()}@example.com',
         )
-        self.client.force_login(superuser)
+        establish_otp_proof(self.client, superuser)
         urls = _staff_conv_urls(self.conversation)
         send = _post_json(self.client, urls['send'], {'body': 'Super reply'})
         self.assertEqual(send.status_code, 200)
@@ -543,7 +544,7 @@ class StaffPermissionTests(TestCase):
         urls = _staff_conv_urls(self.conversation)
         for user in (self.kitchen, self.customer):
             with self.subTest(role=user.role):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 for page_url in (
                     reverse('messaging:inbox'), urls['page'],
                 ):
@@ -574,7 +575,7 @@ class StaffPermissionTests(TestCase):
         self.assertEqual(send.status_code, 401)
 
     def test_staff_pages_do_not_expose_unnecessary_pii(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         for url in (reverse('messaging:inbox'), _staff_conv_urls(self.conversation)['page']):
             response = self.client.get(url)
             self.assertContains(response, 'Maria Santos')
@@ -584,7 +585,7 @@ class StaffPermissionTests(TestCase):
             self.assertNotContains(response, 'Secret Barangay')
 
     def test_inbox_shows_preview_activity_and_unread_count(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('messaging:inbox'))
         self.assertContains(response, 'Maria Santos')
         self.assertContains(response, 'Customer question')
@@ -593,44 +594,39 @@ class StaffPermissionTests(TestCase):
             response, reverse('messaging:conversation', args=[self.conversation.pk]),
         )
 
-    def test_mfa_blocks_staff_pages_and_polling_returns_json(self):
+    def test_email_otp_proof_bypasses_totp_for_staff_pages_and_polling(self):
         StaffMFADevice.objects.create(
             user=self.admin, secret_encrypted='test-secret',
             confirmed_at=timezone.now(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         urls = _staff_conv_urls(self.conversation)
 
         page = self.client.get(reverse('messaging:inbox'))
-        self.assertEqual(page.status_code, 302)
-        self.assertIn('/accounts/mfa/', page.url)
+        self.assertEqual(page.status_code, 200)
 
         unread = self.client.get(
             reverse('messaging:api_unread'),
             HTTP_REFERER='http://testserver/messages/manage/',
             **POLL_HEADERS,
         )
-        self.assertEqual(unread.status_code, 403)
-        self.assertEqual(unread.json()['error'], 'mfa_required')
-        self.assertIn('/accounts/mfa/', unread.json()['redirect'])
+        self.assertEqual(unread.status_code, 200)
 
         api = self.client.get(
             urls['api'], HTTP_REFERER='http://testserver' + urls['page'],
             **POLL_HEADERS,
         )
-        self.assertEqual(api.status_code, 403)
-        self.assertEqual(api.json()['error'], 'mfa_required')
+        self.assertEqual(api.status_code, 200)
 
         send = _post_json(
-            self.client, urls['send'], {'body': 'MFA blocked'},
+            self.client, urls['send'], {'body': 'OTP verified allowed'},
             HTTP_REFERER='http://testserver' + urls['page'],
         )
-        self.assertEqual(send.status_code, 403)
-        self.assertEqual(send.json()['error'], 'mfa_required')
-        self.assertFalse(Message.objects.filter(body='MFA blocked').exists())
+        self.assertEqual(send.status_code, 200)
+        self.assertTrue(Message.objects.filter(body='OTP verified allowed').exists())
 
     def test_admin_sidebar_has_messages_under_orders_and_kitchen_has_none(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(reverse('messaging:inbox'))
         html = response.content.decode()
         self.assertIn(reverse('messaging:inbox'), html)
@@ -645,7 +641,7 @@ class StaffPermissionTests(TestCase):
             html.index('nav-section-title">Menu'),
         )
 
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         kitchen = self.client.get(reverse('kitchen:orders'))
         self.assertNotContains(kitchen, reverse('messaging:inbox'))
         self.assertNotContains(kitchen, 'sidebar-messages-badge')
@@ -671,7 +667,7 @@ class InboxSummaryTests(TestCase):
         )
 
     def test_unread_api_includes_display_name_and_reverse_url_without_pii(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('messaging:api_unread'), **POLL_HEADERS,
         )
@@ -694,7 +690,7 @@ class InboxSummaryTests(TestCase):
         self.assertNotIn('Secret Barangay', serialized)
 
     def test_inbox_template_has_persistent_list_and_empty_state(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('messaging:inbox'))
         html = response.content.decode()
         self.assertIn('data-inbox-list', html)
@@ -763,7 +759,7 @@ class MessageCreationTests(TestCase):
         self.cashier = _cashier()
 
     def test_customer_send_creates_conversation_and_message(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = _send_customer(self.client, '  Hello cashier  ')
         self.assertEqual(response.status_code, 200)
         data = response.json()
@@ -782,7 +778,7 @@ class MessageCreationTests(TestCase):
 
     def test_staff_reply_creates_message(self):
         conversation, _ = services.send_customer_message(self.customer, 'Hi')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('messaging:conversation_send', args=[conversation.pk])
         response = _post_json(self.client, url, {'body': 'Hello customer'})
         self.assertEqual(response.status_code, 200)
@@ -792,7 +788,7 @@ class MessageCreationTests(TestCase):
         self.assertEqual(message.sender_role, Message.ROLE_CASHIER)
 
     def test_empty_whitespace_and_malformed_payloads_rejected(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         for body in ('', '   ', '\n\t'):
             with self.subTest(body=repr(body)):
                 response = _send_customer(self.client, body)
@@ -823,7 +819,7 @@ class MessageCreationTests(TestCase):
         self.assertFalse(Message.objects.exists())
 
     def test_maximum_length_is_enforced(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = _send_customer(self.client, 'a' * 2000)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(Message.objects.get().body), 2000)
@@ -837,14 +833,14 @@ class MessageCreationTests(TestCase):
     def test_get_on_write_endpoints_returns_405(self):
         conversation, _ = services.send_customer_message(self.customer, 'Hi')
         urls = _staff_conv_urls(conversation)
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self.assertEqual(
             self.client.get(reverse('customer_messages:send')).status_code, 405,
         )
         self.assertEqual(
             self.client.get(reverse('customer_messages:read')).status_code, 405,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.assertEqual(self.client.get(urls['send']).status_code, 405)
         self.assertEqual(self.client.get(urls['read']).status_code, 405)
         self.assertEqual(
@@ -855,7 +851,7 @@ class MessageCreationTests(TestCase):
         conversation, _ = services.send_customer_message(self.customer, 'Seed')
         urls = _staff_conv_urls(conversation)
         strict = Client(enforce_csrf_checks=True)
-        strict.force_login(self.customer)
+        establish_otp_proof(strict, self.customer)
         response = strict.post(
             reverse('customer_messages:send'),
             data=json.dumps({'body': 'No CSRF token'}),
@@ -864,7 +860,7 @@ class MessageCreationTests(TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertFalse(Message.objects.filter(body='No CSRF token').exists())
 
-        strict.force_login(self.cashier)
+        establish_otp_proof(strict, self.cashier)
         staff_send = strict.post(
             urls['send'], data=json.dumps({'body': 'No CSRF staff'}),
             content_type='application/json', **XHR_HEADERS,
@@ -891,7 +887,7 @@ class MessageCreationTests(TestCase):
         self.assertFalse(Message.objects.exists())
 
     def test_customer_rate_limit_is_20_per_minute(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         for index in range(20):
             response = _send_customer(self.client, f'message {index}')
             self.assertEqual(response.status_code, 200, f'send {index} failed')
@@ -924,7 +920,7 @@ class MessageCreationTests(TestCase):
 
     def test_model_error_response_does_not_use_audit_log_for_body(self):
         from apps.audit.models import AuditLog
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = _send_customer(self.client, 'Private body text')
         self.assertEqual(response.status_code, 200)
         self.assertFalse(
@@ -1040,7 +1036,7 @@ class UnreadTests(TestCase):
         self.assertEqual(services.unread_count_staff(self.conversation), 1)
 
         # Cashier A acknowledges the customer message.
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('messaging:conversation_read', args=[self.conversation.pk])
         read = _post_json(
             self.client, url,
@@ -1052,7 +1048,7 @@ class UnreadTests(TestCase):
 
         # Cashier B sees the same shared staff read state.
         self.conversation.refresh_from_db()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         api = self.client.get(
             reverse('messaging:conversation_api', args=[self.conversation.pk]),
             **POLL_HEADERS,
@@ -1068,7 +1064,7 @@ class UnreadTests(TestCase):
             self.conversation, sender=self.cashier, role='cashier',
             body='First reply',
         )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         poll = _customer_poll(self.client)
         data = poll.json()
         self.assertEqual(len(data['messages']), 2)
@@ -1119,7 +1115,7 @@ class UnreadTests(TestCase):
             self.conversation, sender=self.cashier, role='cashier',
             body='Unread staff reply',
         )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         data = _customer_poll(self.client).json()
         self.assertIsNotNone(data['cursor'])
         self.assertIsNotNone(data['read_cursor'])
@@ -1133,7 +1129,7 @@ class UnreadTests(TestCase):
         self.assertIsNone(self.conversation.customer_read_at)
 
     def test_read_cursor_cannot_be_used_for_poll_continuation(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         data = _customer_poll(self.client).json()
         response = self.client.get(
             reverse('customer_messages:api'),
@@ -1147,7 +1143,7 @@ class UnreadTests(TestCase):
             self.conversation, sender=self.cashier, role='cashier',
             body='Earlier staff reply',
         )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         send = _send_customer(self.client, 'New customer message')
         self.assertEqual(send.status_code, 200)
         send_data = send.json()
@@ -1168,7 +1164,7 @@ class UnreadTests(TestCase):
         )
 
     def test_poll_read_cursor_only_issued_when_rows_delivered(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         data = _customer_poll(self.client).json()
         self.assertIsNotNone(data['read_cursor'])
         empty = self.client.get(
@@ -1184,7 +1180,7 @@ class UnreadTests(TestCase):
             self.conversation, sender=self.cashier, role='cashier',
             body='Delivered on page',
         )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         page = self.client.get(reverse('customer_messages:index'))
         html = page.content.decode()
         self.assertIn('data-poll-cursor="', html)
@@ -1211,7 +1207,7 @@ class UnreadTests(TestCase):
             body='same-ts second', created_at=when,
         )
         self.assertLess(first.pk, second.pk)
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         cursor_first = cursors.encode_cursor(
             cursors.SCOPE_CUSTOMER, self.conversation.pk,
             self.customer.pk, first.created_at, first.pk,
@@ -1254,7 +1250,7 @@ class UnreadTests(TestCase):
             self.cashier.pk, earlier.created_at, earlier.pk,
             cursors.PURPOSE_READ,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('messaging:conversation_read', args=[self.conversation.pk])
         first = _post_json(
             self.client, url, {'cursor': staff_cursor_later},
@@ -1281,7 +1277,7 @@ class UnreadTests(TestCase):
         other_customer = _customer()
         other_conv = _conversation(other_customer)
         other_msg = _message(other_conv, body='Other')
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         url = reverse('customer_messages:read')
         wrong_audience = cursors.encode_cursor(
             cursors.SCOPE_CUSTOMER, other_conv.pk,
@@ -1299,14 +1295,14 @@ class UnreadTests(TestCase):
     def test_scope_and_viewer_mismatch_are_rejected(self):
         # A staff token for cashier A must not work for customer or cashier B.
         staff_cursor = self._staff_cursor(self.cashier)
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         customer_read = _post_json(
             self.client, reverse('customer_messages:read'),
             {'cursor': staff_cursor},
         )
         self.assertEqual(customer_read.status_code, 400)
 
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         staff_read = _post_json(
             self.client,
             reverse('messaging:conversation_read', args=[self.conversation.pk]),
@@ -1317,7 +1313,7 @@ class UnreadTests(TestCase):
         self.assertIsNone(self.conversation.staff_read_at)
 
     def test_staff_send_cursor_cannot_acknowledge_customer_messages(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('messaging:conversation_send', args=[self.conversation.pk])
         send = _post_json(self.client, url, {'body': 'Staff reply'})
         self.assertEqual(send.status_code, 200)
@@ -1342,7 +1338,7 @@ class UnreadTests(TestCase):
             self.cashier.pk, other_msg.created_at, other_msg.pk,
             cursors.PURPOSE_READ,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = _post_json(
             self.client,
             reverse('messaging:conversation_read', args=[self.conversation.pk]),
@@ -1451,7 +1447,7 @@ class MessagingPollingTests(TestCase):
         )
 
     def test_cursor_filtering_returns_only_newer_messages(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         initial = _customer_poll(self.client).json()
         self.assertEqual(
             [row['body'] for row in initial['messages']],
@@ -1485,7 +1481,7 @@ class MessagingPollingTests(TestCase):
                 self.conversation, sender=self.customer, role='customer',
                 body=f'bulk {index}', created_at=when,
             )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         page1 = _customer_poll(self.client)
         self.assertEqual(page1.status_code, 200)
         data1 = page1.json()
@@ -1524,7 +1520,7 @@ class MessagingPollingTests(TestCase):
             self.customer.pk, first.created_at, first.pk,
             cursors.PURPOSE_POLL,
         )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(
             reverse('customer_messages:api'), {'after': token}, **POLL_HEADERS,
         )
@@ -1532,7 +1528,7 @@ class MessagingPollingTests(TestCase):
         self.assertEqual([row['id'] for row in rows], [second.pk])
 
     def test_polling_error_and_cursor_handling(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         bad = self.client.get(
             reverse('customer_messages:api'),
             {'after': 'not-a-cursor'}, **POLL_HEADERS,
@@ -1542,7 +1538,7 @@ class MessagingPollingTests(TestCase):
         self.assertEqual(bad['Cache-Control'], 'no-store')
 
     def test_expired_idle_session_poll_returns_json_401(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         session = self.client.session
         session['last_activity'] = time.time() - 6 * 60
         session.save()
@@ -1556,14 +1552,14 @@ class MessagingPollingTests(TestCase):
         other = _customer()
         other_conv = _conversation(other)
         _message(other_conv, body='secret other message')
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = _customer_poll(self.client)
         bodies = [row['body'] for row in response.json()['messages']]
         self.assertNotIn('secret other message', bodies)
         self.assertEqual(set(bodies), {'first', 'second'})
 
         # Staff APIs are scoped to the requested conversation.
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         api = self.client.get(
             reverse('messaging:conversation_api', args=[self.conversation.pk]),
             **POLL_HEADERS,
@@ -1574,7 +1570,7 @@ class MessagingPollingTests(TestCase):
         )
 
     def test_cache_control_no_store_on_private_responses(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         page = self.client.get(reverse('customer_messages:index'))
         self.assertEqual(page['Cache-Control'], 'no-store')
         api = _customer_poll(self.client)
@@ -1587,7 +1583,7 @@ class MessagingPollingTests(TestCase):
         self.assertEqual(read['Cache-Control'], 'no-store')
 
         conversation = Conversation.objects.get(customer=self.customer)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         for url in (
             reverse('messaging:inbox'),
             reverse('messaging:conversation', args=[conversation.pk]),
@@ -1651,14 +1647,14 @@ class XssProtectionTests(TestCase):
         )
 
     def test_html_payload_is_escaped_in_customer_and_staff_templates(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         page = self.client.get(reverse('customer_messages:index'))
         html = page.content.decode()
         self.assertIn('&lt;script&gt;alert', html)
         self.assertNotIn('<script>alert("xss")</script>', html)
         self.assertNotIn('<img src=x onerror=', html)
 
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         staff_page = self.client.get(
             reverse('messaging:conversation', args=[self.conversation.pk]),
         )
@@ -1671,7 +1667,7 @@ class XssProtectionTests(TestCase):
         self.assertNotIn('<script>alert("xss")</script>', inbox_html)
 
     def test_api_returns_plain_body_for_textcontent_rendering(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = _customer_poll(self.client)
         self.assertEqual(response['Content-Type'], 'application/json')
         bodies = [row['body'] for row in response.json()['messages']]
@@ -1817,7 +1813,7 @@ class StaffRateLimitTests(TestCase):
 
     @override_settings(CHAT_STAFF_MESSAGE_RATE_LIMIT=3, CHAT_STAFF_MESSAGE_RATE_WINDOW=60)
     def test_view_returns_200_within_limit(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('messaging:conversation_send', args=[self.conversation.pk])
         for index in range(3):
             response = _post_json(self.client, url, {'body': f'msg {index}'})
@@ -1825,7 +1821,7 @@ class StaffRateLimitTests(TestCase):
 
     @override_settings(CHAT_STAFF_MESSAGE_RATE_LIMIT=3, CHAT_STAFF_MESSAGE_RATE_WINDOW=60)
     def test_view_returns_429_when_staff_limit_exceeded(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('messaging:conversation_send', args=[self.conversation.pk])
         for index in range(3):
             _post_json(self.client, url, {'body': f'msg {index}'})
@@ -1840,7 +1836,7 @@ class StaffRateLimitTests(TestCase):
 
     @override_settings(CHAT_STAFF_MESSAGE_RATE_LIMIT=3, CHAT_STAFF_MESSAGE_RATE_WINDOW=60)
     def test_view_429_does_not_expose_internal_details(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('messaging:conversation_send', args=[self.conversation.pk])
         for index in range(3):
             _post_json(self.client, url, {'body': f'msg {index}'})
@@ -1855,7 +1851,7 @@ class StaffRateLimitTests(TestCase):
         """Exhausting the staff limit must not block the customer send view."""
         for index in range(3):
             services.send_staff_message(self.conversation, self.cashier, f's {index}')
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = _send_customer(self.client, 'customer send ok')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()['success'])
@@ -1865,7 +1861,7 @@ class StaffRateLimitTests(TestCase):
         """Smoke-check that the new staff model did not disturb customer limits."""
         # setUp already consumed one slot by sending the opening message, so
         # only 4 more sends are available before the limit of 5 is reached.
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         for index in range(4):
             response = _send_customer(self.client, f'cust {index}')
             self.assertEqual(response.status_code, 200)
@@ -2043,7 +2039,7 @@ class MessagingAuditTests(TestCase):
     def test_staff_read_advancement_is_audited_once(self):
         from apps.audit.models import AuditLog
         token = self._read_cursor(cursors.SCOPE_STAFF, self.cashier)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = self._staff_read_url()
         with self.captureOnCommitCallbacks(execute=True):
             response = _post_json(self.client, url, {'cursor': token})
@@ -2070,7 +2066,7 @@ class MessagingAuditTests(TestCase):
     def test_customer_read_is_never_audited(self):
         from apps.audit.models import AuditLog
         token = self._read_cursor(cursors.SCOPE_CUSTOMER, self.customer)
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         with self.captureOnCommitCallbacks(execute=True):
             response = _post_json(
                 self.client, reverse('customer_messages:read'),
@@ -2123,7 +2119,7 @@ class MessagingAuditTests(TestCase):
                 self.conversation, self.cashier, self.SECRET_BODY,
             )
             token = self._read_cursor(cursors.SCOPE_STAFF, self.cashier)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with self.captureOnCommitCallbacks(execute=True):
             _post_json(self.client, self._staff_read_url(), {'cursor': token})
 
@@ -2312,7 +2308,7 @@ class ConversationLifecyclePermissionTests(TestCase):
         self.urls = _staff_conv_urls(self.conversation)
 
     def test_cashier_can_close_and_reopen(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with self.captureOnCommitCallbacks(execute=True):
             close = _post_json(self.client, self.urls['close'], {})
         self.assertEqual(close.status_code, 200)
@@ -2333,7 +2329,7 @@ class ConversationLifecyclePermissionTests(TestCase):
         self.assertEqual(data['status_version'], 2)
 
     def test_admin_can_close_and_reopen(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         with self.captureOnCommitCallbacks(execute=True):
             close = _post_json(self.client, self.urls['close'], {})
         self.assertEqual(close.status_code, 200)
@@ -2352,7 +2348,7 @@ class ConversationLifecyclePermissionTests(TestCase):
     def test_kitchen_and_customer_cannot_close_or_reopen(self):
         for user in (self.kitchen, self.customer):
             with self.subTest(role=user.role):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 for action in ('close', 'reopen'):
                     response = _post_json(self.client, self.urls[action], {})
                     self.assertEqual(response.status_code, 403)
@@ -2369,7 +2365,7 @@ class ConversationLifecyclePermissionTests(TestCase):
             self.assertEqual(response.json()['error'], 'auth_required')
 
     def test_get_is_rejected_with_405(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         for action in ('close', 'reopen'):
             response = self.client.get(self.urls[action])
             self.assertEqual(response.status_code, 405)
@@ -2377,7 +2373,7 @@ class ConversationLifecyclePermissionTests(TestCase):
 
     def test_csrf_is_required(self):
         strict = Client(enforce_csrf_checks=True)
-        strict.force_login(self.cashier)
+        establish_otp_proof(strict, self.cashier)
         for action in ('close', 'reopen'):
             response = strict.post(
                 self.urls[action], data='{}',
@@ -2388,24 +2384,23 @@ class ConversationLifecyclePermissionTests(TestCase):
         self.assertFalse(self.conversation.is_closed)
         self.assertEqual(ConversationStatusHistory.objects.count(), 0)
 
-    def test_mfa_blocks_close_and_reopen(self):
+    def test_email_otp_proof_bypasses_totp_for_close_and_reopen(self):
         StaffMFADevice.objects.create(
             user=self.admin, secret_encrypted='test-secret',
             confirmed_at=timezone.now(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         for action in ('close', 'reopen'):
             response = _post_json(
                 self.client, self.urls[action], {},
                 HTTP_REFERER='http://testserver' + self.urls['page'],
             )
-            self.assertEqual(response.status_code, 403)
-            self.assertEqual(response.json()['error'], 'mfa_required')
+            self.assertEqual(response.status_code, 200)
         self.conversation.refresh_from_db()
-        self.assertFalse(self.conversation.is_closed)
+        self.assertTrue(ConversationStatusHistory.objects.exists())
 
     def test_unknown_conversation_returns_404(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('messaging:conversation_close', args=[999999])
         response = _post_json(self.client, url, {})
         self.assertEqual(response.status_code, 404)
@@ -2425,7 +2420,7 @@ class ConversationLifecycleTransitionTests(TestCase):
 
     def test_duplicate_close_is_noop_without_extra_records(self):
         from apps.audit.models import AuditLog
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with self.captureOnCommitCallbacks(execute=True):
             first = _post_json(self.client, self.urls['close'], {})
             second = _post_json(self.client, self.urls['close'], {})
@@ -2444,7 +2439,7 @@ class ConversationLifecycleTransitionTests(TestCase):
 
     def test_duplicate_reopen_is_noop_without_extra_records(self):
         from apps.audit.models import AuditLog
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with self.captureOnCommitCallbacks(execute=True):
             _post_json(self.client, self.urls['close'], {})
             first = _post_json(self.client, self.urls['reopen'], {})
@@ -2460,7 +2455,7 @@ class ConversationLifecycleTransitionTests(TestCase):
         )
 
     def test_reopen_on_open_conversation_is_noop(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with self.captureOnCommitCallbacks(execute=True):
             response = _post_json(self.client, self.urls['reopen'], {})
         self.assertEqual(response.status_code, 200)
@@ -2472,7 +2467,7 @@ class ConversationLifecycleTransitionTests(TestCase):
 
     def test_close_and_reopen_audit_events_have_no_pii_or_body(self):
         from apps.audit.models import AuditLog
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         with self.captureOnCommitCallbacks(execute=True):
             _post_json(self.client, self.urls['close'], {})
             _post_json(self.client, self.urls['reopen'], {})
@@ -2511,7 +2506,7 @@ class ConversationLifecycleTransitionTests(TestCase):
         )
         unread_staff_before = services.unread_count_staff(self.conversation)
         unread_customer_before = services.unread_count_customer(self.conversation)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with self.captureOnCommitCallbacks(execute=True):
             _post_json(self.client, self.urls['close'], {})
             _post_json(self.client, self.urls['reopen'], {})
@@ -2557,7 +2552,7 @@ class ConversationLifecycleTransitionTests(TestCase):
             action='messaging.customer_message_sent',
         ).count()
 
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         with self.captureOnCommitCallbacks(execute=True):
             response = _send_customer(self.client, 'Blocked by closure')
         self.assertEqual(response.status_code, 409)
@@ -2623,7 +2618,7 @@ class ConversationLifecycleTransitionTests(TestCase):
             action='messaging.staff_message_sent',
         ).count()
 
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with self.captureOnCommitCallbacks(execute=True):
             response = _post_json(
                 self.client, self.urls['send'], {'body': 'Blocked staff reply'},
@@ -2678,7 +2673,7 @@ class ConversationLifecycleTransitionTests(TestCase):
         audit_before = AuditLog.objects.filter(
             action='messaging.customer_message_sent',
         ).count()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         for body in ('', '   ', 'x' * 2001):
             with self.subTest(body=repr(body)):
                 response = _send_customer(self.client, body)
@@ -2711,7 +2706,7 @@ class ConversationLifecycleTransitionTests(TestCase):
         audit_before = AuditLog.objects.filter(
             action='messaging.staff_message_sent',
         ).count()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         for body in ('', '   ', 'x' * 2001):
             with self.subTest(body=repr(body)):
                 response = _post_json(
@@ -2739,13 +2734,13 @@ class ConversationLifecycleTransitionTests(TestCase):
         )
 
     def test_open_send_invalid_body_still_returns_400(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         for body in ('', '   ', 'x' * 2001):
             with self.subTest(role='customer', body=repr(body)):
                 response = _send_customer(self.client, body)
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json()['error'], 'invalid_message')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         for body in ('', '   ', 'x' * 2001):
             with self.subTest(role='staff', body=repr(body)):
                 response = _post_json(
@@ -2756,22 +2751,22 @@ class ConversationLifecycleTransitionTests(TestCase):
 
     def test_reopen_restores_sending(self):
         services.close_conversation(self.conversation, self.cashier)
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         blocked = _send_customer(self.client, 'Before reopen')
         self.assertEqual(blocked.status_code, 409)
 
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with self.captureOnCommitCallbacks(execute=True):
             reopen = _post_json(self.client, self.urls['reopen'], {})
         self.assertEqual(reopen.status_code, 200)
 
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         allowed = _send_customer(self.client, 'After reopen')
         self.assertEqual(allowed.status_code, 200)
         self.assertTrue(
             self.conversation.messages.filter(body='After reopen').exists()
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         reply = _post_json(
             self.client, self.urls['send'], {'body': 'Staff after reopen'},
         )
@@ -2781,7 +2776,7 @@ class ConversationLifecycleTransitionTests(TestCase):
         )
 
     def test_closed_conversation_still_allows_read_acknowledgements(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         poll = _customer_poll(self.client).json()
         read_cursor = poll['read_cursor']
         services.close_conversation(self.conversation, self.cashier)
@@ -2805,7 +2800,7 @@ class ConversationLifecyclePollingTests(TestCase):
 
     def test_customer_without_conversation_gets_default_open_status(self):
         fresh = _customer()
-        self.client.force_login(fresh)
+        establish_otp_proof(self.client, fresh)
         response = _customer_poll(self.client)
         self.assertEqual(response.status_code, 200)
         data = response.json()
@@ -2815,7 +2810,7 @@ class ConversationLifecyclePollingTests(TestCase):
         self.assertFalse(Conversation.objects.filter(customer=fresh).exists())
 
     def test_customer_poll_returns_status_even_with_no_new_messages(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         initial = _customer_poll(self.client).json()
         services.close_conversation(self.conversation, self.cashier)
         response = self.client.get(
@@ -2830,7 +2825,7 @@ class ConversationLifecyclePollingTests(TestCase):
         self.assertEqual(data['status_version'], 1)
 
     def test_staff_poll_returns_status_even_with_no_new_messages(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         urls = _staff_conv_urls(self.conversation)
         initial = self.client.get(urls['api'], **POLL_HEADERS).json()
         services.close_conversation(self.conversation, self.cashier)
@@ -2848,7 +2843,7 @@ class ConversationLifecyclePollingTests(TestCase):
         other_customer = _customer()
         other_conversation = _conversation(other_customer)
         services.close_conversation(self.conversation, self.cashier)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('messaging:api_unread'), **POLL_HEADERS,
         )
@@ -2862,7 +2857,7 @@ class ConversationLifecyclePollingTests(TestCase):
         self.assertEqual(rows[other_conversation.pk]['status_version'], 0)
 
     def test_customer_page_reflects_open_and_closed_status(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         open_page = self.client.get(reverse('customer_messages:index'))
         open_html = open_page.content.decode()
         self.assertContains(open_page, 'data-chat-status>Open</span>')
@@ -2915,7 +2910,7 @@ class ConversationLifecyclePollingTests(TestCase):
         self.assertNotContains(closed_page, 'Reopen Conversation')
 
     def test_staff_inbox_and_conversation_pages_reflect_status(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         urls = _staff_conv_urls(self.conversation)
         open_inbox = self.client.get(reverse('messaging:inbox'))
         self.assertContains(open_inbox, 'data-conversation-status>Open</span>')
@@ -3280,7 +3275,7 @@ class StaffReplyNotificationTests(TestCase):
         )
 
     def _send_as(self, user, body=None, execute=True):
-        self.client.force_login(user)
+        establish_otp_proof(self.client, user)
         payload = {'body': body if body is not None else self.SECRET_BODY}
         if execute:
             with self.captureOnCommitCallbacks(execute=True):
@@ -3394,7 +3389,7 @@ class StaffReplyNotificationTests(TestCase):
     # B. Customer messages
 
     def test_customer_message_never_creates_notification_or_calls_resend(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         with mock.patch(
             'apps.messaging.notifications._send_via_resend_api',
         ) as send:
@@ -3913,7 +3908,7 @@ class StaffReplyNotificationTests(TestCase):
     def test_customer_reply_after_reopen_does_not_generate_notification(self):
         self._close_conversation()
         self._reopen_conversation()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         with mock.patch('apps.messaging.notifications._send_via_resend_api') as send:
             with self.captureOnCommitCallbacks(execute=True):
                 response = _send_customer(self.client, 'Customer after reopen')
@@ -4471,7 +4466,7 @@ class StaffReplyNotificationReliabilityTests(TestCase):
             'apps.messaging.notifications._requests.request',
             side_effect=_r.exceptions.Timeout('timed out'),
         ), self.assertLogs('apps.messaging.notifications', level='ERROR'):
-            self.client.force_login(self.cashier)
+            establish_otp_proof(self.client, self.cashier)
             with self.captureOnCommitCallbacks(execute=True):
                 response = _post_json(
                     self.client,
@@ -4535,7 +4530,7 @@ class StaffReplyNotificationReliabilityTests(TestCase):
 
     def test_p5_request_json_cannot_override_url(self):
         """The URL is always set server-side; JSON payload cannot inject it."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with mock.patch(
             'apps.messaging.notifications._send_via_resend_api',
             return_value='re_url_inject',
@@ -5093,7 +5088,7 @@ class StaffReplyNotificationTimeoutTests(TestCase):
     def test_timeout_does_not_affect_saved_message(self):
         """When the email times out the staff message must still be in the DB."""
         import requests as _r
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with mock.patch(
             'apps.messaging.notifications._requests.request',
             side_effect=_r.exceptions.Timeout('timed out'),
@@ -5578,7 +5573,7 @@ class StaffReplyNotificationAllowedHostsTests(TestCase):
     def test_production_view_builds_url_server_side(self):
         """The conversation_send view must build the URL with
         request.build_absolute_uri, not accept it from JSON."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         mock_resp = mock.MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_server_url'}

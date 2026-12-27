@@ -142,11 +142,26 @@ its values in logs or tickets.
 | `SECRET_KEY` | Startup fails when `DEBUG=False` and it is missing |
 | `ALLOWED_HOSTS` | Startup fails if missing or set to `*`. It must list the real public hostname/IP **and** `127.0.0.1` (see below). |
 | `CSRF_TRUSTED_ORIGINS` | Required for HTTPS staff logins/forms through the public origin. Each entry must match the confirmed `<PUBLIC_ORIGIN>` exactly, including scheme and any non-standard port. |
-| `MFA_ENCRYPTION_KEY` | Missing or malformed values fail production system checks (`accounts.E001`/`E002`), which blocks `manage.py check`, `migrate`, and therefore the preflight/migration commands. Gunicorn itself does not run system checks. |
+| `MFA_ENCRYPTION_KEY` | Missing or malformed values fail production system checks (`accounts.E001`/`E002`), which blocks `manage.py check`, `migrate`, and therefore the preflight/migration commands. Gunicorn itself does not run system checks. Existing TOTP secrets stay readable, though TOTP is no longer required for login. |
+| `RESEND_API_KEY` | Mandatory shared Resend HTTPS transport for email OTP, password reset, email change, and notifications. Missing values fail production checks (`accounts.E003`) and Compose refuses to start. |
+| `DEFAULT_FROM_EMAIL` | Required sender address on a domain verified in Resend. Missing/invalid/placeholder senders fail production checks (`accounts.E004`/`E005`) and Compose refuses to start. Do not assume domain verification from syntax alone. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Used by Compose to build `DATABASE_URL`; `docker compose up` fails if any is missing. They must match the existing database. |
 
-Optional/occasionally relevant: `GUNICORN_TIMEOUT`, mail, Cloudinary, Resend,
-Gemini, and SMS variables documented in `.env.example`.
+`RESEND_TIMEOUT_SECONDS` is optional and defaults to `15`. Optional IP buckets
+for email OTP use `TRUSTED_CLIENT_IP_HEADER` only after verifying that the
+proxy overwrites that header; arbitrary `X-Forwarded-For`/`Forwarded` headers
+are not trusted and account-level limits still apply without a trusted IP.
+Other optional variables: `GUNICORN_TIMEOUT`, Cloudinary, Gemini, and SMS
+variables documented in `.env.example`.
+
+**Mandatory email OTP cutover:** every role signs in with a six-digit email
+OTP sent through Resend before an authenticated session is created. Existing
+sessions without an email OTP proof are rejected on the next request and must
+sign in again; do not bulk-delete session rows and do not rotate `SECRET_KEY`.
+TOTP devices, encrypted secrets, recovery codes, and migration history are
+retained for management screens, but TOTP is no longer required for login and
+`MFA_REQUIRE_ADMIN_ENROLLMENT` does not block an email-OTP authenticated
+session.
 
 **`ALLOWED_HOSTS` must include `127.0.0.1`.** The Compose healthcheck calls
 `http://127.0.0.1:8000/health/`, and the guide's local checks call
@@ -283,7 +298,9 @@ confirming it.
      python manage.py createsuperuser
    ```
    Alternatively use the documented `create_superuser_env` flow; do not invent
-   credentials in this document.
+   credentials in this document. `DJANGO_SUPERUSER_EMAIL` is required for a new
+   superuser and must be a valid email address; an existing username is skipped
+   idempotently without silently repairing the account.
 
 9. **Start web and verify health**
    ```bash
@@ -910,6 +927,25 @@ not use them when the problem is a data migration from §6.5.
 Restore the media archive only if uploads were lost. Restoring it can
 resurrect files deleted after the snapshot was taken.
 
+### 10.4 Email OTP migration cutover and rollback
+
+Migration `accounts/0013_email_otp` is additive: it adds `auth_version`, the
+retained `EmailOTPChallenge` and `EmailOTPThrottle` tables, and indexes. Existing
+TOTP tables, secrets, recovery codes, and migrations are not changed. Keep the
+previous image tagged before deploying (§10.1). After the new image starts,
+old sessions without an email OTP proof are forced to sign in again through
+email OTP; session rows are not deleted in bulk and `SECRET_KEY` stays
+unchanged. Verify Resend delivery and login for a customer, staff member, and
+Django Admin before announcing cutover.
+
+If an application rollback is required, restore the previous image as in
+§10.1. The additive `auth_version` column and OTP tables are ignored by the
+older image, and TOTP data remains available for it. Do not reverse `0013` or
+restore the database unless an explicitly approved rollback requires it. Keep
+TOTP records and screens retained; do not delete them as part of this change.
+OTP challenge rows older than the 30-day retention period can be removed with
+`python manage.py cleanup_email_otp` after verifying the cutoff.
+
 ---
 
 ## 11. Troubleshooting
@@ -918,6 +954,7 @@ resurrect files deleted after the snapshot was taken.
 |---|---|---|
 | Web container restarts immediately | `SECRET_KEY`, `ALLOWED_HOSTS`, Cloudinary partial configuration, `RENDER=true`, or `DATABASE_URL` misconfigured | Check `docker compose ... logs web`; fix `.env`; never print values |
 | `manage.py check` or `migrate` fails with `accounts.E001`/`E002` | `MFA_ENCRYPTION_KEY` missing or not a valid Fernet key | Set a valid key in `.env`; do not use the SECRET_KEY fallback in production |
+| `manage.py check` or `migrate` fails with `accounts.E003`/`E004`/`E005` | Resend API key missing, `DEFAULT_FROM_EMAIL` invalid, or placeholder sender domain in production | Set a real Resend key and a sender on a domain verified in Resend; never use example.com or console delivery |
 | `curl http://127.0.0.1:7061/health/` returns 400; container unhealthy | `127.0.0.1` missing from `ALLOWED_HOSTS` (the healthcheck sends that Host) | Add `127.0.0.1` to `ALLOWED_HOSTS`; never use `*` |
 | `/health/` returns 200 but a page fails with a missing staticfiles manifest entry | `staticfiles.json` is missing or incomplete even though `STATIC_ROOT` is non-empty | Check the manifest check in §8, `collectstatic` logs, and rerun the page smoke tests |
 | `collectstatic` errors / container exits | `runtime/staticfiles` missing or not writable | Verify host directory permissions (**VERIFY** ownership); do not delete the directory |

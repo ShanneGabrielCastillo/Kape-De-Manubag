@@ -22,8 +22,13 @@ from apps.accounts.forms import (
     CustomerRegistrationForm, REGISTRATION_DUPLICATE_MESSAGE,
 )
 from apps.accounts.models import CustomUser, RegistrationAttempt
+from apps.accounts.otp_test_support import (
+    CapturedEmailTransport, establish_otp_proof, login_with_email_otp,
+    make_user,
+)
 
 PASSWORD = 'kdm-customer-pass-123'
+VERIFY_URL = '/accounts/email-otp/verify/'
 REGISTER_URL = '/accounts/register/'
 CUSTOMER_HOME_URL = '/customers/'
 
@@ -37,9 +42,33 @@ VALID_REGISTRATION = {
 }
 
 
+@override_settings(
+    RESEND_API_KEY='re_test_only',
+    DEFAULT_FROM_EMAIL='Kape De Manubag <noreply@kapedemanubag.com>',
+)
 class CustomerRegistrationTests(TestCase):
-    def test_anonymous_customer_can_register_and_is_logged_in(self):
-        response = self.client.post(REGISTER_URL, VALID_REGISTRATION)
+    def setUp(self):
+        super().setUp()
+        self.capture = CapturedEmailTransport()
+        patcher = mock.patch(
+            'kape_de_manubag.email_transport.send_email',
+            side_effect=self.capture,
+        )
+        self.send_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _register_then_verify(self, data, url=REGISTER_URL):
+        response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, VERIFY_URL)
+        self.assertNotIn(SESSION_KEY, self.client.session)
+        response = self.client.post(
+            VERIFY_URL, {'otp': self.capture.last_otp},
+        )
+        return response
+
+    def test_anonymous_customer_can_register_then_verify_and_logs_in(self):
+        response = self._register_then_verify(VALID_REGISTRATION)
         self.assertRedirects(response, reverse('menu:index'))
         user = CustomUser.objects.get(username='newcustomer')
         self.assertEqual(user.role, 'customer')
@@ -61,7 +90,7 @@ class CustomerRegistrationTests(TestCase):
             'is_active': '',
             'mfa_enabled': 'on',
         }
-        response = self.client.post(REGISTER_URL, data)
+        response = self._register_then_verify(data)
         self.assertRedirects(response, reverse('menu:index'))
         user = CustomUser.objects.get(username='escalator')
         self.assertEqual(user.role, 'customer')
@@ -70,14 +99,15 @@ class CustomerRegistrationTests(TestCase):
         self.assertTrue(user.is_active)
 
     def test_password_is_hashed_and_valid(self):
-        self.client.post(REGISTER_URL, VALID_REGISTRATION)
+        response = self.client.post(REGISTER_URL, VALID_REGISTRATION)
+        self.assertEqual(response.status_code, 302)
         user = CustomUser.objects.get(username='newcustomer')
         self.assertNotEqual(user.password, PASSWORD)
         self.assertTrue(user.password.startswith('pbkdf2_sha256$'))
         self.assertTrue(user.check_password(PASSWORD))
 
     def test_duplicate_username_is_rejected(self):
-        CustomUser.objects.create_user(username='newcustomer', password=PASSWORD)
+        make_user('newcustomer', password=PASSWORD)
         response = self.client.post(REGISTER_URL, VALID_REGISTRATION)
         self.assertEqual(response.status_code, 200)
         self.assertIn('username', response.context['form'].errors)
@@ -178,10 +208,8 @@ class CustomerRegistrationTests(TestCase):
         self.assertContains(response, 'Create Account')
 
     def test_authenticated_user_is_redirected_away_from_registration(self):
-        customer = CustomUser.objects.create_user(
-            username='already', password=PASSWORD, role='customer',
-        )
-        self.client.force_login(customer)
+        customer = make_user('already', password=PASSWORD, role='customer')
+        establish_otp_proof(self.client, customer)
         response = self.client.get(REGISTER_URL)
         self.assertRedirects(response, reverse('menu:index'))
 
@@ -191,8 +219,8 @@ class CustomerRegistrationTests(TestCase):
             'username': 'safe_next',
             'email': 'safe.next@example.com',
         }
-        response = self.client.post(
-            REGISTER_URL + '?next=https://evil.example.com/phish', data,
+        response = self._register_then_verify(
+            data, REGISTER_URL + '?next=https://evil.example.com/phish',
         )
         self.assertRedirects(response, reverse('menu:index'))
 
@@ -413,33 +441,35 @@ class PostgresRegistrationThrottleConcurrencyTests(TransactionTestCase):
         )
 
 
+@override_settings(
+    RESEND_API_KEY='re_test_only',
+    DEFAULT_FROM_EMAIL='Kape De Manubag <noreply@kapedemanubag.com>',
+)
 class CustomerLoginLogoutTests(TestCase):
     def setUp(self):
-        self.customer = CustomUser.objects.create_user(
-            username='customer_login', password=PASSWORD, role='customer',
-        )
+        self.customer = make_user('customer_login', password=PASSWORD, role='customer')
 
     def test_customer_login_redirects_to_menu(self):
-        response = self.client.post(reverse('accounts:login'), {
-            'username': 'customer_login', 'password': PASSWORD,
-        })
+        response = login_with_email_otp(
+            self.client, self.customer, password=PASSWORD,
+        )
         self.assertRedirects(response, reverse('menu:index'))
 
     def test_customer_unsafe_next_falls_back_to_menu(self):
-        response = self.client.post(
-            reverse('accounts:login') + '?next=https://evil.example.com/',
-            {'username': 'customer_login', 'password': PASSWORD},
+        response = login_with_email_otp(
+            self.client, self.customer, password=PASSWORD,
+            login_url=reverse('accounts:login') + '?next=https://evil.example.com/',
         )
         self.assertRedirects(response, reverse('menu:index'))
 
     def test_customer_logout_clears_session(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('accounts:logout'))
         self.assertRedirects(response, reverse('accounts:login'))
         self.assertNotIn(SESSION_KEY, self.client.session)
 
     def test_customer_can_open_customer_home(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(CUSTOMER_HOME_URL)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Customer Account')
@@ -449,7 +479,10 @@ class CustomerPasswordResetTests(TestCase):
     URL = '/accounts/password/reset/'
 
     def setUp(self):
-        patcher = mock.patch('resend.Emails.send')
+        patcher = mock.patch(
+            'kape_de_manubag.email_transport.send_email',
+            return_value='re_test_1',
+        )
         self.send_mock = patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -467,8 +500,7 @@ class CustomerPasswordResetTests(TestCase):
         self.assertEqual(unknown_response.status_code, 302)
         self.assertEqual(customer_response.url, unknown_response.url)
         self.assertEqual(self.send_mock.call_count, 1)
-        self.assertEqual(self.send_mock.call_args.args[0]['to'],
-                         [customer.email])
+        self.assertEqual(self.send_mock.call_args.args[0], customer.email)
 
     def test_active_staff_can_still_request_reset(self):
         staff = CustomUser.objects.create_user(
@@ -509,18 +541,14 @@ class CustomerPasswordResetTests(TestCase):
 
 class CustomerStaffSeparationTests(TestCase):
     def setUp(self):
-        self.customer = CustomUser.objects.create_user(
-            username='sep_customer', password=PASSWORD, role='customer',
-        )
-        self.admin = CustomUser.objects.create_user(
-            username='sep_admin', password=PASSWORD, role='admin',
+        self.customer = make_user('sep_customer', password=PASSWORD, role='customer')
+        self.admin = make_user(
+            'sep_admin', password=PASSWORD, role='admin',
             is_staff=True, is_superuser=True,
         )
-        self.cashier = CustomUser.objects.create_user(
-            username='sep_cashier', password=PASSWORD, role='cashier',
-        )
-        self.kitchen = CustomUser.objects.create_user(
-            username='sep_kitchen', password=PASSWORD, role='kitchen_staff',
+        self.cashier = make_user('sep_cashier', password=PASSWORD, role='cashier')
+        self.kitchen = make_user(
+            'sep_kitchen', password=PASSWORD, role='kitchen_staff',
         )
 
     def test_anonymous_cannot_access_customer_home(self):
@@ -530,13 +558,13 @@ class CustomerStaffSeparationTests(TestCase):
 
     def test_staff_cannot_access_customer_home(self):
         for user in (self.admin, self.cashier, self.kitchen):
-            self.client.force_login(user)
+            establish_otp_proof(self.client, user)
             response = self.client.get(CUSTOMER_HOME_URL)
             self.assertEqual(response.status_code, 302)
             self.assertEqual(response.url, reverse('menu:index'))
 
     def test_customer_cannot_access_staff_areas_or_admin(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         protected_paths = [
             '/dashboard/',
             '/orders/pos/',
@@ -555,12 +583,12 @@ class CustomerStaffSeparationTests(TestCase):
                           msg=f'{path} unexpectedly allowed customer access')
 
     def test_customer_cannot_enroll_in_staff_mfa(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('accounts:mfa_setup'))
         self.assertEqual(response.status_code, 403)
 
     def test_customer_profile_hides_mfa_controls(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('accounts:profile'))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, reverse('accounts:mfa_setup'))
@@ -568,7 +596,7 @@ class CustomerStaffSeparationTests(TestCase):
         self.assertNotContains(response, 'Two-Factor Authentication')
 
     def test_staff_profile_keeps_mfa_controls(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(reverse('accounts:profile'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Two-Factor Authentication')
@@ -579,19 +607,19 @@ class CustomerStaffSeparationTests(TestCase):
         self.assertContains(guest, reverse('accounts:register'))
         self.assertNotContains(guest, 'Staff Login')
 
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         customer = self.client.get(reverse('menu:index'))
         self.assertContains(customer, reverse('customers:home'))
         self.assertContains(customer, reverse('accounts:logout'))
         self.assertNotContains(customer, 'href="/dashboard/"')
         self.assertNotContains(customer, 'Staff Login')
 
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         admin = self.client.get(reverse('menu:index'))
         self.assertContains(admin, 'href="/dashboard/"')
         self.assertNotContains(admin, 'My Account')
 
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         kitchen = self.client.get(reverse('menu:index'))
         self.assertContains(kitchen, reverse('kitchen:orders'))
         self.assertNotContains(kitchen, 'href="/dashboard/"')
@@ -604,11 +632,11 @@ class CustomerStaffSeparationTests(TestCase):
         self.assertNotContains(response, 'Staff Management Portal')
 
     def test_conflicting_staff_flag_cannot_access_customer_home(self):
-        conflicting = CustomUser.objects.create_user(
-            username='conflict_staff_customer', password=PASSWORD,
+        conflicting = make_user(
+            'conflict_staff_customer', password=PASSWORD,
             role='customer', is_staff=True,
         )
-        self.client.force_login(conflicting)
+        establish_otp_proof(self.client, conflicting)
         response = self.client.get(CUSTOMER_HOME_URL)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse('menu:index'))
@@ -616,11 +644,11 @@ class CustomerStaffSeparationTests(TestCase):
         self.assertNotContains(menu, reverse('customers:home'))
 
     def test_superuser_with_customer_role_cannot_access_customer_home(self):
-        conflicting = CustomUser.objects.create_user(
-            username='conflict_super_customer', password=PASSWORD,
+        conflicting = make_user(
+            'conflict_super_customer', password=PASSWORD,
             role='customer', is_staff=True, is_superuser=True,
         )
-        self.client.force_login(conflicting)
+        establish_otp_proof(self.client, conflicting)
         response = self.client.get(CUSTOMER_HOME_URL)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse('menu:index'))
@@ -629,11 +657,11 @@ class CustomerStaffSeparationTests(TestCase):
         self.assertNotContains(menu, reverse('customers:home'))
 
     def test_inactive_customer_cannot_access_customer_home(self):
-        inactive = CustomUser.objects.create_user(
-            username='inactive_home_customer', password=PASSWORD,
+        inactive = make_user(
+            'inactive_home_customer', password=PASSWORD,
             role='customer', is_active=False,
         )
-        self.client.force_login(inactive)
+        establish_otp_proof(self.client, inactive)
         response = self.client.get(CUSTOMER_HOME_URL)
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse('accounts:login'), response.url)

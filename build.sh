@@ -5,6 +5,10 @@ set -o errexit
 pip install --upgrade pip
 pip install -r requirements.txt
 
+# Fail the build early when production configuration checks fail (for example
+# missing or placeholder Resend settings accounts.E003/E004/E005).
+python manage.py check
+
 python manage.py collectstatic --noinput
 python manage.py migrate
 

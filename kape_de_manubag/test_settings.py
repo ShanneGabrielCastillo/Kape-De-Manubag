@@ -57,6 +57,17 @@ from pathlib import Path
 
 from kape_de_manubag.settings import *  # noqa: F401, F403
 
+# Production email configuration checks are real checks (calling them directly
+# returns errors), but the test runner forces DEBUG=False and no real Resend
+# key is configured in CI. Silence those specific IDs only during test runs so
+# tests never attempt live email delivery; normal production settings do not
+# silence them and fail fast on missing/placeholder Resend configuration.
+SILENCED_SYSTEM_CHECKS = [
+    'accounts.E003',
+    'accounts.E004',
+    'accounts.E005',
+]
+
 # ── Cloudinary pin: tests always run on the local filesystem backend ──────
 #
 # The production settings module has already read the developer's .env by the

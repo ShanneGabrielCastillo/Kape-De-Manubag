@@ -1,0 +1,14 @@
+{% autoescape off %}Hello {{ user.first_name|default:user.username }},
+
+Your Kape De Manubag verification code is:
+
+{{ otp }}
+
+This code expires in {{ expires_minutes }} minutes. It can be used only once.
+Resending a new code invalidates this code immediately.
+
+If you did not try to sign in or verify this action, do not share this code.
+You can ignore this message and contact an administrator if you are concerned.
+
+Kape De Manubag
+{% endautoescape %}

@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Verify your email — Kape De Manubag{% endblock %}
+
+{% block body %}
+<div class="login-page">
+  <div class="login-card" style="max-width:460px">
+    <div class="login-brand">
+      <h1>☕ Verify your email</h1>
+      <p>We sent a six-digit verification code to your registered email.</p>
+    </div>
+
+    {% if masked_email %}
+    <p style="text-align:center;font-size:0.9rem;color:#6b5d4d;margin-bottom:14px">
+      Sent to <strong>{{ masked_email }}</strong>
+    </p>
+    {% endif %}
+
+    {% if error %}
+    <div class="alert alert-error" style="margin-bottom:1rem" role="alert">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" autocomplete="off" id="email-otp-form">
+      {% csrf_token %}
+      <div class="form-group">
+        <label class="form-label" for="id_otp">Six-digit verification code</label>
+        <input type="text" name="otp" id="id_otp" class="form-control" required
+               inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+               placeholder="000000" autofocus autocomplete="one-time-code"
+               aria-describedby="otp-expiry">
+        <small id="otp-expiry" style="display:block;color:#a0978a;margin-top:6px">
+          The code expires in {{ expires_minutes }} minutes. Do not share it with anyone.
+        </small>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block btn-lg">Verify</button>
+    </form>
+
+    <div style="border-top:1px solid #eee;margin:18px 0"></div>
+
+    <form method="post" action="{% url 'accounts:email_otp_resend' %}" id="resend-form">
+      {% csrf_token %}
+      <button type="submit" id="resend-button" class="btn btn-outline btn-block"
+              data-cooldown="{{ resend_cooldown_seconds }}"
+              {% if resend_cooldown_seconds %}disabled{% endif %}>
+        {% if resend_cooldown_seconds %}
+        Resend code in <span id="resend-countdown">{{ resend_cooldown_seconds }}</span>s
+        {% else %}
+        Send a new code
+        {% endif %}
+      </button>
+    </form>
+
+    <form method="post" action="{% url 'accounts:email_otp_cancel' %}" style="margin-top:10px">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-outline btn-block">Cancel and return to sign in</button>
+    </form>
+
+    <p style="text-align:center;margin-top:16px;font-size:0.8rem;color:#a0978a">
+      Check your spam folder if you do not see the message.
+    </p>
+  </div>
+</div>
+
+<script>
+(function () {
+  var button = document.getElementById('resend-button');
+  if (!button) return;
+  var remaining = parseInt(button.getAttribute('data-cooldown') || '0', 10);
+  if (!remaining || remaining <= 0) return;
+  var label = button.querySelector('#resend-countdown');
+  var timer = window.setInterval(function () {
+    remaining -= 1;
+    if (remaining <= 0) {
+      window.clearInterval(timer);
+      button.disabled = false;
+      button.textContent = 'Send a new code';
+      return;
+    }
+    if (label) label.textContent = String(remaining);
+    else button.textContent = 'Resend code in ' + remaining + 's';
+  }, 1000);
+})();
+</script>
+{% endblock %}

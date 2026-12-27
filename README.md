@@ -65,9 +65,10 @@ enforced.
 
 On a deployment that provisions the administrator from environment variables,
 run `python manage.py create_superuser_env` with
-`DJANGO_SUPERUSER_USERNAME` and `DJANGO_SUPERUSER_PASSWORD` set (and optionally
-`DJANGO_SUPERUSER_EMAIL`). The command validates the password and skips
-safely if the username already exists; it never resets an existing password.
+`DJANGO_SUPERUSER_USERNAME`, `DJANGO_SUPERUSER_PASSWORD`, and the required
+`DJANGO_SUPERUSER_EMAIL` set. The command validates the password and email
+syntax and skips safely if the username already exists; it never resets an
+existing password.
 
 ## 👥 User Roles
 
@@ -138,6 +139,10 @@ All settings are read from a `.env` file in the project root — copy `.env.exam
 | `SECRET_KEY` | Optional (safe dev-only fallback + startup warning) | **Required** — startup fails if missing |
 | `ALLOWED_HOSTS` | Optional (defaults to `localhost, 127.0.0.1, [::1]`) | **Required** — startup fails if missing or set to `*` |
 | `CSRF_TRUSTED_ORIGINS` | Optional | Set to `https://yourdomain.com` (needed for CSRF on HTTPS) |
+| `RESEND_API_KEY` | Optional for tests | **Required** — Resend HTTPS API key; production system checks fail without it |
+| `DEFAULT_FROM_EMAIL` | Optional | **Required** — sender on a domain verified in Resend; placeholder domains are rejected |
+| `RESEND_TIMEOUT_SECONDS` | `15` | Explicit Resend HTTP timeout in seconds |
+| `TRUSTED_CLIENT_IP_HEADER` | Unset | Optional verified proxy header (for example `CF-Connecting-IP`); arbitrary `X-Forwarded-For`/`Forwarded` headers are ignored |
 
 When `DEBUG=False` (production), the app refuses to start with a clear error message if `SECRET_KEY` or `ALLOWED_HOSTS` is missing, so an insecure configuration can never silently go live. Generate a secret key with:
 
@@ -173,6 +178,28 @@ query strings, and tracking tokens. The explicit `--workers` / `--threads` /
 `--timeout` flags take precedence over the file's defaults, so the Render
 service keeps 2 workers, 2 threads, and a 60 s timeout. Keep the `--config`
 flag in place: without it the hardened access-log format would not apply.
+
+Mandatory email OTP authentication is enabled for every role (customers,
+cashiers, admins, owners, superusers, kitchen staff), customer registration,
+and `/admin/login/`. Password login creates a six-digit email OTP challenge and
+no authenticated session is established until the code is verified. Set
+`RESEND_API_KEY` and `DEFAULT_FROM_EMAIL` in the Render Dashboard for the
+shared Resend HTTPS transport; `DEFAULT_FROM_EMAIL` must use a sender domain
+verified in Resend (never rely on format alone). Missing or invalid settings
+fail production checks (`accounts.E003`–`accounts.E005`). `RESEND_TIMEOUT_SECONDS`
+defaults to 15. Email OTPs are never delivered over SMTP or logged to console.
+
+Existing authenticated sessions from before this release have no email OTP
+proof and are rejected by `EmailOTPProofMiddleware`; users sign in again with
+email OTP. Session rows are not bulk-deleted and `SECRET_KEY` is not rotated.
+Existing TOTP devices, encrypted secrets, recovery codes, and migrations remain
+intact for management screens, but TOTP is no longer required for login and
+`MFA_REQUIRE_ADMIN_ENROLLMENT` does not block an email-OTP session. To roll back
+to the previous image after this additive migration, tag the image before
+deploying (§ Rollback); old rows and TOTP data remain available, but accounts
+created without an email address will still need a valid email before OTP login.
+Retained OTP challenge rows can be cleaned after 30 days with
+`python manage.py cleanup_email_otp`.
 
 Set `MFA_ENCRYPTION_KEY` in the Render Dashboard (service → Environment) as a
 persistent secret, and never commit its value. It must be a valid Fernet key,
@@ -224,9 +251,11 @@ Railway mention was unsupported; use Render or the office Docker procedure.
 ### Environment variables
 See [.env.example](.env.example) for the full variable reference. Production
 requires `DEBUG=False`, `SECRET_KEY`, `ALLOWED_HOSTS`,
-`CSRF_TRUSTED_ORIGINS`, `MFA_ENCRYPTION_KEY`, and the PostgreSQL
-`POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` values described in the
-office guide.
+`CSRF_TRUSTED_ORIGINS`, `MFA_ENCRYPTION_KEY`, `RESEND_API_KEY`,
+`DEFAULT_FROM_EMAIL`, and the PostgreSQL `POSTGRES_DB` / `POSTGRES_USER` /
+`POSTGRES_PASSWORD` values described in the office guide. `RESEND_TIMEOUT_SECONDS`
+defaults to 15. `DJANGO_SUPERUSER_EMAIL` is required when bootstrap creates a
+new superuser.
 
 ## 📱 Menu from Menu Images
 
