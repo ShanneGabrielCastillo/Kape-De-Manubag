@@ -22,6 +22,7 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import InventoryItem
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderItem
@@ -35,6 +36,7 @@ _PASSWORD = 'test-4a-pass'
 def _user(username, role='admin'):
     return CustomUser.objects.create_user(
         username=username, password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -134,7 +136,7 @@ class ProductInventoryTrackingModeFormSecurityTests(TestCase):
 
     def setUp(self):
         self.admin = _user('form_admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = _category('FormCat')
 
     def test_product_edit_form_does_not_include_inventory_tracking_mode(self):
@@ -246,7 +248,7 @@ class Phase4ABehaviorRegressionTests(TestCase):
         # Phase 4A legacy ledger path, so its fixture pins the product to
         # 'legacy' explicitly (the ORM default is now 'ingredient').
         self.admin    = _user('p4a_admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = _category('Reg Cat')
         self.product  = _product(category=self.category, name='Reg Espresso',
                                   stock=50)

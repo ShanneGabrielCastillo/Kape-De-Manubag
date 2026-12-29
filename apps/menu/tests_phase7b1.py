@@ -24,6 +24,7 @@ from django.test import Client, TestCase
 from django.utils import timezone
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.services import get_available_units
 from apps.inventory.models import (
     InventoryItem, PackagingProfile, ProductPackagingRule,
@@ -40,7 +41,8 @@ def _uid():
 
 def _staff():
     return get_user_model().objects.create_user(
-        username=f'p7b1_staff_{_uid()}', password='p7b1-pass', role='admin')
+        username=f'p7b1_staff_{_uid()}', password='p7b1-pass', role='admin',
+        email=unique_email())
 
 
 def _category():
@@ -82,9 +84,10 @@ class ProductFormCreationTests(TestCase):
 
     def setUp(self):
         self.staff = get_user_model().objects.create_user(
-            username=f'p7b1_form_{_uid()}', password='p7b1-pass', role='admin')
+            username=f'p7b1_form_{_uid()}', password='p7b1-pass', role='admin',
+            email=unique_email())
         self.c = Client(HTTP_HOST='testserver')
-        self.c.force_login(self.staff)
+        establish_otp_proof(self.c, self.staff)
         self.category = _category()
 
     def _form_data(self, name):
@@ -130,9 +133,10 @@ class AdminCreationTests(TestCase):
     def setUp(self):
         self.staff = get_user_model().objects.create_user(
             username=f'p7b1_admin_{_uid()}', password='p7b1-pass', role='admin',
+            email=unique_email(),
             is_superuser=True, is_staff=True)
         self.c = Client(HTTP_HOST='testserver')
-        self.c.force_login(self.staff)
+        establish_otp_proof(self.c, self.staff)
         self.category = _category()
 
     def test_admin_add_product_defaults_to_ingredient(self):

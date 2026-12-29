@@ -9,7 +9,7 @@ Messages never include the configured value.
 """
 from cryptography.fernet import Fernet
 from django.conf import settings
-from django.core.checks import Error, Tags, Warning, register
+from django.core.checks import Error, Tags, register
 
 from kape_de_manubag import email_transport
 
@@ -37,16 +37,15 @@ def mfa_encryption_key_check(app_configs, **kwargs):
                 id='accounts.E001',
             )]
         if not settings.DEBUG:
-            return [Warning(
-                'MFA_ENCRYPTION_KEY is not set; authenticator secrets use a '
-                'key derived from SECRET_KEY because '
-                'MFA_ALLOW_SECRET_KEY_FALLBACK is enabled.',
+            return [Error(
+                'MFA_ENCRYPTION_KEY is not set and '
+                'MFA_ALLOW_SECRET_KEY_FALLBACK is enabled in production.',
                 hint=(
                     'Set MFA_ENCRYPTION_KEY for production deployments. The '
                     'SECRET_KEY-derived fallback exists for development and '
                     'tests only. ' + KEY_HINT
                 ),
-                id='accounts.W001',
+                id='accounts.E001',
             )]
         return []
 

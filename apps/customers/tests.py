@@ -18,6 +18,7 @@ from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
 from django.urls import reverse
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.menu.models import Category, Product
 from apps.orders.models import Cart, CartItem, Order
 
@@ -79,7 +80,7 @@ class CustomerProfileTests(TestCase):
         )
 
     def test_customer_profile_uses_customer_navigation_without_staff_sidebar(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('accounts:profile'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'My Profile')
@@ -90,7 +91,7 @@ class CustomerProfileTests(TestCase):
         self.assertNotContains(response, 'Two-Factor Authentication')
 
     def test_customer_can_edit_profile(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.post(reverse('accounts:profile'), {
             'first_name': 'Updated',
             'last_name': 'Name',
@@ -103,7 +104,7 @@ class CustomerProfileTests(TestCase):
         self.assertEqual(self.customer.phone, '09170000000')
 
     def test_customer_cannot_modify_protected_account_fields(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.post(reverse('accounts:profile'), {
             'first_name': 'Juan',
             'last_name': 'Dela Cruz',
@@ -123,7 +124,7 @@ class CustomerProfileTests(TestCase):
         self.assertFalse(self.customer.is_admin_user)
 
     def test_staff_profile_keeps_staff_layout_and_works(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(reverse('accounts:profile'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Staff Accounts')
@@ -145,7 +146,7 @@ class CustomerProfileTests(TestCase):
 class CustomerAddressTests(TestCase):
     def setUp(self):
         self.customer = _customer()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     def test_address_list_empty_state(self):
         response = self.client.get(reverse('customers:address_list'))
@@ -169,7 +170,7 @@ class CustomerAddressTests(TestCase):
             username='blank_name', password=PASSWORD, role='customer',
             first_name='', last_name='', email='blank@example.com',
         )
-        self.client.force_login(blank_name_customer)
+        establish_otp_proof(self.client, blank_name_customer)
         response = self.client.get(reverse('customers:address_add'))
         form = response.context['form']
         self.assertFalse(form.fields['recipient_name'].initial)
@@ -432,7 +433,7 @@ class CustomerAddressAuthorizationTests(TestCase):
                 self.assertIn(reverse('accounts:login'), response.url)
 
     def test_customer_cannot_access_another_customers_address(self):
-        self.client.force_login(self.customer_a)
+        establish_otp_proof(self.client, self.customer_a)
         list_response = self.client.get(reverse('customers:address_list'))
         self.assertNotContains(list_response, 'B Only')
 
@@ -457,7 +458,7 @@ class CustomerAddressAuthorizationTests(TestCase):
             CustomerAddress.objects.filter(user=self.customer_b).count(), 1)
 
     def test_staff_cannot_use_customer_address_management(self):
-        self.client.force_login(self.staff)
+        establish_otp_proof(self.client, self.staff)
         urls = [
             reverse('customers:address_list'),
             reverse('customers:address_add'),
@@ -545,7 +546,7 @@ class GuestCheckoutCompatibilityTests(TestCase):
 
     def test_customer_checkout_needs_no_saved_address(self):
         customer = _customer()
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         self._cart_with_item(self.client)
         response = self.client.post(reverse('orders:checkout'), {
             'customer_name': 'Customer Without Address',
@@ -558,7 +559,7 @@ class GuestCheckoutCompatibilityTests(TestCase):
 
     def test_order_snapshot_is_unchanged_after_address_edit_and_delete(self):
         customer = _customer()
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         self._cart_with_item(self.client)
         response = self.client.post(reverse('orders:checkout'), {
             'customer_name': 'Snapshot Customer',
@@ -614,7 +615,7 @@ class AdditionalCoverageTests(TestCase):
 
     def setUp(self):
         self.customer = _customer()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     # --- label constraint enforced by the database -------------------------
 

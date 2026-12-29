@@ -9,6 +9,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import InventoryLog
 from apps.menu.models import Category, Product
 
@@ -19,8 +20,9 @@ class InventoryLogSearchTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_user(
             username='inv_admin', password=PASSWORD, role='admin',
+            email=unique_email(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.coffee = Product.objects.create(
             category=self.category, name='Iced Coffee', price='60.00',
@@ -128,8 +130,9 @@ class LegacyStockPageRetiredTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_user(
             username='inv_summary', password=PASSWORD, role='admin',
+            email=unique_email(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
 
     def _legacy_product(self, name, stock):
@@ -176,8 +179,9 @@ class RestockRetiredContractTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_user(
             username='restock_input', password=PASSWORD, role='admin',
+            email=unique_email(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.product = Product.objects.create(
             inventory_tracking_mode='legacy',
@@ -243,11 +247,13 @@ class LegacyStockRedirectAccessTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_user(
             username='inv_filter_admin', password=PASSWORD, role='admin',
+            email=unique_email(),
         )
         self.cashier = CustomUser.objects.create_user(
             username='inv_filter_cashier', password=PASSWORD, role='cashier',
+            email=unique_email(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks-flt')
         self.product = Product.objects.create(
             inventory_tracking_mode='legacy',
@@ -264,7 +270,7 @@ class LegacyStockRedirectAccessTests(TestCase):
 
     def test_inventory_list_cashier_can_still_reach_target(self):
         """Cashier role is still authorized — redirect resolves to a 200 page."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:list'), follow=True)
         self.assertEqual(response.status_code, 200)
         # The followed target is the ingredient inventory screen.
@@ -287,8 +293,9 @@ class InventoryLogActionSourceTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_user(
             username='inv_as_admin', password=PASSWORD, role='admin',
+            email=unique_email(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks-as')
         self.coffee = Product.objects.create(
             category=self.category, name='Iced Coffee', price='60.00',
@@ -507,8 +514,9 @@ class RetiredListServesNoAjaxScaffoldingTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_user(
             username='inv_ajax_admin', password='test-pass-1', role='admin',
+            email=unique_email(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks-ajax')
 
     def _followed_html(self, query=None):
@@ -547,8 +555,9 @@ class InventoryLogAjaxTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_user(
             username='invlog_ajax_admin', password='test-pass-1', role='admin',
+            email=unique_email(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks-log-ajax')
         self.coffee = Product.objects.create(
             category=self.category, name='Iced Coffee',
@@ -615,6 +624,7 @@ INGREDIENT_CREATE_URL = reverse('inventory:ingredient_create')
 def _make_user(username, role):
     return CustomUser.objects.create_user(
         username=username, password=_ING_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -637,29 +647,32 @@ class IngredientListAuthTests(TestCase):
 
     def test_admin_can_access(self):
         admin = _make_user('ing_list_admin', 'admin')
-        self.client.force_login(admin)
+        establish_otp_proof(self.client, admin)
         response = self.client.get(INGREDIENT_LIST_URL)
         self.assertEqual(response.status_code, 200)
 
     def test_cashier_can_access(self):
         cashier = _make_user('ing_list_cashier', 'cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         response = self.client.get(INGREDIENT_LIST_URL)
         self.assertEqual(response.status_code, 200)
 
     def test_kitchen_staff_cannot_access(self):
         kitchen = _make_user('ing_list_kitchen', 'kitchen_staff')
-        self.client.force_login(kitchen)
+        establish_otp_proof(self.client, kitchen)
         response = self.client.get(INGREDIENT_LIST_URL)
         # cashier_or_admin_required redirects denied users to menu:index
-        self.assertEqual(response.status_code, 302)
-        self.assertNotIn('/inventory/ingredients', response['Location'])
+        self.assertRedirects(
+            response, reverse('menu:index'), fetch_redirect_response=False,
+        )
 
     def test_customer_cannot_access(self):
         customer = _make_user('ing_list_customer', 'customer')
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         response = self.client.get(INGREDIENT_LIST_URL)
-        self.assertEqual(response.status_code, 302)
+        self.assertRedirects(
+            response, reverse('menu:index'), fetch_redirect_response=False,
+        )
 
     def test_unauthenticated_redirected_to_login(self):
         response = self.client.get(INGREDIENT_LIST_URL)
@@ -676,7 +689,7 @@ class IngredientListRenderTests(TestCase):
 
     def setUp(self):
         self.user = _make_user('ing_render_admin', 'admin')
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
 
     def test_empty_state_rendered(self):
         response = self.client.get(INGREDIENT_LIST_URL)
@@ -781,25 +794,25 @@ class IngredientCreateAuthTests(TestCase):
 
     def test_admin_can_access_form(self):
         admin = _make_user('ing_create_admin', 'admin')
-        self.client.force_login(admin)
+        establish_otp_proof(self.client, admin)
         response = self.client.get(INGREDIENT_CREATE_URL)
         self.assertEqual(response.status_code, 200)
 
     def test_cashier_can_access_form(self):
         cashier = _make_user('ing_create_cashier', 'cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         response = self.client.get(INGREDIENT_CREATE_URL)
         self.assertEqual(response.status_code, 200)
 
     def test_kitchen_staff_cannot_access_form(self):
         kitchen = _make_user('ing_create_kitchen', 'kitchen_staff')
-        self.client.force_login(kitchen)
+        establish_otp_proof(self.client, kitchen)
         response = self.client.get(INGREDIENT_CREATE_URL)
         self.assertEqual(response.status_code, 302)
 
     def test_customer_cannot_access_form(self):
         customer = _make_user('ing_create_customer', 'customer')
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         response = self.client.get(INGREDIENT_CREATE_URL)
         self.assertEqual(response.status_code, 302)
 
@@ -833,14 +846,14 @@ class IngredientCreatePostTests(TestCase):
         return data
 
     def test_admin_can_create_ingredient(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(INGREDIENT_CREATE_URL, self._valid_data())
         self.assertEqual(response.status_code, 302)
         self.assertRedirects(response, INGREDIENT_LIST_URL)
         self.assertEqual(InventoryItem.objects.filter(name='Brown Sugar').count(), 1)
 
     def test_cashier_can_create_ingredient(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(INGREDIENT_CREATE_URL, self._valid_data(
             name='Oat Milk', base_unit='ml',
         ))
@@ -848,12 +861,12 @@ class IngredientCreatePostTests(TestCase):
         self.assertTrue(InventoryItem.objects.filter(name='Oat Milk').exists())
 
     def test_valid_data_creates_exactly_one_item(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.client.post(INGREDIENT_CREATE_URL, self._valid_data(name='Unique Item'))
         self.assertEqual(InventoryItem.objects.filter(name='Unique Item').count(), 1)
 
     def test_item_fields_saved_correctly(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.client.post(INGREDIENT_CREATE_URL, self._valid_data(
             name='Espresso Powder',
             item_type='ingredient',
@@ -869,7 +882,7 @@ class IngredientCreatePostTests(TestCase):
         self.assertTrue(item.is_active)
 
     def test_missing_name_rejected(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(INGREDIENT_CREATE_URL, self._valid_data(name=''))
         self.assertEqual(response.status_code, 200)
         self.assertFalse(InventoryItem.objects.exists())
@@ -877,7 +890,7 @@ class IngredientCreatePostTests(TestCase):
 
     def test_item_type_is_not_a_form_field(self):
         """item_type is pinned server-side, so posting an empty value is irrelevant."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(INGREDIENT_CREATE_URL, self._valid_data(
             name='Pinned Ingredient', item_type='',
         ))
@@ -886,13 +899,13 @@ class IngredientCreatePostTests(TestCase):
         self.assertEqual(item.item_type, 'ingredient')
 
     def test_missing_base_unit_rejected(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(INGREDIENT_CREATE_URL, self._valid_data(base_unit=''))
         self.assertEqual(response.status_code, 200)
         self.assertFalse(InventoryItem.objects.exists())
 
     def test_negative_on_hand_rejected(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(INGREDIENT_CREATE_URL, self._valid_data(
             on_hand_quantity='-1.000',
         ))
@@ -904,7 +917,7 @@ class IngredientCreatePostTests(TestCase):
         InventoryItem.objects.create(
             name='Whole Milk', item_type='ingredient', base_unit='ml',
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(INGREDIENT_CREATE_URL, self._valid_data(
             name='whole milk', base_unit='ml',
         ))
@@ -915,7 +928,7 @@ class IngredientCreatePostTests(TestCase):
 
     def test_packaging_item_cannot_be_created_here(self):
         """Packaging must be created through Packaging Inventory, not here."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(INGREDIENT_CREATE_URL, self._valid_data(
             name='Medium Cup', item_type='packaging', base_unit='pcs',
             on_hand_quantity='200.000',
@@ -925,14 +938,14 @@ class IngredientCreatePostTests(TestCase):
         self.assertContains(response, 'only creates ingredient items')
 
     def test_add_form_does_not_expose_status_field(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(INGREDIENT_CREATE_URL)
         self.assertNotIn('is_active', response.context['form'].fields)
         self.assertNotContains(response, 'name="is_active"')
         self.assertNotContains(response, 'id_is_active')
 
     def test_add_form_removes_specified_helper_texts(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(INGREDIENT_CREATE_URL)
         self.assertEqual(response.status_code, 200)
         text = re.sub(
@@ -963,7 +976,7 @@ class IngredientCreatePostTests(TestCase):
 
     def test_edit_ingredient_helper_text_and_other_forms_unaffected(self):
         item = _make_item('Helper Text Edit Item')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         edit_response = self.client.get(
             reverse('inventory:ingredient_edit', args=[item.pk]),
         )
@@ -994,7 +1007,7 @@ class IngredientCreatePostTests(TestCase):
         )
 
     def test_creation_always_starts_active(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.client.post(INGREDIENT_CREATE_URL, self._valid_data(
             name='Forced Active Ingredient',
         ))
@@ -1010,13 +1023,13 @@ class IngredientCreatePostTests(TestCase):
 
     def test_reserved_quantity_starts_at_zero(self):
         """reserved_quantity is system-managed and must always start at 0."""
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.client.post(INGREDIENT_CREATE_URL, self._valid_data(name='Tea Leaves'))
         item = InventoryItem.objects.get(name='Tea Leaves')
         self.assertEqual(item.reserved_quantity, Decimal('0.000'))
 
     def test_success_message_shown(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(
             INGREDIENT_CREATE_URL, self._valid_data(name='Coconut Milk'),
             follow=True,
@@ -1024,7 +1037,7 @@ class IngredientCreatePostTests(TestCase):
         self.assertContains(response, 'Coconut Milk')
 
     def test_form_redisplayed_on_error(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(INGREDIENT_CREATE_URL, self._valid_data(name=''))
         self.assertContains(response, 'Add Ingredient')
 
@@ -1042,7 +1055,7 @@ class LegacyInventoryRegressionTests(TestCase):
 
     def setUp(self):
         self.admin = _make_user('reg_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Reg Drinks', slug='reg-drinks')
         self.product = Product.objects.create(
             category=self.category,
@@ -1114,6 +1127,7 @@ WASTAGE_URL_NAME = 'inventory:ingredient_wastage'
 def _bb_user(username, role):
     return CustomUser.objects.create_user(
         username=username, password=_BB_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -1142,20 +1156,26 @@ class AdjustmentAuthTests(TestCase):
         return reverse(ADJUST_URL_NAME, kwargs={'pk': self.item.pk})
 
     def test_admin_can_access(self):
-        self.client.force_login(_bb_user('adj_admin', 'admin'))
+        establish_otp_proof(self.client, _bb_user('adj_admin', 'admin'))
         self.assertEqual(self.client.get(self._url()).status_code, 200)
 
     def test_cashier_can_access(self):
-        self.client.force_login(_bb_user('adj_cashier', 'cashier'))
+        establish_otp_proof(self.client, _bb_user('adj_cashier', 'cashier'))
         self.assertEqual(self.client.get(self._url()).status_code, 200)
 
     def test_kitchen_staff_denied(self):
-        self.client.force_login(_bb_user('adj_kitchen', 'kitchen_staff'))
-        self.assertEqual(self.client.get(self._url()).status_code, 302)
+        establish_otp_proof(self.client, _bb_user('adj_kitchen', 'kitchen_staff'))
+        response = self.client.get(self._url())
+        self.assertRedirects(
+            response, reverse('menu:index'), fetch_redirect_response=False,
+        )
 
     def test_customer_denied(self):
-        self.client.force_login(_bb_user('adj_customer', 'customer'))
-        self.assertEqual(self.client.get(self._url()).status_code, 302)
+        establish_otp_proof(self.client, _bb_user('adj_customer', 'customer'))
+        response = self.client.get(self._url())
+        self.assertRedirects(
+            response, reverse('menu:index'), fetch_redirect_response=False,
+        )
 
     def test_unauthenticated_redirected_to_login(self):
         response = self.client.get(self._url())
@@ -1172,7 +1192,7 @@ class AdjustmentPostTests(TestCase):
 
     def setUp(self):
         self.admin = _bb_user('adj_post_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.item = _bb_item(name='Adj Coffee', on_hand=Decimal('1000.000'))
 
     def _url(self):
@@ -1200,7 +1220,7 @@ class AdjustmentPostTests(TestCase):
 
     def test_cashier_can_adjust(self):
         cashier = _bb_user('adj_cash2', 'cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         response = self._valid_post('950.000')
         self.assertRedirects(response, reverse('inventory:ingredient_list'))
         self.item.refresh_from_db()
@@ -1343,19 +1363,19 @@ class WastageAuthTests(TestCase):
         return reverse(WASTAGE_URL_NAME, kwargs={'pk': self.item.pk})
 
     def test_admin_can_access(self):
-        self.client.force_login(_bb_user('wst_admin', 'admin'))
+        establish_otp_proof(self.client, _bb_user('wst_admin', 'admin'))
         self.assertEqual(self.client.get(self._url()).status_code, 200)
 
     def test_cashier_can_access(self):
-        self.client.force_login(_bb_user('wst_cashier', 'cashier'))
+        establish_otp_proof(self.client, _bb_user('wst_cashier', 'cashier'))
         self.assertEqual(self.client.get(self._url()).status_code, 200)
 
     def test_kitchen_staff_denied(self):
-        self.client.force_login(_bb_user('wst_kitchen', 'kitchen_staff'))
+        establish_otp_proof(self.client, _bb_user('wst_kitchen', 'kitchen_staff'))
         self.assertEqual(self.client.get(self._url()).status_code, 302)
 
     def test_customer_denied(self):
-        self.client.force_login(_bb_user('wst_customer', 'customer'))
+        establish_otp_proof(self.client, _bb_user('wst_customer', 'customer'))
         self.assertEqual(self.client.get(self._url()).status_code, 302)
 
     def test_unauthenticated_redirected_to_login(self):
@@ -1373,7 +1393,7 @@ class WastagePostTests(TestCase):
 
     def setUp(self):
         self.admin = _bb_user('wst_post_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         # 1000 g on hand, 200 g reserved → 800 g available
         self.item = _bb_item(
             name='Wst Coffee',
@@ -1399,7 +1419,7 @@ class WastagePostTests(TestCase):
 
     def test_cashier_can_record_wastage(self):
         cashier = _bb_user('wst_cash2', 'cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         response = self._valid_post('50.000')
         self.assertRedirects(response, reverse('inventory:ingredient_list'))
         self.item.refresh_from_db()
@@ -1515,7 +1535,7 @@ class Phase2BBRegressionTests(TestCase):
         self.admin   = _bb_user('bb_reg_admin', 'admin')
         self.cashier = _bb_user('bb_reg_cashier', 'cashier')
         self.item    = _bb_item(name='Reg Ingredient', on_hand=Decimal('500.000'))
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         self.cat = Category.objects.create(name='BB Reg Drinks', slug='bb-reg-drinks')
         self.product = Product.objects.create(
@@ -1608,6 +1628,7 @@ PKG_WASTAGE_URL_NAME = 'inventory:packaging_wastage'
 def _pc_user(username, role):
     return CustomUser.objects.create_user(
         username=username, password=_PC_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -1631,19 +1652,19 @@ class PackagingListAuthTests(TestCase):
     """Role-based access for the packaging inventory list page."""
 
     def test_admin_can_access(self):
-        self.client.force_login(_pc_user('pkg_list_admin', 'admin'))
+        establish_otp_proof(self.client, _pc_user('pkg_list_admin', 'admin'))
         self.assertEqual(self.client.get(PKG_LIST_URL).status_code, 200)
 
     def test_cashier_can_access(self):
-        self.client.force_login(_pc_user('pkg_list_cashier', 'cashier'))
+        establish_otp_proof(self.client, _pc_user('pkg_list_cashier', 'cashier'))
         self.assertEqual(self.client.get(PKG_LIST_URL).status_code, 200)
 
     def test_kitchen_staff_denied(self):
-        self.client.force_login(_pc_user('pkg_list_kitchen', 'kitchen_staff'))
+        establish_otp_proof(self.client, _pc_user('pkg_list_kitchen', 'kitchen_staff'))
         self.assertEqual(self.client.get(PKG_LIST_URL).status_code, 302)
 
     def test_customer_denied(self):
-        self.client.force_login(_pc_user('pkg_list_customer', 'customer'))
+        establish_otp_proof(self.client, _pc_user('pkg_list_customer', 'customer'))
         self.assertEqual(self.client.get(PKG_LIST_URL).status_code, 302)
 
     def test_unauthenticated_redirected_to_login(self):
@@ -1661,7 +1682,7 @@ class PackagingListRenderTests(TestCase):
 
     def setUp(self):
         self.user = _pc_user('pkg_render_admin', 'admin')
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
 
     def test_empty_state_rendered(self):
         response = self.client.get(PKG_LIST_URL)
@@ -1752,19 +1773,19 @@ class PackagingListRenderTests(TestCase):
 
 class PackagingCreateAuthTests(TestCase):
     def test_admin_can_access_form(self):
-        self.client.force_login(_pc_user('pkg_cr_admin', 'admin'))
+        establish_otp_proof(self.client, _pc_user('pkg_cr_admin', 'admin'))
         self.assertEqual(self.client.get(PKG_CREATE_URL).status_code, 200)
 
     def test_cashier_can_access_form(self):
-        self.client.force_login(_pc_user('pkg_cr_cashier', 'cashier'))
+        establish_otp_proof(self.client, _pc_user('pkg_cr_cashier', 'cashier'))
         self.assertEqual(self.client.get(PKG_CREATE_URL).status_code, 200)
 
     def test_kitchen_staff_denied(self):
-        self.client.force_login(_pc_user('pkg_cr_kitchen', 'kitchen_staff'))
+        establish_otp_proof(self.client, _pc_user('pkg_cr_kitchen', 'kitchen_staff'))
         self.assertEqual(self.client.get(PKG_CREATE_URL).status_code, 302)
 
     def test_customer_denied(self):
-        self.client.force_login(_pc_user('pkg_cr_customer', 'customer'))
+        establish_otp_proof(self.client, _pc_user('pkg_cr_customer', 'customer'))
         self.assertEqual(self.client.get(PKG_CREATE_URL).status_code, 302)
 
     def test_unauthenticated_redirected_to_login(self):
@@ -1773,14 +1794,14 @@ class PackagingCreateAuthTests(TestCase):
 
     def test_base_unit_defaults_to_pieces(self):
         """The Add Packaging Item form selects Pieces (pcs) by default."""
-        self.client.force_login(_pc_user('pkg_cr_default', 'admin'))
+        establish_otp_proof(self.client, _pc_user('pkg_cr_default', 'admin'))
         response = self.client.get(PKG_CREATE_URL)
         form = response.context['form']
         self.assertEqual(form['base_unit'].value(), 'pcs')
 
     def test_base_unit_dropdown_is_editable(self):
         """All supported units are offered, so the default can be changed."""
-        self.client.force_login(_pc_user('pkg_cr_units', 'admin'))
+        establish_otp_proof(self.client, _pc_user('pkg_cr_units', 'admin'))
         response = self.client.get(PKG_CREATE_URL)
         self.assertContains(response, '<option value="pcs" selected>')
         self.assertContains(response, '<option value="g">')
@@ -1795,7 +1816,7 @@ class PackagingCreatePostTests(TestCase):
 
     def setUp(self):
         self.admin = _pc_user('pkg_post_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _valid_data(self, **overrides):
         data = {
@@ -1815,7 +1836,7 @@ class PackagingCreatePostTests(TestCase):
 
     def test_cashier_can_create(self):
         cashier = _pc_user('pkg_cash_cr', 'cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         self.client.post(PKG_CREATE_URL, self._valid_data(name='Paper Straw'))
         self.assertTrue(InventoryItem.objects.filter(name='Paper Straw').exists())
 
@@ -1928,19 +1949,19 @@ class PackagingAdjustAuthTests(TestCase):
         return reverse(PKG_ADJUST_URL_NAME, kwargs={'pk': self.item.pk})
 
     def test_admin_can_access(self):
-        self.client.force_login(_pc_user('pkg_adj_admin', 'admin'))
+        establish_otp_proof(self.client, _pc_user('pkg_adj_admin', 'admin'))
         self.assertEqual(self.client.get(self._url()).status_code, 200)
 
     def test_cashier_can_access(self):
-        self.client.force_login(_pc_user('pkg_adj_cashier', 'cashier'))
+        establish_otp_proof(self.client, _pc_user('pkg_adj_cashier', 'cashier'))
         self.assertEqual(self.client.get(self._url()).status_code, 200)
 
     def test_kitchen_staff_denied(self):
-        self.client.force_login(_pc_user('pkg_adj_kitchen', 'kitchen_staff'))
+        establish_otp_proof(self.client, _pc_user('pkg_adj_kitchen', 'kitchen_staff'))
         self.assertEqual(self.client.get(self._url()).status_code, 302)
 
     def test_customer_denied(self):
-        self.client.force_login(_pc_user('pkg_adj_customer', 'customer'))
+        establish_otp_proof(self.client, _pc_user('pkg_adj_customer', 'customer'))
         self.assertEqual(self.client.get(self._url()).status_code, 302)
 
     def test_unauthenticated_redirected_to_login(self):
@@ -1953,7 +1974,7 @@ class PackagingAdjustAuthTests(TestCase):
             name='Sneaky Ingredient', item_type='ingredient', base_unit='g',
             on_hand_quantity=Decimal('100.000'),
         )
-        self.client.force_login(_pc_user('pkg_adj_admin2', 'admin'))
+        establish_otp_proof(self.client, _pc_user('pkg_adj_admin2', 'admin'))
         url = reverse(PKG_ADJUST_URL_NAME, kwargs={'pk': ingredient.pk})
         self.assertEqual(self.client.get(url).status_code, 404)
 
@@ -1966,7 +1987,7 @@ class PackagingAdjustPostTests(TestCase):
 
     def setUp(self):
         self.admin = _pc_user('pkg_adj_post', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.item = _pkg_item('Adj Post Cup', on_hand=Decimal('200.000'))
 
     def _url(self):
@@ -2074,19 +2095,19 @@ class PackagingWastageAuthTests(TestCase):
         return reverse(PKG_WASTAGE_URL_NAME, kwargs={'pk': self.item.pk})
 
     def test_admin_can_access(self):
-        self.client.force_login(_pc_user('pkg_wst_admin', 'admin'))
+        establish_otp_proof(self.client, _pc_user('pkg_wst_admin', 'admin'))
         self.assertEqual(self.client.get(self._url()).status_code, 200)
 
     def test_cashier_can_access(self):
-        self.client.force_login(_pc_user('pkg_wst_cashier', 'cashier'))
+        establish_otp_proof(self.client, _pc_user('pkg_wst_cashier', 'cashier'))
         self.assertEqual(self.client.get(self._url()).status_code, 200)
 
     def test_kitchen_staff_denied(self):
-        self.client.force_login(_pc_user('pkg_wst_kitchen', 'kitchen_staff'))
+        establish_otp_proof(self.client, _pc_user('pkg_wst_kitchen', 'kitchen_staff'))
         self.assertEqual(self.client.get(self._url()).status_code, 302)
 
     def test_customer_denied(self):
-        self.client.force_login(_pc_user('pkg_wst_customer', 'customer'))
+        establish_otp_proof(self.client, _pc_user('pkg_wst_customer', 'customer'))
         self.assertEqual(self.client.get(self._url()).status_code, 302)
 
     def test_unauthenticated_redirected_to_login(self):
@@ -2098,7 +2119,7 @@ class PackagingWastageAuthTests(TestCase):
             name='Sneaky Ing 2', item_type='ingredient', base_unit='g',
             on_hand_quantity=Decimal('100.000'),
         )
-        self.client.force_login(_pc_user('pkg_wst_admin2', 'admin'))
+        establish_otp_proof(self.client, _pc_user('pkg_wst_admin2', 'admin'))
         url = reverse(PKG_WASTAGE_URL_NAME, kwargs={'pk': ingredient.pk})
         self.assertEqual(self.client.get(url).status_code, 404)
 
@@ -2111,7 +2132,7 @@ class PackagingWastagePostTests(TestCase):
 
     def setUp(self):
         self.admin = _pc_user('pkg_wst_post', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         # 200 pcs on hand, 50 pcs reserved → 150 available
         self.item = _pkg_item('Wst Cup', on_hand=Decimal('200.000'),
                               reserved=Decimal('50.000'))
@@ -2195,7 +2216,7 @@ class Phase2BCRegressionTests(TestCase):
 
     def setUp(self):
         self.admin   = _pc_user('pc_reg_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.pkg_item = _pkg_item('Reg Cup', on_hand=Decimal('100.000'))
         self.ing_item = InventoryItem.objects.create(
             name='Reg Coffee', item_type='ingredient', base_unit='g',
@@ -2297,6 +2318,7 @@ _PD_PASSWORD = 'test-pd-pass-1'
 def _pd_user(username, role):
     return CustomUser.objects.create_user(
         username=username, password=_PD_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -2330,7 +2352,7 @@ class IngredientTypeIsolationTests(TestCase):
 
     def setUp(self):
         self.admin = _pd_user('pd_iso_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.ingredient = _pd_ingredient('ISO Coffee')
         self.packaging  = _pd_packaging('ISO Cup')
 
@@ -2439,7 +2461,7 @@ class TypeLockedCreationTests(TestCase):
 
     def setUp(self):
         self.admin = _pd_user('pd_m2_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_ingredient_form_can_create_ingredient(self):
         response = self.client.post(reverse('inventory:ingredient_create'), {
@@ -2531,7 +2553,7 @@ class IntegrationOverviewTests(TestCase):
 
     def setUp(self):
         self.admin = _pd_user('pd_int_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.ingredient = _pd_ingredient('Int Coffee', on_hand=Decimal('300.000'))
         self.packaging  = _pd_packaging('Int Cup', on_hand=Decimal('50.000'))
 
@@ -2624,7 +2646,7 @@ class Phase2BDRegressionTests(TestCase):
 
     def setUp(self):
         self.admin = _pd_user('pd_reg_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.ingredient = _pd_ingredient('Reg Ingredient')
         self.packaging  = _pd_packaging('Reg Cup')
         cat = Category.objects.create(name='PD Reg Cat', slug='pd-reg-cat')
@@ -2698,7 +2720,7 @@ class Phase2BDRegressionTests(TestCase):
     # Cashier access for all Phase 2B routes
     def test_cashier_can_access_all_2b_routes(self):
         cashier = _pd_user('pd_cashier_all', 'cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         routes = [
             reverse('inventory:ingredient_list'),
             reverse('inventory:ingredient_create'),
@@ -2715,7 +2737,7 @@ class Phase2BDRegressionTests(TestCase):
 
     def test_kitchen_staff_denied_all_2b_routes(self):
         kitchen = _pd_user('pd_kitchen_all', 'kitchen_staff')
-        self.client.force_login(kitchen)
+        establish_otp_proof(self.client, kitchen)
         routes = [
             reverse('inventory:ingredient_list'),
             reverse('inventory:ingredient_create'),

@@ -82,6 +82,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     InventoryItem,
     InventoryLog,
@@ -109,7 +110,10 @@ def _uid():
 
 def _cashier(username=None):
     uid = username or f'cashier5b_{_uid()}'
-    return User.objects.create_user(username=uid, password=_PASSWORD, role='cashier')
+    return User.objects.create_user(
+        username=uid, password=_PASSWORD, role='cashier',
+        email=unique_email(),
+    )
 
 
 def _category(name=None):
@@ -313,7 +317,7 @@ class PosLegacyTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.product = _product(mode=Product.INVENTORY_TRACKING_LEGACY, stock=10)
 
     def test_legacy_pos_deducts_stock(self):
@@ -357,7 +361,7 @@ class PosIngredientTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod, self.ing, self.rec, self.rule = _full_ingredient_setup(
             order_type='dine_in',
         )
@@ -391,7 +395,7 @@ class PosMixedTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
     def test_mixed_pos_deducts_only_legacy(self):
         """Mixed POS order: only legacy-tracked product stock deducted."""
@@ -432,7 +436,7 @@ class ActorTests(TestCase):
 
     def test_pos_inventory_log_has_cashier_as_actor(self):
         """InventoryLog.performed_by is the logged-in cashier for POS orders."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         prod = _product(mode=Product.INVENTORY_TRACKING_LEGACY, stock=10)
         _post_pos(self.client, prod, quantity=1)
         log = InventoryLog.objects.get(product=prod, action='sale')
@@ -456,7 +460,7 @@ class PosOrderTypeValidationTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.product = _product(mode=Product.INVENTORY_TRACKING_LEGACY, stock=10)
 
     def test_invalid_order_type_rejected(self):
@@ -549,7 +553,7 @@ class PosRegressionTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.product = _product(mode=Product.INVENTORY_TRACKING_LEGACY, stock=10)
 
     def test_pos_success_json(self):
@@ -597,7 +601,7 @@ class CancellationRegressionTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.product = _product(mode=Product.INVENTORY_TRACKING_LEGACY, stock=10)
 
     def _deducted_order(self, quantity=2):

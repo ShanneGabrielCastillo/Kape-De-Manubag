@@ -61,6 +61,10 @@ services:
       RESEND_API_KEY: "${RESEND_API_KEY:?RESEND_API_KEY is required}"
       DEFAULT_FROM_EMAIL: "${DEFAULT_FROM_EMAIL:?DEFAULT_FROM_EMAIL is required}"
       RESEND_TIMEOUT_SECONDS: "${RESEND_TIMEOUT_SECONDS:-15}"
+      # Production MFA/TOTP secrets require a valid Fernet key. Compose
+      # refuses to start when it is missing; production system checks still
+      # reject a malformed value before Gunicorn starts.
+      MFA_ENCRYPTION_KEY: "${MFA_ENCRYPTION_KEY:?MFA_ENCRYPTION_KEY is required}"
       # PostgreSQL lives on the Compose network under the hostname `db`.
       # The :? form makes `docker compose up` fail loudly when any of the
       # three variables is missing, instead of starting a broken stack.

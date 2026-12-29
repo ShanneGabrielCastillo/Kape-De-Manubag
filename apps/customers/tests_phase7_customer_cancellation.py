@@ -16,6 +16,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.audit.models import AuditLog
 from apps.finance.models import DailyFinance
 from apps.inventory.models import (
@@ -140,7 +141,7 @@ def _post_cancel(client, order, **data):
 class CancellationEligibilityTests(TestCase):
     def setUp(self):
         self.customer = _customer()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     def test_owner_can_cancel_unpaid_awaiting_payment_order(self):
         order = _order(self.customer)
@@ -244,7 +245,7 @@ class CancellationEligibilityTests(TestCase):
         order = _order(self.customer)
         for staff in (_cashier(), _admin()):
             client = Client()
-            client.force_login(staff)
+            establish_otp_proof(client, staff)
             response = _post_cancel(client, order)
             self.assertEqual(response.status_code, 302)
             self.assertEqual(response.url, reverse('menu:index'))
@@ -260,7 +261,7 @@ class CancellationHttpSecurityTests(TestCase):
     def setUp(self):
         self.customer = _customer()
         self.order = _order(self.customer)
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     def test_get_is_rejected(self):
         response = self.client.get(_cancel_url(self.order))
@@ -270,7 +271,7 @@ class CancellationHttpSecurityTests(TestCase):
 
     def test_post_without_csrf_token_is_rejected(self):
         csrf_client = Client(enforce_csrf_checks=True)
-        csrf_client.force_login(self.customer)
+        establish_otp_proof(csrf_client, self.customer)
         response = csrf_client.post(_cancel_url(self.order), {'reason': 'x'})
         self.assertEqual(response.status_code, 403)
         self.order.refresh_from_db()
@@ -325,7 +326,7 @@ class NegotiationGCashCancellationTests(TestCase):
     def setUp(self):
         self.customer = _customer()
         self.cashier = _cashier()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     def _pending_gcash_order(self, **kwargs):
         order = _order(
@@ -357,7 +358,7 @@ class NegotiationGCashCancellationTests(TestCase):
         order = self._pending_gcash_order()
         _post_cancel(self.client, order)
         staff_client = Client()
-        staff_client.force_login(self.cashier)
+        establish_otp_proof(staff_client, self.cashier)
         response = staff_client.post(
             reverse('orders:verify_gcash_payment', args=[order.pk]),
         )
@@ -373,7 +374,7 @@ class NegotiationGCashCancellationTests(TestCase):
         order = self._pending_gcash_order()
         _post_cancel(self.client, order)
         staff_client = Client()
-        staff_client.force_login(self.cashier)
+        establish_otp_proof(staff_client, self.cashier)
         response = staff_client.post(
             reverse('orders:update_status', args=[order.pk]),
             {'status': 'preparing'},
@@ -387,7 +388,7 @@ class NegotiationGCashCancellationTests(TestCase):
         order = self._pending_gcash_order()
         _post_cancel(self.client, order)
         staff_client = Client()
-        staff_client.force_login(self.cashier)
+        establish_otp_proof(staff_client, self.cashier)
         response = staff_client.post(
             reverse('orders:process_payment', args=[order.pk]),
             {'amount_paid': '500', 'payment_method': 'gcash'},
@@ -403,7 +404,7 @@ class NegotiationGCashCancellationTests(TestCase):
         order.total = Decimal('100.00')
         order.save(update_fields=['total'])
         staff_client = Client()
-        staff_client.force_login(self.cashier)
+        establish_otp_proof(staff_client, self.cashier)
         response = staff_client.post(
             reverse('orders:verify_gcash_payment', args=[order.pk]),
         )
@@ -417,7 +418,7 @@ class NegotiationGCashCancellationTests(TestCase):
     def test_rejected_gcash_submission_for_eligible_order_still_works(self):
         order = self._pending_gcash_order()
         staff_client = Client()
-        staff_client.force_login(self.cashier)
+        establish_otp_proof(staff_client, self.cashier)
         response = staff_client.post(
             reverse('orders:reject_gcash_payment', args=[order.pk]),
             {'rejection_note': 'invalid reference'},
@@ -438,7 +439,7 @@ class CustomerCancellationDeliveryTests(TestCase):
     def setUp(self):
         self.customer = _customer()
         self.cashier = _cashier()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     def _approved_quotation(self, order, fee=Decimal('50.00')):
         order.delivery_fee = fee
@@ -515,7 +516,7 @@ class CustomerCancellationDeliveryTests(TestCase):
 class CustomerCancellationReasonTests(TestCase):
     def setUp(self):
         self.customer = _customer()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     def test_cancellation_succeeds_without_reason(self):
         order = _order(self.customer)
@@ -543,7 +544,7 @@ class CustomerCancellationReasonTests(TestCase):
         self.assertNotContains(customer_resp, '<script>alert("xss")</script>')
 
         staff_client = Client()
-        staff_client.force_login(_cashier())
+        establish_otp_proof(staff_client, _cashier())
         staff_resp = staff_client.get(
             reverse('orders:order_detail', args=[order.pk]),
         )
@@ -557,7 +558,7 @@ class CustomerCancellationReasonTests(TestCase):
         _post_cancel(self.client, order, reason='private reason')
         other = _customer()
         other_client = Client()
-        other_client.force_login(other)
+        establish_otp_proof(other_client, other)
         response = other_client.get(
             reverse('customers:order_detail', args=[order.pk]),
         )
@@ -604,7 +605,7 @@ class CustomerCancellationReasonTests(TestCase):
 class CustomerCancellationInventoryTests(TestCase):
     def setUp(self):
         self.customer = _customer()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     def test_legacy_stock_restored_exactly_once_and_disposition_created(self):
         order, item, product = _placed_legacy_order(self.customer, qty=2, stock=10)
@@ -739,7 +740,7 @@ class CustomerCancellationInventoryTests(TestCase):
             self.customer, qty=2, stock=10,
         )
         cashier_client = Client()
-        cashier_client.force_login(_cashier())
+        establish_otp_proof(cashier_client, _cashier())
         response = cashier_client.post(
             reverse('orders:update_status', args=[order.pk]),
             {'status': 'cancelled'},
@@ -762,7 +763,7 @@ class CustomerCancellationInventoryTests(TestCase):
 class CustomerCancellationUiRegressionTests(TestCase):
     def setUp(self):
         self.customer = _customer()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     def test_cancel_action_shown_only_for_eligible_order(self):
         eligible = _order(self.customer)
@@ -805,7 +806,7 @@ class CustomerCancellationUiRegressionTests(TestCase):
         _post_cancel(self.client, order, reason='cust reason')
         other = _customer()
         other_client = Client()
-        other_client.force_login(other)
+        establish_otp_proof(other_client, other)
         list_resp = other_client.get(reverse('customers:order_list'))
         self.assertNotContains(list_resp, order.order_number)
         detail_resp = other_client.get(

@@ -16,6 +16,7 @@ from django.db import connection, connections, transaction
 from django.test import Client, TransactionTestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.audit.models import AuditLog
 from apps.inventory.models import InventoryLog
 from apps.menu.models import Category, Product
@@ -135,7 +136,7 @@ class CustomerCancellationConcurrencyTests(TransactionTestCase):
         clients = []
         for _ in range(2):
             client = Client()
-            client.force_login(self.customer)
+            establish_otp_proof(client, self.customer)
             clients.append(client)
 
         results = self._run_workers([
@@ -170,9 +171,9 @@ class CustomerCancellationConcurrencyTests(TransactionTestCase):
     @_require_postgresql
     def test_concurrent_customer_and_staff_cancel_restore_stock_once(self):
         customer_client = Client()
-        customer_client.force_login(self.customer)
+        establish_otp_proof(customer_client, self.customer)
         staff_client = Client()
-        staff_client.force_login(self.cashier)
+        establish_otp_proof(staff_client, self.cashier)
         customer_url = reverse('customers:order_cancel', args=[self.order.pk])
         staff_url = reverse('orders:update_status', args=[self.order.pk])
 
@@ -221,7 +222,7 @@ class CustomerCancellationConcurrencyTests(TransactionTestCase):
         """
         url = reverse('customers:order_cancel', args=[self.order.pk])
         client = Client()
-        client.force_login(self.customer)
+        establish_otp_proof(client, self.customer)
         waiter_pid = [None]
         ready = threading.Event()
         result = {}

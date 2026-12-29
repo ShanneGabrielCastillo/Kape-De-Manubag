@@ -40,6 +40,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     InventoryItem,
     ProductPackagingRule,
@@ -71,6 +72,7 @@ def _uid():
 def _user(role='admin'):
     return User.objects.create_user(
         username=f'u_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -406,7 +408,7 @@ class RecipeManagementViewTests(TestCase):
     def test_cashier_can_create_revision(self):
         approved = _recipe(self.prod, status=Recipe.STATUS_APPROVED)
         _line(approved, self.ing)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.post(
             reverse('inventory:recipe_revision_create', args=[approved.pk])
@@ -422,7 +424,7 @@ class RecipeManagementViewTests(TestCase):
 
     def test_revision_get_requires_approved_recipe(self):
         draft = _recipe(self.prod)
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(
             reverse('inventory:recipe_revision_create', args=[draft.pk])
         )
@@ -435,7 +437,7 @@ class RecipeManagementViewTests(TestCase):
     def test_admin_can_delete_draft_via_post(self):
         draft = _recipe(self.prod)
         _line(draft, self.ing)
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         response = self.client.post(
             reverse('inventory:recipe_delete', args=[draft.pk])
@@ -445,7 +447,7 @@ class RecipeManagementViewTests(TestCase):
 
     def test_delete_get_only_confirms(self):
         draft = _recipe(self.prod)
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         response = self.client.get(
             reverse('inventory:recipe_delete', args=[draft.pk])
@@ -455,7 +457,7 @@ class RecipeManagementViewTests(TestCase):
 
     def test_cashier_cannot_delete_draft(self):
         draft = _recipe(self.prod)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.post(
             reverse('inventory:recipe_delete', args=[draft.pk])
@@ -467,7 +469,7 @@ class RecipeManagementViewTests(TestCase):
 
     def test_admin_can_archive_legacy_recipe_via_post(self):
         approved = _recipe(self.prod, status=Recipe.STATUS_APPROVED)
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         response = self.client.post(
             reverse('inventory:recipe_archive', args=[approved.pk])
@@ -480,7 +482,7 @@ class RecipeManagementViewTests(TestCase):
 
     def test_cashier_cannot_archive(self):
         approved = _recipe(self.prod, status=Recipe.STATUS_APPROVED)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.client.post(reverse('inventory:recipe_archive', args=[approved.pk]))
         approved.refresh_from_db()
@@ -488,7 +490,7 @@ class RecipeManagementViewTests(TestCase):
 
     def test_archive_get_only_confirms(self):
         approved = _recipe(self.prod, status=Recipe.STATUS_APPROVED)
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         response = self.client.get(
             reverse('inventory:recipe_archive', args=[approved.pk])
@@ -502,7 +504,7 @@ class RecipeManagementViewTests(TestCase):
     def test_cashier_can_edit_ingredient_line(self):
         draft = _recipe(self.prod)
         line = _line(draft, self.ing, '5.000')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.post(
             reverse('inventory:recipe_item_edit', args=[draft.pk, line.pk]),
@@ -517,7 +519,7 @@ class RecipeManagementViewTests(TestCase):
     def test_item_edit_blocked_for_approved_recipe(self):
         approved = _recipe(self.prod, status=Recipe.STATUS_APPROVED)
         line = _line(approved, self.ing)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.get(
             reverse('inventory:recipe_item_edit', args=[approved.pk, line.pk])
@@ -532,7 +534,7 @@ class RecipeManagementViewTests(TestCase):
         draft = _recipe(self.prod)
         approved = _recipe(self.prod, status=Recipe.STATUS_APPROVED, revision=2,
                            size='small')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         response = self.client.get(reverse('inventory:recipe_list'))
         body = response.content.decode()
@@ -547,7 +549,7 @@ class RecipeManagementViewTests(TestCase):
         draft = _recipe(self.prod)
         approved = _recipe(self.prod, status=Recipe.STATUS_APPROVED, revision=2,
                            size='small')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.get(reverse('inventory:recipe_list'))
         self.assertNotContains(
@@ -558,7 +560,7 @@ class RecipeManagementViewTests(TestCase):
         )
 
     def test_kitchen_denied_recipe_list(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(reverse('inventory:recipe_list'))
         self.assertEqual(response.status_code, 302)
 
@@ -577,7 +579,7 @@ class RecipeDetailQuantityDisplayTests(TestCase):
 
     def setUp(self):
         self.admin = _user('admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.product = _product()
         self.ingredient = _ingredient()
         self.recipe = _recipe(self.product, status=Recipe.STATUS_APPROVED,
@@ -704,7 +706,7 @@ class RevisionHistoryDisplayTests(TestCase):
     def setUp(self):
         self.admin   = _user('admin')
         self.cashier = _user('cashier')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.prod = _product()
         self.ing  = _ingredient()
 
@@ -914,7 +916,7 @@ class RevisionHistoryDisplayTests(TestCase):
         """A cashier-role user can see the revision history section."""
         self._retired(1)
         approved = self._approved(revision=2)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self._detail(approved)
         self.assertEqual(response.status_code, 200)
@@ -925,7 +927,7 @@ class RevisionHistoryDisplayTests(TestCase):
         """Approval buttons are only shown to admin users, not cashiers."""
         approved = self._approved(revision=1)
         pending  = self._pending(revision=2)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         html = self._detail(approved).content.decode()
         # The pending revision link appears but no Approve button for cashier.
@@ -947,7 +949,7 @@ class RecipeListRetiredExclusionTests(TestCase):
     def setUp(self):
         self.admin = _user('admin')
         self.cashier = _user('cashier')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.prod = _product()
         self.list_url = reverse('inventory:recipe_list')
 
@@ -1096,7 +1098,7 @@ class RecipeListRetiredExclusionTests(TestCase):
         """Cashier users also see retired revisions excluded by default."""
         retired = self._retired(revision=1)
         approved = self._approved(revision=2)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(self.list_url)
         self.assertEqual(response.status_code, 200)
         pks = [r.pk for r in response.context['recipes']]
@@ -1106,7 +1108,7 @@ class RecipeListRetiredExclusionTests(TestCase):
     def test_cashier_can_access_retired_via_filter(self):
         """Cashier can still reach retired records using the status filter."""
         retired = self._retired(revision=1)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(self.list_url, {'status': 'retired'})
         self.assertIn(retired, response.context['recipes'])
 
@@ -1127,7 +1129,7 @@ class RecipeListStatusFilterTests(TestCase):
 
     def setUp(self):
         self.admin = _user('admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.prod = _product()
         self.list_url = reverse('inventory:recipe_list')
 
@@ -1253,7 +1255,7 @@ class RecipeDetailUITests(TestCase):
     def setUp(self):
         self.admin   = _user('admin')
         self.cashier = _user('cashier')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.prod = _product()
         self.ing  = _ingredient()
 
@@ -1468,7 +1470,7 @@ class NoDuplicateMessagesTests(TestCase):
 
     def setUp(self):
         self.admin = _user('admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.prod = _product()
         self.ing  = _ingredient()
 

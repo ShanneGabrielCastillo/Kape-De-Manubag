@@ -99,6 +99,7 @@ from django.test import TestCase, Client
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     IngredientMovementLog,
     InventoryItem,
@@ -132,7 +133,10 @@ def _uid():
 
 def _user(username=None, role='admin'):
     uid = username or f'u_{_uid()}'
-    return User.objects.create_user(username=uid, password=_PASSWORD, role=role)
+    return User.objects.create_user(
+        username=uid, password=_PASSWORD, role=role,
+        email=unique_email(),
+    )
 
 
 def _category():
@@ -569,14 +573,14 @@ class AuthorizationMixin:
 
     def _login_as(self, role='admin'):
         user = _user(role=role)
-        self.client.force_login(user)
+        establish_otp_proof(self.client, user)
         return user
 
     def assertRequiresStaff(self, url):
         """GET request by kitchen user must be redirected."""
         self.client.logout()
         kitchen = _user(role='kitchen_staff')
-        self.client.force_login(kitchen)
+        establish_otp_proof(self.client, kitchen)
         response = self.client.get(url)
         self.assertIn(response.status_code, [302, 403],
             f'Kitchen staff should be denied {url}')

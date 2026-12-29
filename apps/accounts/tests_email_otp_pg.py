@@ -18,6 +18,7 @@ from unittest import mock, skipUnless
 
 from django.conf import settings
 from django.contrib.auth import SESSION_KEY
+from django.contrib.auth.tokens import default_token_generator
 from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
 from django.db import close_old_connections, connection, connections, transaction
@@ -25,8 +26,10 @@ from django.db.models import Q
 from django.test import Client, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
 
-from apps.accounts import email_otp
+from apps.accounts import auth_service, email_otp
 from apps.accounts.models import (
     CustomUser, EmailOTPChallenge, EmailOTPThrottle,
 )
@@ -38,6 +41,30 @@ OTP_RE = re.compile(r'\b\d{6}\b')
 
 def _is_postgresql():
     return connection.vendor == 'postgresql'
+
+
+def _wait_until_blocked(test_case, holder_pid, waiter_pids, timeout=10):
+    """Poll pg_blocking_pids until every worker waits on the holder row lock."""
+    pending = set(waiter_pids)
+    test_case.assertNotIn(None, pending, 'worker backend pid missing')
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with connection.cursor() as cursor:
+            for pid in list(pending):
+                cursor.execute(
+                    'SELECT %s = ANY(pg_blocking_pids(%s))',
+                    [holder_pid, pid],
+                )
+                row = cursor.fetchone()
+                if row and row[0]:
+                    pending.discard(pid)
+        if not pending:
+            return
+        time.sleep(0.05)
+    test_case.fail(
+        'PostgreSQL workers did not block on the held row lock: '
+        f'{sorted(pending)}'
+    )
 
 
 @override_settings(
@@ -133,28 +160,234 @@ class PostgreSQLOTPConcurrencyTests(TransactionTestCase):
         client.cookies[settings.SESSION_COOKIE_NAME] = session_key
         return client
 
+    def _run_verification_until_post_consume(self, change):
+        client, challenge, otp = self._start_login()
+        session_key = self._session_cookie(client)
+        pending_data = dict(client.session[email_otp.SESSION_PENDING])
+        verify_url = reverse('accounts:email_otp_verify')
+        old_version = self.user.auth_version
+        reached = threading.Event()
+        release = threading.Event()
+        original_login = auth_service._login_after_otp
+        result = {}
+        errors = []
+
+        def gated_login(request, user):
+            reached.set()
+            if not release.wait(timeout=15):
+                raise RuntimeError('verification was not released')
+            return original_login(request, user)
+
+        def worker():
+            close_old_connections()
+            try:
+                local = self._client_with_session(session_key)
+                response = local.post(verify_url, {'otp': otp})
+                cookie = local.cookies.get(settings.SESSION_COOKIE_NAME)
+                result.update({
+                    'status': response.status_code,
+                    'session_key': cookie.value if cookie else None,
+                    'authenticated': SESSION_KEY in local.session,
+                    'proof': local.session.get(email_otp.SESSION_PROOF),
+                })
+            except Exception as exc:
+                errors.append(repr(exc))
+            finally:
+                connections.close_all()
+
+        with mock.patch.object(auth_service, '_login_after_otp', gated_login):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            try:
+                self.assertTrue(
+                    reached.wait(timeout=15),
+                    'Verification did not reach the post-consume point',
+                )
+                self.assertTrue(
+                    thread.is_alive(),
+                    'Verification finished before the lifecycle change',
+                )
+                challenge.refresh_from_db()
+                self.assertIsNotNone(challenge.consumed_at)
+                self.assertIsNone(challenge.invalidated_at)
+                change()
+            finally:
+                release.set()
+                thread.join(timeout=30)
+        self.assertFalse(thread.is_alive(), 'verification worker timed out')
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            result.get('status'), 302,
+            'verification did not return a login redirect',
+        )
+        self.assertTrue(
+            result.get('authenticated'),
+            'verification did not establish a session',
+        )
+        self.assertIsNotNone(result.get('session_key'))
+        proof = result.get('proof')
+        self.assertIsNotNone(proof)
+        self.assertEqual(proof['uid'], self.user.pk)
+        self.assertEqual(proof['auth_version'], old_version)
+
+        # The account changed while the request was paused, so the issued
+        # proof must fail on the next protected request.
+        fresh = self._client_with_session(result['session_key'])
+        protected = fresh.get('/accounts/profile/')
+        self.assertEqual(protected.status_code, 302)
+        self.assertNotIn(SESSION_KEY, fresh.session)
+        self.assertNotIn(email_otp.SESSION_PROOF, fresh.session)
+
+        # Replaying the original pending context cannot reuse the consumed OTP.
+        replay = Client()
+        replay.raise_request_exception = False
+        replay_session = replay.session
+        replay_session[email_otp.SESSION_PENDING] = pending_data
+        replay_session.save()
+        replay_response = replay.post(verify_url, {'otp': otp})
+        self.assertEqual(replay_response.status_code, 400)
+        self.assertNotIn(SESSION_KEY, replay.session)
+        self.assertNotIn(email_otp.SESSION_PROOF, replay.session)
+        challenge.refresh_from_db()
+        self.assertIsNotNone(challenge.consumed_at)
+        return challenge, old_version
+
     def test_two_concurrent_verifications_allow_exactly_one_success(self):
         client, _challenge, otp = self._start_login()
         session_key = self._session_cookie(client)
         verify_url = reverse('accounts:email_otp_verify')
+        challenge = EmailOTPChallenge.objects.get(
+            user=self.user, purpose='login',
+        )
+        pending_data = dict(client.session[email_otp.SESSION_PENDING])
+        old_version = self.user.auth_version
+        results = [None, None]
+        errors = []
+        results_lock = threading.Lock()
+        start = threading.Barrier(3)
+        pids = [None, None]
 
-        def attempt():
-            local = self._client_with_session(session_key)
-            response = local.post(verify_url, {'otp': otp})
-            return response.status_code, response.get('Location', '')
+        def attempt(index):
+            close_old_connections()
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute('SELECT pg_backend_pid()')
+                    pids[index] = cursor.fetchone()[0]
+                start.wait(timeout=10)
+                local = self._client_with_session(session_key)
+                response = local.post(verify_url, {'otp': otp})
+                cookie = local.cookies.get(settings.SESSION_COOKIE_NAME)
+                with results_lock:
+                    results[index] = {
+                        'status': response.status_code,
+                        'location': response.get('Location', ''),
+                        'session_key': cookie.value if cookie else None,
+                        'authenticated': SESSION_KEY in local.session,
+                        'proof': local.session.get(email_otp.SESSION_PROOF),
+                    }
+            except Exception as exc:
+                with results_lock:
+                    errors.append((index, repr(exc)))
+                try:
+                    start.abort()
+                except Exception:
+                    pass
+            finally:
+                connections.close_all()
 
-        results = self._run_concurrently([attempt, attempt])
-        statuses = sorted(status for status, _loc in results)
-        self.assertEqual(statuses, [302, 400], results)
+        threads = [
+            threading.Thread(target=attempt, args=(index,))
+            for index in range(2)
+        ]
+        table_name = connection.ops.quote_name(
+            EmailOTPChallenge._meta.db_table,
+        )
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute('SELECT pg_backend_pid()')
+                    holder_pid = cursor.fetchone()[0]
+                    cursor.execute(
+                        f'SELECT id FROM {table_name} WHERE id = %s FOR UPDATE',
+                        [challenge.pk],
+                    )
+                for thread in threads:
+                    thread.start()
+                try:
+                    start.wait(timeout=10)
+                except threading.BrokenBarrierError:
+                    self.fail(
+                        'verification worker failed before concurrency point'
+                    )
+                _wait_until_blocked(self, holder_pid, pids)
+                challenge.refresh_from_db()
+                self.assertIsNone(challenge.consumed_at)
+        finally:
+            start.abort()
+            for thread in threads:
+                if thread.ident is not None:
+                    thread.join(timeout=30)
+        for thread in threads:
+            self.assertFalse(thread.is_alive(), 'concurrent worker timed out')
+        self.assertEqual(errors, [])
+        winners = [
+            result for result in results
+            if result is not None and result['authenticated']
+        ]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(len(results), 2)
+        loser = next(
+            result for result in results
+            if result is not None and not result['authenticated']
+        )
+        winner = winners[0]
+        self.assertEqual(winner['status'], 302)
+        self.assertIn(loser['status'], (302, 400))
+        self.assertIsNotNone(winner['session_key'])
+        self.assertIsNotNone(winner['proof'])
+        self.assertEqual(winner['proof']['uid'], self.user.pk)
+        self.assertEqual(winner['proof']['auth_version'], old_version)
 
-        challenge = EmailOTPChallenge.objects.get(user=self.user, purpose='login')
+        challenge.refresh_from_db()
         self.assertIsNotNone(challenge.consumed_at)
-        # Exactly one authenticated Django session exists for this user.
-        authenticated = 0
-        for session in Session.objects.all():
-            if session.get_decoded().get('_auth_user_id') == str(self.user.pk):
-                authenticated += 1
+        consumed_at = challenge.consumed_at
+        self.assertIsNone(challenge.invalidated_at)
+        self.assertEqual(challenge.attempt_count, 0)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.auth_version, old_version)
+        self.assertEqual(
+            EmailOTPChallenge.objects.filter(
+                user=self.user, purpose='login', consumed_at__isnull=False,
+            ).count(),
+            1,
+        )
+        authenticated = sum(
+            1 for session in Session.objects.all()
+            if session.get_decoded().get('_auth_user_id') == str(self.user.pk)
+        )
         self.assertEqual(authenticated, 1)
+        winner_client = self._client_with_session(winner['session_key'])
+        self.assertEqual(
+            winner_client.get('/accounts/profile/').status_code, 200,
+        )
+
+        replay = Client()
+        replay.raise_request_exception = False
+        replay_session = replay.session
+        replay_session[email_otp.SESSION_PENDING] = pending_data
+        replay_session.save()
+        replay_response = replay.post(verify_url, {'otp': otp})
+        self.assertEqual(replay_response.status_code, 400)
+        self.assertNotIn(SESSION_KEY, replay.session)
+        self.assertNotIn(email_otp.SESSION_PROOF, replay.session)
+        challenge.refresh_from_db()
+        self.assertEqual(challenge.consumed_at, consumed_at)
+        self.assertEqual(
+            EmailOTPChallenge.objects.filter(
+                user=self.user, purpose='login', consumed_at__isnull=False,
+            ).count(),
+            1,
+        )
 
     def test_concurrent_resend_and_verification_leave_consistent_state(self):
         client, challenge, old_otp = self._start_login()
@@ -413,6 +646,132 @@ class PostgreSQLOTPConcurrencyTests(TransactionTestCase):
             EmailOTPThrottle.objects.get(
                 scope='send_ip', value=ip_b,
             ).attempt_count,
+            1,
+        )
+
+
+    @override_settings(
+        EMAIL_OTP_SEND_MAX_PER_ACCOUNT=3,
+        EMAIL_OTP_SEND_MAX_PER_IP=100,
+    )
+    def test_concurrent_otp_initiation_respects_account_send_limit(self):
+        login_url = reverse('accounts:login')
+
+        def attempt():
+            local = Client()
+            local.raise_request_exception = False
+            response = local.post(
+                login_url,
+                {'username': 'pg_otp', 'password': PASSWORD},
+                REMOTE_ADDR='203.0.113.20',
+            )
+            return response.status_code
+
+        statuses = self._run_concurrently([attempt] * 5)
+        self.assertEqual(sorted(statuses), [302, 302, 302, 429, 429], statuses)
+        throttle = EmailOTPThrottle.objects.get(
+            scope='send_user', value=str(self.user.pk),
+        )
+        self.assertEqual(throttle.attempt_count, 3)
+        challenges = EmailOTPChallenge.objects.filter(
+            user=self.user, purpose='login',
+        )
+        self.assertEqual(challenges.count(), 3)
+        self.assertEqual(
+            challenges.filter(
+                consumed_at__isnull=True, invalidated_at__isnull=True,
+            ).count(),
+            3,
+        )
+        self.assertEqual(len(self.sent), 3)
+
+    @override_settings(
+        EMAIL_OTP_SEND_MAX_PER_ACCOUNT=100,
+        EMAIL_OTP_SEND_MAX_PER_IP=3,
+    )
+    def test_concurrent_otp_initiation_respects_ip_send_limit(self):
+        ip = '203.0.113.21'
+        users = []
+        for _ in range(5):
+            uid = uuid.uuid4().hex[:8]
+            users.append(CustomUser.objects.create_user(
+                username=f'pg_ip_login_{uid}',
+                email=f'pg_ip_{uid}@kapedemanubag.com',
+                password=PASSWORD,
+                role=CustomUser.ROLE_CUSTOMER,
+            ))
+        login_url = reverse('accounts:login')
+
+        def attempt(user):
+            def run():
+                local = Client()
+                local.raise_request_exception = False
+                response = local.post(
+                    login_url,
+                    {'username': user.get_username(), 'password': PASSWORD},
+                    REMOTE_ADDR=ip,
+                )
+                return response.status_code
+            return run
+
+        statuses = self._run_concurrently([attempt(u) for u in users])
+        self.assertEqual(sorted(statuses), [302, 302, 302, 429, 429], statuses)
+        throttle = EmailOTPThrottle.objects.get(scope='send_ip', value=ip)
+        self.assertEqual(throttle.attempt_count, 3)
+        self.assertEqual(
+            EmailOTPChallenge.objects.filter(purpose='login').count(), 3,
+        )
+        self.assertEqual(len(self.sent), 3)
+
+    def test_concurrent_verify_and_deactivation_invalidate_session(self):
+        def deactivate_account():
+            loaded = CustomUser.objects.get(pk=self.user.pk)
+            loaded.deactivate()
+
+        challenge, old_version = self._run_verification_until_post_consume(
+            deactivate_account,
+        )
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+        self.assertIsNotNone(self.user.deactivated_at)
+        self.assertEqual(self.user.auth_version, old_version + 1)
+        challenge.refresh_from_db()
+        consumed = challenge.consumed_at is not None
+        invalidated = challenge.invalidated_at is not None
+        self.assertEqual(consumed + invalidated, 1)
+        self.assertIsNotNone(challenge.consumed_at)
+        self.assertIsNone(challenge.invalidated_at)
+        self.assertEqual(
+            EmailOTPChallenge.objects.filter(
+                user=self.user, purpose='login', consumed_at__isnull=False,
+            ).count(),
+            1,
+        )
+
+    def test_concurrent_verify_and_email_change_invalidate_session(self):
+        new_email = 'pg.otp.changed@kapedemanubag.com'
+
+        def change_email():
+            loaded = CustomUser.objects.get(pk=self.user.pk)
+            loaded.email = new_email
+            loaded.save(update_fields=['email'])
+
+        challenge, old_version = self._run_verification_until_post_consume(
+            change_email,
+        )
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, new_email)
+        self.assertEqual(self.user.auth_version, old_version + 1)
+        challenge.refresh_from_db()
+        consumed = challenge.consumed_at is not None
+        invalidated = challenge.invalidated_at is not None
+        self.assertEqual(consumed + invalidated, 1)
+        self.assertIsNotNone(challenge.consumed_at)
+        self.assertIsNone(challenge.invalidated_at)
+        self.assertEqual(
+            EmailOTPChallenge.objects.filter(
+                user=self.user, purpose='login', consumed_at__isnull=False,
+            ).count(),
             1,
         )
 
@@ -728,3 +1087,274 @@ class PostgreSQLAccountLifecycleConcurrencyTests(TransactionTestCase):
         response = client.get(self.PROFILE_URL)
         self.assertEqual(response.status_code, 302)
         self.assertNotIn(SESSION_KEY, client.session)
+
+    def test_concurrent_password_resets_with_same_token_only_one_succeeds(self):
+        user = CustomUser.objects.create_user(
+            username='pg_pw_reset_race',
+            email='pg.pw.reset.race@kapedemanubag.com',
+            password=PASSWORD,
+            role=CustomUser.ROLE_CUSTOMER,
+        )
+        pending = self._pending_challenge(user)
+        old_version = user.auth_version
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = default_token_generator.make_token(user)
+        url = reverse(
+            'accounts:password_reset_confirm',
+            kwargs={'uidb64': uid, 'token': token},
+        )
+        passwords = ('PG-Reset-Pass-A!2026', 'PG-Reset-Pass-B!2026')
+        initial_barrier = threading.Barrier(2)
+        original_check = default_token_generator.check_token
+        thread_state = threading.local()
+
+        def gated_check(user_arg, token_arg):
+            result = original_check(user_arg, token_arg)
+            if not getattr(thread_state, 'initial_checked', False):
+                thread_state.initial_checked = True
+                if result:
+                    initial_barrier.wait(timeout=10)
+            return result
+
+        start = threading.Barrier(3)
+        pids = [None, None]
+        results = [None, None]
+        errors = []
+        results_lock = threading.Lock()
+
+        def reset(index, new_password):
+            def worker():
+                close_old_connections()
+                try:
+                    with connection.cursor() as cursor:
+                        cursor.execute('SELECT pg_backend_pid()')
+                        pids[index] = cursor.fetchone()[0]
+                    start.wait(timeout=10)
+                    local = Client()
+                    local.raise_request_exception = False
+                    response = local.post(url, {
+                        'new_password1': new_password,
+                        'new_password2': new_password,
+                    })
+                    with results_lock:
+                        results[index] = (
+                            response.status_code,
+                            bool(
+                                (getattr(response, 'context', None) or {})
+                                .get('invalid_link')
+                            ),
+                            response.get('Location', ''),
+                        )
+                except Exception as exc:
+                    with results_lock:
+                        errors.append((index, repr(exc)))
+                    try:
+                        start.abort()
+                    except Exception:
+                        pass
+                finally:
+                    connections.close_all()
+            return worker
+
+        threads = [
+            threading.Thread(target=reset, args=(index, passwords[index]))
+            for index in range(2)
+        ]
+        started = []
+        table_name = connection.ops.quote_name(CustomUser._meta.db_table)
+        with mock.patch.object(
+            default_token_generator, 'check_token', new=gated_check,
+        ):
+            try:
+                with transaction.atomic():
+                    with connection.cursor() as cursor:
+                        cursor.execute('SELECT pg_backend_pid()')
+                        holder_pid = cursor.fetchone()[0]
+                        cursor.execute(
+                            f'SELECT id FROM {table_name} '
+                            'WHERE id = %s FOR UPDATE',
+                            [user.pk],
+                        )
+                    for thread in threads:
+                        thread.start()
+                        started.append(thread)
+                    try:
+                        start.wait(timeout=10)
+                    except threading.BrokenBarrierError:
+                        self.fail('reset worker failed before lock contention')
+                    _wait_until_blocked(self, holder_pid, pids)
+                    user.refresh_from_db()
+                    self.assertEqual(user.auth_version, old_version)
+            finally:
+                initial_barrier.abort()
+                start.abort()
+                for thread in started:
+                    thread.join(timeout=30)
+        for thread in threads:
+            self.assertFalse(thread.is_alive(), 'reset worker timed out')
+        self.assertEqual(errors, [])
+        self.assertNotIn(None, results)
+        self.assertEqual(sorted(result[0] for result in results), [200, 302])
+        success_index = next(
+            index for index, result in enumerate(results)
+            if result[0] == 302
+        )
+        loser_result = results[1 - success_index]
+        self.assertEqual(loser_result[0], 200)
+        self.assertTrue(
+            loser_result[1], 'losing reset must render invalid_link',
+        )
+        winning_password = passwords[success_index]
+        losing_password = passwords[1 - success_index]
+        user.refresh_from_db()
+        self.assertEqual(user.auth_version, old_version + 1)
+        self.assertTrue(user.check_password(winning_password))
+        self.assertFalse(user.check_password(losing_password))
+        self.assertFalse(user.check_password(PASSWORD))
+        pending.refresh_from_db()
+        self.assertIsNotNone(pending.invalidated_at)
+        self.assertEqual(pending.invalidation_reason, 'password_reset')
+        self.assertEqual(
+            AuditLog.objects.filter(action='account.password_reset').count(), 1,
+        )
+
+        reuse = Client()
+        reuse.raise_request_exception = False
+        reuse_response = reuse.post(url, {
+            'new_password1': losing_password,
+            'new_password2': losing_password,
+        })
+        self.assertEqual(reuse_response.status_code, 200)
+        self.assertTrue(
+            (getattr(reuse_response, 'context', None) or {})
+            .get('invalid_link')
+        )
+        user.refresh_from_db()
+        self.assertEqual(user.auth_version, old_version + 1)
+        self.assertTrue(user.check_password(winning_password))
+        self.assertFalse(user.check_password(losing_password))
+        pending.refresh_from_db()
+        self.assertIsNotNone(pending.invalidated_at)
+
+    def test_password_reset_racing_deactivation_does_not_reactivate(self):
+        username = 'pg_pw_reset_deactivate'
+        user = CustomUser.objects.create_user(
+            username=username,
+            email='pg.pw.reset.deactivate@kapedemanubag.com',
+            password=PASSWORD,
+            role=CustomUser.ROLE_CUSTOMER,
+        )
+        old_version = user.auth_version
+        new_password = 'PG-Reset-Deactivate!2026'
+        stale_client = Client()
+        establish_otp_proof(stale_client, user)
+
+        pending_client = Client()
+        with mock.patch(
+            'apps.accounts.email_otp.generate_otp', return_value='246810',
+        ):
+            login_response = pending_client.post(
+                reverse('accounts:login'),
+                {'username': username, 'password': PASSWORD},
+            )
+        self.assertEqual(login_response.status_code, 302)
+        pending_challenge = EmailOTPChallenge.objects.get(
+            user=user, purpose='login', consumed_at__isnull=True,
+        )
+
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = default_token_generator.make_token(user)
+        url = reverse(
+            'accounts:password_reset_confirm',
+            kwargs={'uidb64': uid, 'token': token},
+        )
+        reset_paused = threading.Event()
+        allow_reset = threading.Event()
+        original_check = default_token_generator.check_token
+        thread_state = threading.local()
+
+        def gated_check(user_arg, token_arg):
+            result = original_check(user_arg, token_arg)
+            if not getattr(thread_state, 'initial_checked', False):
+                thread_state.initial_checked = True
+                if result:
+                    reset_paused.set()
+                    if not allow_reset.wait(timeout=15):
+                        raise RuntimeError('reset worker was not released')
+            return result
+
+        result = {}
+        errors = []
+
+        def reset_worker():
+            close_old_connections()
+            try:
+                local = Client()
+                local.raise_request_exception = False
+                response = local.post(url, {
+                    'new_password1': new_password,
+                    'new_password2': new_password,
+                })
+                result.update({
+                    'status': response.status_code,
+                    'invalid_link': bool(
+                        (getattr(response, 'context', None) or {})
+                        .get('invalid_link')
+                    ),
+                    'authenticated': SESSION_KEY in local.session,
+                })
+            except Exception as exc:
+                errors.append(repr(exc))
+            finally:
+                connections.close_all()
+
+        with mock.patch.object(
+            default_token_generator, 'check_token', new=gated_check,
+        ):
+            thread = threading.Thread(target=reset_worker)
+            thread.start()
+            try:
+                self.assertTrue(
+                    reset_paused.wait(timeout=15),
+                    'Reset request did not pass initial token check',
+                )
+                self.assertTrue(
+                    thread.is_alive(),
+                    'Reset request finished before deactivation',
+                )
+                loaded = CustomUser.objects.get(pk=user.pk)
+                loaded.deactivate()
+            finally:
+                allow_reset.set()
+                thread.join(timeout=30)
+        self.assertFalse(thread.is_alive(), 'reset worker timed out')
+        self.assertEqual(errors, [])
+        self.assertEqual(result.get('status'), 200)
+        self.assertTrue(
+            result.get('invalid_link'),
+            'losing reset must render invalid_link',
+        )
+        self.assertFalse(result.get('authenticated'))
+
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        self.assertIsNotNone(user.deactivated_at)
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertFalse(user.check_password(new_password))
+        self.assertEqual(user.auth_version, old_version + 1)
+        pending_challenge.refresh_from_db()
+        self.assertIsNotNone(pending_challenge.invalidated_at)
+        self.assertEqual(
+            pending_challenge.invalidation_reason, 'deactivated',
+        )
+
+        pending_client.raise_request_exception = False
+        verify_response = pending_client.post(
+            reverse('accounts:email_otp_verify'), {'otp': '246810'},
+        )
+        self.assertEqual(verify_response.status_code, 400)
+        self.assertNotIn(SESSION_KEY, pending_client.session)
+        stale_response = stale_client.get(self.PROFILE_URL)
+        self.assertEqual(stale_response.status_code, 302)
+        self.assertNotIn(SESSION_KEY, stale_client.session)
+        self.assertNotIn(email_otp.SESSION_PROOF, stale_client.session)

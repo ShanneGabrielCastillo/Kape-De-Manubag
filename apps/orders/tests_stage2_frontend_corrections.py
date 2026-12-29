@@ -17,6 +17,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderItem
 
@@ -147,8 +148,9 @@ class PosSizeAndCustomerNameValidationTests(TestCase):
     def setUp(self):
         self.cashier = CustomUser.objects.create_user(
             username='pos_frontend_cashier', password=PASSWORD, role='cashier',
+            email=unique_email(),
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.category = Category.objects.create(
             name='Drinks', slug='drinks-frontend-corrections',
         )

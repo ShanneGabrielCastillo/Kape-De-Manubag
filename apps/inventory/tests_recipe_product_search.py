@@ -15,6 +15,7 @@ from django.test import TestCase
 from django.utils import timezone
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.models import Category, Product
 
 from .forms import RecipeForm
@@ -28,6 +29,7 @@ def _uid():
 def _user(role):
     return get_user_model().objects.create_user(
         username=f'recipe_search_{_uid()}', password='recipe-pass', role=role,
+        email=unique_email(),
     )
 
 
@@ -53,7 +55,7 @@ def _product(category, **overrides):
 class RecipeProductSearchFormTests(TestCase):
     def setUp(self):
         self.admin = _user('admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.drink = _category(Category.DRINK)
         self.food = _category(Category.FOOD)
         self.add_url = reverse('inventory:recipe_create')

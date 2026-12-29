@@ -51,6 +51,7 @@ Nothing in this section is a claim about the live server. Items marked
 | Production settings require `SECRET_KEY`, `ALLOWED_HOSTS`, and a deliberate database choice when `DEBUG=False` | `kape_de_manubag/settings.py` (Security and Database sections) |
 | Production rejects any `Host` header not listed in `ALLOWED_HOSTS`, including `127.0.0.1` | `kape_de_manubag/settings.py`; Django host validation |
 | Production system check `accounts.E001` requires a valid `MFA_ENCRYPTION_KEY` | `apps/accounts/checks.py` |
+| Compose refuses to start web when `MFA_ENCRYPTION_KEY`, `RESEND_API_KEY`, `DEFAULT_FROM_EMAIL`, or the database variables are missing | `compose.production.yaml` (`services.web.environment`, `services.db.environment`) |
 | Cloudinary media requires all three variables or none; partial configuration fails production settings | `kape_de_manubag/settings.py` (media storage section) |
 | `RENDER=true` without Cloudinary fails production settings; the office server must leave it unset/false | `kape_de_manubag/settings.py` |
 | Stage 2 migrations `accounts/0008_alter_customuser_role.py`, `orders/0026_order_updated_id_index.py`, and `orders/0027_alter_orderingredientreservation_order_and_more.py` are committed in release commit `71340ac` and must be present in the deployed revision (§6.6) | release commit `71340ac` |
@@ -142,7 +143,7 @@ its values in logs or tickets.
 | `SECRET_KEY` | Startup fails when `DEBUG=False` and it is missing |
 | `ALLOWED_HOSTS` | Startup fails if missing or set to `*`. It must list the real public hostname/IP **and** `127.0.0.1` (see below). |
 | `CSRF_TRUSTED_ORIGINS` | Required for HTTPS staff logins/forms through the public origin. Each entry must match the confirmed `<PUBLIC_ORIGIN>` exactly, including scheme and any non-standard port. |
-| `MFA_ENCRYPTION_KEY` | Missing or malformed values fail production system checks (`accounts.E001`/`E002`), which blocks `manage.py check`, `migrate`, and therefore the preflight/migration commands. Gunicorn itself does not run system checks. Existing TOTP secrets stay readable, though TOTP is no longer required for login. |
+| `MFA_ENCRYPTION_KEY` | Missing values fail Compose interpolation before any web container starts. Malformed values fail production system checks (`accounts.E002`), which blocks `manage.py check`, `migrate`, and therefore the preflight/migration commands. Gunicorn itself does not run system checks. Existing TOTP secrets stay readable, though TOTP is no longer required for login. |
 | `RESEND_API_KEY` | Mandatory shared Resend HTTPS transport for email OTP, password reset, email change, and notifications. Missing values fail production checks (`accounts.E003`) and Compose refuses to start. |
 | `DEFAULT_FROM_EMAIL` | Required sender address on a domain verified in Resend. Missing/invalid/placeholder senders fail production checks (`accounts.E004`/`E005`) and Compose refuses to start. Do not assume domain verification from syntax alone. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Used by Compose to build `DATABASE_URL`; `docker compose up` fails if any is missing. They must match the existing database. |
@@ -265,8 +266,10 @@ confirming it.
    test -f .env && echo ".env exists"
    docker compose -f compose.production.yaml config --quiet
    ```
-   `config --quiet` validates interpolation without printing secrets. It does
-   not prove the values are correct.
+   `config --quiet` validates interpolation without printing secrets. It fails
+   when a required variable such as `MFA_ENCRYPTION_KEY`, `RESEND_API_KEY`, or
+   `DEFAULT_FROM_EMAIL` is missing. It does not prove the values are correct;
+   the one-off `manage.py check` in step 5 validates the MFA key format.
 
 5. **Build the image without starting anything**
    ```bash
@@ -952,8 +955,9 @@ OTP challenge rows older than the 30-day retention period can be removed with
 
 | Symptom | Likely cause | Action |
 |---|---|---|
+| `docker compose ...` fails during interpolation with `MFA_ENCRYPTION_KEY is required` or another required variable | Required variable missing from `.env` or the invoking shell | Set the missing variable in `.env`; rerun `docker compose ... config --quiet`; never print values |
 | Web container restarts immediately | `SECRET_KEY`, `ALLOWED_HOSTS`, Cloudinary partial configuration, `RENDER=true`, or `DATABASE_URL` misconfigured | Check `docker compose ... logs web`; fix `.env`; never print values |
-| `manage.py check` or `migrate` fails with `accounts.E001`/`E002` | `MFA_ENCRYPTION_KEY` missing or not a valid Fernet key | Set a valid key in `.env`; do not use the SECRET_KEY fallback in production |
+| `manage.py check` or `migrate` fails with `accounts.E001`/`E002` | `MFA_ENCRYPTION_KEY` missing (direct image run) or not a valid Fernet key | Set a valid key in `.env`; Compose rejects a missing key before startup; do not use the SECRET_KEY fallback in production |
 | `manage.py check` or `migrate` fails with `accounts.E003`/`E004`/`E005` | Resend API key missing, `DEFAULT_FROM_EMAIL` invalid, or placeholder sender domain in production | Set a real Resend key and a sender on a domain verified in Resend; never use example.com or console delivery |
 | `curl http://127.0.0.1:7061/health/` returns 400; container unhealthy | `127.0.0.1` missing from `ALLOWED_HOSTS` (the healthcheck sends that Host) | Add `127.0.0.1` to `ALLOWED_HOSTS`; never use `*` |
 | `/health/` returns 200 but a page fails with a missing staticfiles manifest entry | `staticfiles.json` is missing or incomplete even though `STATIC_ROOT` is non-empty | Check the manifest check in §8, `collectstatic` logs, and rerun the page smoke tests |
@@ -1008,7 +1012,7 @@ Do not:
 - [ ] PostgreSQL dump created, hashed, and listed with `pg_restore`.
 - [ ] Media archive created, listed, and verified.
 - [ ] Verified database and media backups copied off-host; owner and retention recorded.
-- [ ] `docker compose ... config --quiet` succeeds.
+- [ ] `docker compose ... config --quiet` succeeds (including the required `MFA_ENCRYPTION_KEY`).
 - [ ] Database container healthy.
 - [ ] `django_migrations` exported; relevant Stage 2 rows checked; pending plan reviewed.
 - [ ] Index state reconciled: no `idx_order_updated_id` without a matching `orders/0026` history row; if `0026` is pending, the index is absent.

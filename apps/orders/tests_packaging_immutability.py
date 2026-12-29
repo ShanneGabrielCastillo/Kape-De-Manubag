@@ -31,6 +31,7 @@ from django.contrib.auth import get_user_model
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.dashboard.models import SystemSetting
 from apps.menu.models import Category, Product
 from apps.orders.admin import OrderItemInline
@@ -100,6 +101,7 @@ def _legacy_line(order, product, quantity=2):
 def _superuser(username='pack_fee_root'):
     return get_user_model().objects.create_superuser(
         username=username, password=PASSWORD, role='admin',
+        email=unique_email(),
     )
 
 
@@ -347,7 +349,7 @@ class MixedLineOrderTests(TestCase):
 class AdminInlineProtectionTests(TestCase):
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.product = _product(fee=FEE)
         self.order = _order(order_type='takeout', stored_fee=Decimal('12.00'))
         self.order.status = 'preparing'

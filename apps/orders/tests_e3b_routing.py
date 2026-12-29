@@ -26,6 +26,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     IngredientMovementLog,
     InventoryItem,
@@ -41,7 +42,10 @@ User = get_user_model()
 
 
 def _staff(username='e3b_admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(
+        username=username, password='pass123',
+        email=unique_email(),
+    )
     u.role = 'admin'
     u.save()
     return u
@@ -104,7 +108,9 @@ def _recipe(product, ledger_item, quantity_per_unit='250.000', size='none',
     # Approved recipes require approved_by + approved_at (CHECK
     # recipe_approved_has_approval) — supply a fixed test approver.
     approver, _ = User.objects.get_or_create(
-        username='e3b_recipe_approver', defaults={'role': 'admin'})
+        username='e3b_recipe_approver',
+        defaults={'role': 'admin', 'email': unique_email()},
+    )
     recipe = Recipe.objects.create(
         product=product, size=size,
         status=status, revision=1,
@@ -148,7 +154,7 @@ class E3BTestBase(TestCase):
     def setUp(self):
         self.admin = _staff('e3b_admin')
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
 
 # ── Availability function (Rev 3 §C.2 routing) ───────────────────────────────
@@ -327,7 +333,9 @@ class CartCheckoutE3BTests(E3BTestBase):
             base_unit='ml', on_hand_quantity=Decimal('900.000'),
         )
         approver, _ = User.objects.get_or_create(
-            username='e3b_recipe_approver', defaults={'role': 'admin'})
+            username='e3b_recipe_approver',
+            defaults={'role': 'admin', 'email': unique_email()},
+        )
         recipe = Recipe.objects.create(
             product=product, size='none',
             status='approved', revision=1,

@@ -9,6 +9,8 @@ from unittest import mock
 from django.contrib.auth import SESSION_KEY
 from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
+from django.db import DatabaseError
+from django.db.models.query import QuerySet
 from django.test import (
     Client, RequestFactory, TestCase, TransactionTestCase, override_settings,
 )
@@ -162,16 +164,70 @@ class EmailOTPServiceTests(EmailOTPBaseTestCase):
         self.assertNotEqual(h1, email_otp.otp_hmac(user.pk, cid, 'admin', '123456'))
 
     def test_otp_is_not_stored_plaintext_in_challenge_or_session(self):
-        user = self.make_user('storage_user')
-        self.complete_login('storage_user')
+        self.make_user('storage_user')
+        fixed_otp = '836471'
+        with mock.patch(
+            'apps.accounts.email_otp.generate_otp', return_value=fixed_otp,
+        ):
+            response = self.start_login('storage_user')
+        self.assertEqual(response.status_code, 302)
         otp = self.last_otp()
+        self.assertEqual(otp, fixed_otp)
         challenge = self.challenge()
+        pending = dict(self.client.session[email_otp.SESSION_PENDING])
+        self.assertEqual(
+            set(pending),
+            {
+                'challenge_id', 'binding', 'uid', 'purpose', 'next',
+                'issued_at', 'extra',
+            },
+        )
+        self.assertEqual(pending['purpose'], EmailOTPChallenge.PURPOSE_LOGIN)
+        self.assertEqual(pending['extra'], {})
+        self.assertNotIn(SESSION_KEY, self.client.session)
+        self.assertNotIn(email_otp.SESSION_PROOF, self.client.session)
+
+        def contains_text(value, needle):
+            if isinstance(value, str):
+                return needle in value
+            if isinstance(value, dict):
+                return any(
+                    contains_text(key, needle) or contains_text(item, needle)
+                    for key, item in value.items()
+                )
+            if isinstance(value, (list, tuple, set)):
+                return any(contains_text(item, needle) for item in value)
+            return needle in str(value)
+
+        challenge_fields = EmailOTPChallenge.objects.filter(
+            pk=challenge.pk,
+        ).values().get()
+        for field_name, field_value in challenge_fields.items():
+            self.assertFalse(
+                contains_text(field_value, otp),
+                f'Plaintext OTP found in challenge field {field_name}',
+            )
+        self.assertFalse(
+            contains_text(pending, otp),
+            'Plaintext OTP found in pending session data',
+        )
+        self.assertFalse(
+            contains_text(dict(self.client.session), otp),
+            'Plaintext OTP found in pending session store',
+        )
         self.assertNotEqual(challenge.otp_hmac_hash, otp)
-        self.assertNotIn(otp, challenge.otp_hmac_hash)
-        self.assertNotIn('email_otp_pending', self.client.session)
-        self.assertNotIn(otp, str(dict(self.client.session)))
+        self.assertRegex(challenge.otp_hmac_hash, r'^[0-9a-f]{64}$')
         self.assertEqual(challenge.delivery_status, EmailOTPChallenge.STATUS_SENT)
         self.assertTrue(challenge.provider_message_id.startswith('re_test_'))
+
+        response = self.client.post(VERIFY_URL, {'otp': otp})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(SESSION_KEY, self.client.session)
+        self.assertNotIn(email_otp.SESSION_PENDING, self.client.session)
+        self.assertFalse(
+            contains_text(dict(self.client.session), otp),
+            'Plaintext OTP found in session after verification',
+        )
 
     def test_wrong_code_increments_attempts_without_session(self):
         user = self.make_user('wrong_code')
@@ -221,22 +277,151 @@ class EmailOTPServiceTests(EmailOTPBaseTestCase):
         self.assertIn(SESSION_KEY, self.client.session)
 
     def test_reused_code_cannot_authenticate_twice(self):
-        self.make_user('reuse_code')
-        _, otp = self.complete_login('reuse_code')
+        user = self.make_user('reuse_code')
+        response = self.start_login('reuse_code')
+        self.assertEqual(response.status_code, 302)
+        otp = self.last_otp()
         challenge = self.challenge()
-        self.assertIsNotNone(challenge.consumed_at)
-        self.client.logout()
-        self.client.post(LOGIN_URL, {'username': 'reuse_code', 'password': PASSWORD})
-        # The fresh login has its own challenge; the old one remains consumed.
-        old = EmailOTPChallenge.objects.get(pk=challenge.pk)
-        self.assertIsNotNone(old.consumed_at)
+        pending_data = dict(self.client.session[email_otp.SESSION_PENDING])
         response = self.client.post(VERIFY_URL, {'otp': otp})
-        # OTP may coincidentally be reused by the new challenge (1 in 10^6),
-        # so only assert that the old consumed challenge cannot be replayed.
-        self.assertNotEqual(
-            EmailOTPChallenge.objects.filter(consumed_at__isnull=False).count(),
-            0,
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(SESSION_KEY, self.client.session)
+        challenge.refresh_from_db()
+        consumed_at = challenge.consumed_at
+        self.assertIsNotNone(consumed_at)
+
+        # Replay the original pending context in a fresh anonymous session.
+        replay = Client()
+        replay.raise_request_exception = False
+        replay_session = replay.session
+        replay_session[email_otp.SESSION_PENDING] = pending_data
+        replay_session.save()
+        replay_response = replay.post(VERIFY_URL, {'otp': otp})
+        self.assertEqual(replay_response.status_code, 400)
+        self.assertNotIn(SESSION_KEY, replay.session)
+        self.assertNotIn(email_otp.SESSION_PROOF, replay.session)
+
+        challenge.refresh_from_db()
+        self.assertEqual(challenge.consumed_at, consumed_at)
+        self.assertIsNone(challenge.invalidated_at)
+        self.assertEqual(
+            EmailOTPChallenge.objects.filter(
+                user=user, consumed_at__isnull=False,
+            ).count(),
+            1,
         )
+        authenticated_sessions = sum(
+            1 for session in Session.objects.all()
+            if session.get_decoded().get(SESSION_KEY) == str(user.pk)
+        )
+        self.assertEqual(authenticated_sessions, 1)
+        self.assertEqual(self.client.get('/accounts/profile/').status_code, 200)
+
+    def test_verify_database_error_is_safe_and_rolls_back(self):
+        self.make_user('db_verify_fail')
+        self.start_login('db_verify_fail')
+        otp = self.last_otp()
+        challenge = self.challenge()
+        old_hash = challenge.otp_hmac_hash
+        original_update = QuerySet.update
+
+        def fail_consumption(queryset, **kwargs):
+            if (
+                queryset.model is EmailOTPChallenge
+                and 'consumed_at' in kwargs
+            ):
+                raise DatabaseError('simulated verification database failure')
+            return original_update(queryset, **kwargs)
+
+        with mock.patch.object(QuerySet, 'update', fail_consumption):
+            with self.assertLogs(
+                'apps.accounts.email_otp', level='ERROR',
+            ) as logs:
+                response = self.client.post(VERIFY_URL, {'otp': otp})
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn(SESSION_KEY, self.client.session)
+        self.assertFalse(any(otp in line for line in logs.output))
+        self.assertFalse(any('simulated' in line for line in logs.output))
+        self.assertFalse(otp in response.content.decode())
+        self.assertNotIn(
+            'simulated verification database failure',
+            response.content.decode(),
+        )
+        challenge.refresh_from_db()
+        self.assertIsNone(challenge.consumed_at)
+        self.assertEqual(challenge.attempt_count, 0)
+        self.assertEqual(challenge.otp_hmac_hash, old_hash)
+        self.assertIsNone(challenge.invalidated_at)
+        self.assertFalse(
+            EmailOTPThrottle.objects.filter(
+                scope__in=(
+                    EmailOTPThrottle.SCOPE_VERIFY_USER,
+                    EmailOTPThrottle.SCOPE_VERIFY_IP,
+                ),
+            ).exists()
+        )
+        response = self.client.post(VERIFY_URL, {'otp': otp})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(SESSION_KEY, self.client.session)
+
+    def test_resend_database_error_is_safe_and_rolls_back(self):
+        self.make_user('db_resend_fail')
+        self.start_login('db_resend_fail')
+        challenge = self.challenge()
+        EmailOTPChallenge.objects.filter(pk=challenge.pk).update(
+            last_sent_at=timezone.now() - timedelta(seconds=61),
+        )
+        challenge.refresh_from_db()
+        old_hash = challenge.otp_hmac_hash
+        old_last_sent = challenge.last_sent_at
+        original_save = EmailOTPChallenge.save
+
+        def fail_rotation(instance, *args, **kwargs):
+            update_fields = kwargs.get('update_fields') or []
+            if 'otp_hmac_hash' in update_fields:
+                raise DatabaseError('simulated resend database failure')
+            return original_save(instance, *args, **kwargs)
+
+        with mock.patch.object(
+            EmailOTPChallenge, 'save', fail_rotation,
+        ), mock.patch(
+            'apps.accounts.email_otp.generate_otp', return_value='654321',
+        ), self.assertLogs(
+            'apps.accounts.email_otp', level='ERROR',
+        ) as logs:
+            response = self.client.post(RESEND_URL)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, VERIFY_URL)
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(any('654321' in line for line in logs.output))
+        self.assertFalse(any('simulated' in line for line in logs.output))
+        self.assertNotIn('654321', response.content.decode())
+        self.assertNotIn(
+            'simulated resend database failure', response.content.decode(),
+        )
+        challenge.refresh_from_db()
+        self.assertEqual(challenge.resend_count, 0)
+        self.assertEqual(challenge.otp_hmac_hash, old_hash)
+        self.assertEqual(challenge.last_sent_at, old_last_sent)
+        self.assertIsNone(challenge.invalidated_at)
+        self.assertFalse(
+            EmailOTPThrottle.objects.filter(
+                scope__in=(
+                    EmailOTPThrottle.SCOPE_RESEND_USER,
+                    EmailOTPThrottle.SCOPE_RESEND_IP,
+                ),
+            ).exists()
+        )
+
+        # A later valid resend works after the transient transaction failure.
+        response = self.client.post(RESEND_URL)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(len(self.sent), 2)
+        challenge.refresh_from_db()
+        self.assertEqual(challenge.resend_count, 1)
+        response = self.client.post(VERIFY_URL, {'otp': self.last_otp()})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(SESSION_KEY, self.client.session)
 
     def test_attempt_limit_five_blocks_the_correct_code(self):
         self.make_user('attempt_limit')
@@ -860,6 +1045,182 @@ class PasswordChangeAndResetTests(EmailOTPBaseTestCase):
         # Both existing sessions are now rejected.
         self.assertEqual(other.get('/accounts/profile/').status_code, 302)
         self.assertEqual(self.client.get('/accounts/profile/').status_code, 302)
+
+    def _reset_path_for(self, user):
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = default_token_generator.make_token(user)
+        return reverse(
+            'accounts:password_reset_confirm',
+            kwargs={'uidb64': uid, 'token': token},
+        )
+
+    def test_password_reset_rejects_invalid_and_expired_tokens(self):
+        user = self.make_user('pw_reset_bad')
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        invalid_url = reverse(
+            'accounts:password_reset_confirm',
+            kwargs={'uidb64': uid, 'token': 'not-a-valid-token'},
+        )
+        response = self.client.post(invalid_url, {
+            'new_password1': 'Reset-Otp-Pass!2026',
+            'new_password2': 'Reset-Otp-Pass!2026',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context['invalid_link'])
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertEqual(user.auth_version, 1)
+
+        expired_url = self._reset_path_for(user)
+        with override_settings(PASSWORD_RESET_TIMEOUT=-1):
+            response = self.client.post(expired_url, {
+                'new_password1': 'Reset-Otp-Pass!2026',
+                'new_password2': 'Reset-Otp-Pass!2026',
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context['invalid_link'])
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertEqual(user.auth_version, 1)
+
+    def test_password_reset_rejects_account_deactivated_before_confirmation(self):
+        user = self.make_user('pw_reset_deactivated')
+        url = self._reset_path_for(user)
+        user.deactivate()
+        response = self.client.post(url, {
+            'new_password1': 'Reset-Otp-Pass!2026',
+            'new_password2': 'Reset-Otp-Pass!2026',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context['invalid_link'])
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        self.assertTrue(user.check_password(PASSWORD))
+
+    def test_password_reset_locked_recheck_rejects_stale_token(self):
+        user = self.make_user('pw_reset_stale')
+        url = self._reset_path_for(user)
+        with mock.patch.object(
+            default_token_generator, 'check_token',
+            side_effect=[True, False],
+        ) as check_token:
+            response = self.client.post(url, {
+                'new_password1': 'Reset-Otp-Pass!2026',
+                'new_password2': 'Reset-Otp-Pass!2026',
+            })
+        self.assertEqual(check_token.call_count, 2)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context['invalid_link'])
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertEqual(user.auth_version, 1)
+
+    def test_password_reset_locked_recheck_rejects_newly_deactivated_account(self):
+        user = self.make_user('pw_reset_mid_deactivate')
+        url = self._reset_path_for(user)
+
+        def deactivate_on_precheck(user_arg, token_arg):
+            CustomUser.objects.filter(pk=user.pk).update(is_active=False)
+            return True
+
+        with mock.patch.object(
+            default_token_generator, 'check_token',
+            side_effect=deactivate_on_precheck,
+        ):
+            response = self.client.post(url, {
+                'new_password1': 'Reset-Otp-Pass!2026',
+                'new_password2': 'Reset-Otp-Pass!2026',
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context['invalid_link'])
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertEqual(user.auth_version, 1)
+
+    def test_password_reset_rolls_back_when_challenge_invalidation_fails(self):
+        user = self.make_user('pw_reset_invalidation_fail')
+        pending = EmailOTPChallenge.objects.create(
+            user=user, purpose='login',
+            session_binding_hash='a' * 64, otp_hmac_hash='b' * 64,
+            recipient_binding_hash=email_otp.recipient_binding_hash(user.email),
+            account_binding_hash=email_otp.account_binding_hash(user),
+            auth_version=user.auth_version,
+            expires_at=timezone.now() + timedelta(minutes=5),
+            last_sent_at=timezone.now(),
+        )
+        url = self._reset_path_for(user)
+
+        def fail_invalidation(user_arg, reason, **kwargs):
+            EmailOTPChallenge.objects.filter(pk=pending.pk).update(
+                invalidated_at=timezone.now(),
+                invalidation_reason='password_reset',
+            )
+            raise DatabaseError('simulated invalidation failure')
+
+        with mock.patch.object(
+            email_otp, 'invalidate_pending_challenges',
+            side_effect=fail_invalidation,
+        ):
+            with self.assertRaises(DatabaseError):
+                self.client.post(url, {
+                    'new_password1': 'Reset-Otp-Pass!2026',
+                    'new_password2': 'Reset-Otp-Pass!2026',
+                })
+
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertEqual(user.auth_version, 1)
+        pending.refresh_from_db()
+        self.assertIsNone(pending.invalidated_at)
+        self.assertEqual(pending.invalidation_reason, '')
+        self.assertEqual(
+            AuditLog.objects.filter(action='account.password_reset').count(), 0,
+        )
+
+    def test_password_reset_handles_user_deleted_before_locked_lookup(self):
+        user = self.make_user('pw_reset_deleted')
+        pending = EmailOTPChallenge.objects.create(
+            user=user, purpose='login',
+            session_binding_hash='a' * 64, otp_hmac_hash='b' * 64,
+            recipient_binding_hash=email_otp.recipient_binding_hash(user.email),
+            account_binding_hash=email_otp.account_binding_hash(user),
+            auth_version=user.auth_version,
+            expires_at=timezone.now() + timedelta(minutes=5),
+            last_sent_at=timezone.now(),
+        )
+        url = self._reset_path_for(user)
+        original_get = QuerySet.get
+
+        def simulate_deleted(queryset, *args, **kwargs):
+            if (
+                queryset.model is CustomUser
+                and getattr(queryset.query, 'select_for_update', False)
+            ):
+                raise CustomUser.DoesNotExist(
+                    'simulated deletion before locked lookup'
+                )
+            return original_get(queryset, *args, **kwargs)
+
+        with mock.patch.object(QuerySet, 'get', simulate_deleted):
+            response = self.client.post(url, {
+                'new_password1': 'Reset-Otp-Pass!2026',
+                'new_password2': 'Reset-Otp-Pass!2026',
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context['invalid_link'])
+        self.assertNotIn(SESSION_KEY, self.client.session)
+        self.assertNotIn(email_otp.SESSION_PROOF, self.client.session)
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertEqual(user.auth_version, 1)
+        pending.refresh_from_db()
+        self.assertIsNone(pending.invalidated_at)
+        self.assertEqual(pending.invalidation_reason, '')
+        self.assertEqual(
+            AuditLog.objects.filter(action='account.password_reset').count(), 0,
+        )
 
     def test_reset_email_uses_shared_transport(self):
         user = self.make_user('reset_transport')

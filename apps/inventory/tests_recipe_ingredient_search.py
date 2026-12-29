@@ -13,6 +13,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.models import Category, Product
 
 from .forms import RecipeItemForm
@@ -26,6 +27,7 @@ def _uid():
 def _user(role='admin'):
     return get_user_model().objects.create_user(
         username=f'ing_search_{_uid()}', password='ing-pass', role=role,
+        email=unique_email(),
     )
 
 
@@ -69,7 +71,7 @@ def _recipe(product, status=Recipe.STATUS_DRAFT):
 class RecipeIngredientSearchFormTests(TestCase):
     def setUp(self):
         self.admin = _user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.product = _product()
         self.beans = _ingredient('Coffee Beans', InventoryItem.BASE_UNIT_G)
         self.milk = _ingredient('Whole Milk', InventoryItem.BASE_UNIT_ML)
@@ -186,7 +188,7 @@ class QuantityStepperAttributesTests(TestCase):
 
     def setUp(self):
         self.admin = _user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.beans = _ingredient('Stepper Beans', InventoryItem.BASE_UNIT_G)
 
     # ── Widget attribute tests ────────────────────────────────────────────────
@@ -317,7 +319,7 @@ class ProductDropdownOverflowTests(TestCase):
 
     def setUp(self):
         self.admin = _user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_recipe_details_card_has_overflow_class(self):
         """The Recipe Details card carries recipe-details-card for overflow fix."""
@@ -377,7 +379,7 @@ class RevisionFormInitialQuantityTests(TestCase):
 
     def setUp(self):
         self.admin = _user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.product = _product()
         self.beans = _ingredient('Rev Beans', InventoryItem.BASE_UNIT_G)
         self.milk  = _ingredient('Rev Milk',  InventoryItem.BASE_UNIT_ML)
@@ -529,7 +531,7 @@ class RevisionFormsetManagementFormTests(TestCase):
 
     def setUp(self):
         self.admin = _user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.product = _product()
         self.beans = _ingredient('Mgmt Beans', InventoryItem.BASE_UNIT_G)
         self.milk  = _ingredient('Mgmt Milk',  InventoryItem.BASE_UNIT_ML)
@@ -767,7 +769,7 @@ class RecipeItemFormHasChangedTests(TestCase):
 
     def setUp(self):
         self.admin = _user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         cat = Category.objects.create(
             name=f'HC Cat {_uid()}', slug=f'hc-cat-{_uid()}',
             category_type=Category.FOOD,

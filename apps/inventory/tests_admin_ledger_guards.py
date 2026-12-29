@@ -25,6 +25,7 @@ from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     IngredientMovementLog,
     InventoryItem,
@@ -52,6 +53,7 @@ PASSWORD = 'kdm-admin-guard-pass-123'
 def _superuser(username):
     return CustomUser.objects.create_superuser(
         username=username, password=PASSWORD, role='admin',
+        email=unique_email(),
     )
 
 
@@ -121,7 +123,7 @@ def _order_item():
 class _AdminTestCase(TestCase):
     def setUp(self):
         self.admin = _superuser(f'guard_root_{self.__class__.__name__.lower()}')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _add_stock(self, item, new_on_hand='500.000', reason='stock_count'):
         """Legitimate stock change through the authoritative service."""

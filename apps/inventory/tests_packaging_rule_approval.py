@@ -21,6 +21,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.inventory.models import (
     InventoryItem,
@@ -55,6 +56,7 @@ def _uid():
 def _user(role='admin'):
     return User.objects.create_user(
         username=f'rules_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -161,7 +163,7 @@ class PackagingRuleApprovalBase(TestCase):
 class CashierPackagingRuleTests(PackagingRuleApprovalBase):
 
     def test_cashier_new_rule_becomes_pending_submission_only(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(self.product, self.profile_a),
@@ -179,7 +181,7 @@ class CashierPackagingRuleTests(PackagingRuleApprovalBase):
 
     def test_cashier_edit_keeps_active_rule_unchanged(self):
         rule = _rule(self.product, self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_rule_edit', args=[rule.pk]),
             _payload(self.product, self.profile_b),
@@ -194,7 +196,7 @@ class CashierPackagingRuleTests(PackagingRuleApprovalBase):
 
     def test_cashier_edit_creates_no_extra_active_rule(self):
         rule = _rule(self.product, self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_rule_edit', args=[rule.pk]),
             _payload(self.product, self.profile_b),
@@ -208,7 +210,7 @@ class CashierPackagingRuleTests(PackagingRuleApprovalBase):
             product_id=self.product.pk, size='none', order_type='takeout',
             profile_id=self.profile_a.pk, submitted_by=self.cashier,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_rule_submission_edit_approve', args=[submission.pk]),
             _payload(self.product, self.profile_a),
@@ -225,7 +227,7 @@ class CashierPackagingRuleTests(PackagingRuleApprovalBase):
             reject_packaging_rule_submission(submission.pk, self.cashier, '')
 
     def test_kitchen_cannot_submit(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(self.product, self.profile_a),
@@ -236,7 +238,7 @@ class CashierPackagingRuleTests(PackagingRuleApprovalBase):
         )
 
     def test_conflicting_pending_submission_refused(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         data = _payload(self.product, self.profile_a)
         self.client.post(reverse('inventory:packaging_rule_create'), data)
         self.client.post(reverse('inventory:packaging_rule_create'), data)
@@ -284,7 +286,7 @@ class CashierPackagingRuleTests(PackagingRuleApprovalBase):
 
     def test_submission_with_pending_profile_refused(self):
         draft = _pending_profile()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(self.product, draft),
@@ -304,7 +306,7 @@ class CashierPackagingRuleTests(PackagingRuleApprovalBase):
             profile_id=self.profile_a.pk, submitted_by=self.cashier,
         )
         reject_packaging_rule_submission(submission.pk, self.owner, 'Not correct')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(self.product, self.profile_b),
@@ -333,7 +335,7 @@ class CashierPackagingRuleTests(PackagingRuleApprovalBase):
 class OwnerPackagingRuleTests(PackagingRuleApprovalBase):
 
     def test_owner_create_is_active_at_once(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(self.product, self.profile_a),
@@ -348,7 +350,7 @@ class OwnerPackagingRuleTests(PackagingRuleApprovalBase):
 
     def test_owner_edit_updates_active_rule_at_once(self):
         rule = _rule(self.product, self.profile_a)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:packaging_rule_edit', args=[rule.pk]),
             _payload(self.product, self.profile_b),
@@ -365,7 +367,7 @@ class OwnerPackagingRuleTests(PackagingRuleApprovalBase):
             product_id=self.product.pk, size='none', order_type='takeout',
             profile_id=self.profile_a.pk, submitted_by=self.cashier,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         body = self.client.get(
             reverse('inventory:packaging_rule_list')
         ).content.decode()
@@ -384,7 +386,7 @@ class OwnerPackagingRuleTests(PackagingRuleApprovalBase):
             product_id=self.product.pk, size='none', order_type='takeout',
             profile_id=self.profile_a.pk, submitted_by=self.cashier,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:packaging_rule_submission_edit_approve', args=[submission.pk]),
             _payload(self.product, self.profile_a),
@@ -410,7 +412,7 @@ class OwnerPackagingRuleTests(PackagingRuleApprovalBase):
             profile_id=self.profile_b.pk, submitted_by=self.cashier,
             existing_rule_id=rule.pk,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:packaging_rule_submission_edit_approve', args=[submission.pk]),
             _payload(self.product, self.profile_b),
@@ -507,7 +509,7 @@ class OwnerPackagingRuleTests(PackagingRuleApprovalBase):
             product_id=self.product.pk, size='none', order_type='takeout',
             profile_id=self.profile_a.pk, submitted_by=self.cashier,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         edit_response = self.client.get(
             reverse('inventory:packaging_rule_submission_edit_approve',
                     args=[submission.pk]),
@@ -681,7 +683,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
         # The proposed size and order type are locked, so the Owner corrects
         # the profile only; a posted size change is ignored.
         submission = self._new_submission()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._url(submission),
             _payload(self.product, self.profile_b, size='small'),
@@ -714,7 +716,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
             profile_id=self.profile_a.pk, submitted_by=self.cashier,
             existing_rule_id=rule.pk,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._url(submission),
             _payload(self.product, self.profile_b, size='small'),
@@ -764,7 +766,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
             existing_rule_id=rule.pk,
         )
         draft = _pending_profile()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._url(submission),
             _payload(self.product, draft),
@@ -787,7 +789,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
             profile_id=self.profile_b.pk, submitted_by=self.cashier,
             existing_rule_id=rule.pk,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._url(submission),
             _payload(other_product, self.profile_b),
@@ -804,7 +806,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
 
     def test_cashier_cannot_edit_and_approve(self):
         submission = self._new_submission()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         get_response = self.client.get(self._url(submission))
         self.assertEqual(get_response.status_code, 302)
         post_response = self.client.post(
@@ -825,7 +827,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
     def test_repeated_edit_and_approve_refused(self):
         submission = self._new_submission()
         approve_packaging_rule_submission(submission.pk, self.owner)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(self._url(submission))
         self.assertEqual(response.status_code, 302)
         response = self.client.post(
@@ -842,7 +844,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
 
     def test_list_offers_only_review_and_no_reject(self):
         submission = self._new_submission()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         body = self.client.get(
             reverse('inventory:packaging_rule_list')
         ).content.decode()
@@ -856,7 +858,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
         submission = self._new_submission()
         review_url = self._url(submission)
         approve_url = review_url.replace('edit-approve', 'approve')
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.assertEqual(self.client.get(approve_url).status_code, 404)
         self.assertEqual(
             self.client.post(approve_url, {'profile_id': self.profile_a.pk}).status_code,
@@ -870,7 +872,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
 
     def test_review_form_has_no_review_note_and_opens_existing_form(self):
         submission = self._new_submission()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(self._url(submission))
         self.assertEqual(response.status_code, 200)
         body = response.content.decode()
@@ -882,7 +884,7 @@ class EditAndApproveTests(PackagingRuleApprovalBase):
 
     def test_review_save_and_approve_without_changes(self):
         submission = self._new_submission()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._url(submission),
             _payload(self.product, self.profile_a),

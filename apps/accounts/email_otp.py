@@ -26,6 +26,7 @@ import logging
 import secrets
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import timedelta
 from functools import lru_cache
 
@@ -245,6 +246,17 @@ def _client_ip(request):
     return client_ip.get_client_ip(request)
 
 
+@contextmanager
+def _safe_email_otp_transaction(operation):
+    """Roll back and convert database failures into the safe service error."""
+    try:
+        with transaction.atomic():
+            yield
+    except DatabaseError:
+        logger.error('Email OTP %s failed (database error)', operation)
+        raise EmailOTPError('invalid_request')
+
+
 def _scope_pairs(scopes, user, request):
     ip = _client_ip(request)
     pairs = []
@@ -447,10 +459,15 @@ def _send_challenge_email(challenge, otp, generation):
         )
     except email_transport.EmailTransportError as exc:
         code = exc.code
-        EmailOTPChallenge.objects.filter(pk=challenge.pk).update(
-            delivery_status=EmailOTPChallenge.STATUS_FAILED,
-            delivery_error_code=code[:64],
-        )
+        try:
+            EmailOTPChallenge.objects.filter(pk=challenge.pk).update(
+                delivery_status=EmailOTPChallenge.STATUS_FAILED,
+                delivery_error_code=code[:64],
+            )
+        except DatabaseError:
+            logger.error(
+                'Email OTP delivery failure state update failed (database error)'
+            )
         _log_event(
             user, 'email_otp.delivery_failed', challenge,
             detail=f'purpose={challenge.purpose} code={code}',
@@ -458,21 +475,30 @@ def _send_challenge_email(challenge, otp, generation):
         raise EmailOTPError(code) from exc
     except Exception:
         code = email_transport.ERROR_PROVIDER_UNKNOWN
-        EmailOTPChallenge.objects.filter(pk=challenge.pk).update(
-            delivery_status=EmailOTPChallenge.STATUS_FAILED,
-            delivery_error_code=code,
-        )
+        try:
+            EmailOTPChallenge.objects.filter(pk=challenge.pk).update(
+                delivery_status=EmailOTPChallenge.STATUS_FAILED,
+                delivery_error_code=code,
+            )
+        except DatabaseError:
+            logger.error(
+                'Email OTP delivery failure state update failed (database error)'
+            )
         _log_event(
             user, 'email_otp.delivery_failed', challenge,
             detail=f'purpose={challenge.purpose} code={code}',
         )
         raise EmailOTPError(code)
 
-    EmailOTPChallenge.objects.filter(pk=challenge.pk).update(
-        delivery_status=EmailOTPChallenge.STATUS_SENT,
-        delivery_error_code='',
-        provider_message_id=provider_id[:255],
-    )
+    try:
+        EmailOTPChallenge.objects.filter(pk=challenge.pk).update(
+            delivery_status=EmailOTPChallenge.STATUS_SENT,
+            delivery_error_code='',
+            provider_message_id=provider_id[:255],
+        )
+    except DatabaseError:
+        logger.error('Email OTP delivery status update failed (database error)')
+        raise EmailOTPError('invalid_request')
     challenge.delivery_status = EmailOTPChallenge.STATUS_SENT
     challenge.delivery_error_code = ''
     challenge.provider_message_id = provider_id[:255]
@@ -595,7 +621,7 @@ def resend_challenge(request, now=None):
     challenge = None
     user = None
 
-    with transaction.atomic():
+    with _safe_email_otp_transaction('resend'):
         challenge = (
             EmailOTPChallenge.objects.select_for_update()
             .filter(
@@ -818,7 +844,7 @@ def verify_otp(request, raw_otp, *, now=None):
     challenge = None
     user = None
 
-    with transaction.atomic():
+    with _safe_email_otp_transaction('verification'):
         challenge, user, failure = _lock_and_load_pending_challenge(
             pending, now, events,
         )

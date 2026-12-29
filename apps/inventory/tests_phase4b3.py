@@ -59,6 +59,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import unique_email
 from apps.inventory.models import (
     IngredientMovementLog,
     InventoryItem,
@@ -96,7 +97,10 @@ def _uid():
 
 def _user(username=None):
     uid = username or f'u_{_uid()}'
-    return User.objects.create_user(username=uid, password=_PASSWORD, role='admin')
+    return User.objects.create_user(
+        username=uid, password=_PASSWORD, role='admin',
+        email=unique_email(),
+    )
 
 
 def _category():

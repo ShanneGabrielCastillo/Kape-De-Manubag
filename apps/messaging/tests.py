@@ -928,6 +928,10 @@ class MessageCreationTests(TestCase):
         )
 
 
+@unittest.skipUnless(
+    connection.vendor == 'postgresql',
+    'Requires PostgreSQL row-level locking (run with PostgreSQL test settings).',
+)
 class RateLimitConcurrencyTests(TransactionTestCase):
     """Concurrent sends must never exceed the 20-per-minute customer limit."""
 
@@ -1349,6 +1353,10 @@ class UnreadTests(TestCase):
         self.assertIsNone(self.conversation.staff_read_at)
 
 
+@unittest.skipUnless(
+    connection.vendor == 'postgresql',
+    'Requires PostgreSQL row-level locking (run with PostgreSQL test settings).',
+)
 class ReadPositionConcurrencyTests(TransactionTestCase):
     """Concurrent older/newer acknowledgements never move the marker back."""
 
@@ -1870,6 +1878,10 @@ class StaffRateLimitTests(TestCase):
         self.assertEqual(blocked.json()['error'], 'rate_limited')
 
 
+@unittest.skipUnless(
+    connection.vendor == 'postgresql',
+    'Requires PostgreSQL row-level locking (run with PostgreSQL test settings).',
+)
 class StaffRateLimitConcurrencyTests(TransactionTestCase):
     """Concurrent staff sends must never exceed CHAT_STAFF_MESSAGE_RATE_LIMIT.
 
@@ -3305,7 +3317,7 @@ class StaffReplyNotificationTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_cashier_1'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             response = self._send_as(self.cashier)
@@ -3366,7 +3378,7 @@ class StaffReplyNotificationTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_admin_1'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             response = self._send_as(self.admin, body=body)
@@ -3652,7 +3664,7 @@ class StaffReplyNotificationTests(TestCase):
         mock_resp_ok.status_code = 200
         mock_resp_ok.json.return_value = {'id': 're_second'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             side_effect=[RuntimeError('temporary failure'), mock_resp_ok],
         ) as req:
             with self.assertLogs('apps.messaging.notifications', level='ERROR'):
@@ -4436,7 +4448,7 @@ class StaffReplyNotificationReliabilityTests(TestCase):
             message, messages_url=self.expected_url,
         )
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             side_effect=_r.exceptions.Timeout('timed out'),
         ), self.assertLogs('apps.messaging.notifications', level='ERROR'):
             outcome = notifications.dispatch_staff_reply_notification(
@@ -4463,7 +4475,7 @@ class StaffReplyNotificationReliabilityTests(TestCase):
         """The message must still be saved when the email times out."""
         import requests as _r
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             side_effect=_r.exceptions.Timeout('timed out'),
         ), self.assertLogs('apps.messaging.notifications', level='ERROR'):
             establish_otp_proof(self.client, self.cashier)
@@ -4583,7 +4595,7 @@ class StaffReplyNotificationReliabilityTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ), self.assertLogs('apps.messaging.notifications', level='ERROR'):
             outcome = notifications.dispatch_staff_reply_notification(
@@ -4980,7 +4992,7 @@ class StaffReplyNotificationTimeoutTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_timeout_test'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             notifications._send_via_resend_api(
@@ -4998,7 +5010,7 @@ class StaffReplyNotificationTimeoutTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_custom_timeout'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             notifications._send_via_resend_api(
@@ -5016,7 +5028,7 @@ class StaffReplyNotificationTimeoutTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_key_test'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             notifications._send_via_resend_api(
@@ -5043,7 +5055,7 @@ class StaffReplyNotificationTimeoutTests(TestCase):
             return mock_resp
 
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             side_effect=capture_key,
         ):
             notifications._send_via_resend_api(
@@ -5062,7 +5074,7 @@ class StaffReplyNotificationTimeoutTests(TestCase):
         import requests as _r
         notification = self._make_notification()
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             side_effect=_r.exceptions.Timeout('Connection timed out'),
         ), self.assertLogs('apps.messaging.notifications', level='ERROR'):
             outcome = notifications.dispatch_staff_reply_notification(
@@ -5090,7 +5102,7 @@ class StaffReplyNotificationTimeoutTests(TestCase):
         import requests as _r
         establish_otp_proof(self.client, self.cashier)
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             side_effect=_r.exceptions.Timeout('timed out'),
         ), self.assertLogs('apps.messaging.notifications', level='ERROR'):
             with self.captureOnCommitCallbacks(execute=True):
@@ -5115,7 +5127,7 @@ class StaffReplyNotificationTimeoutTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_auth_test'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             notifications._send_via_resend_api(
@@ -5132,7 +5144,7 @@ class StaffReplyNotificationTimeoutTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_verb_test'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             notifications._send_via_resend_api(
@@ -5578,7 +5590,7 @@ class StaffReplyNotificationAllowedHostsTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_server_url'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             with self.captureOnCommitCallbacks(execute=True):
@@ -5703,7 +5715,7 @@ class StaffReplyNotificationIdempotencySafetyTests(TestCase):
             first_dispatch_at=self._expired_ts(),
         )
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
         ) as req:
             notifications.dispatch_staff_reply_notification(n.pk)
         req.assert_not_called()
@@ -5795,7 +5807,7 @@ class StaffReplyNotificationIdempotencySafetyTests(TestCase):
             first_dispatch_at=None,
         )
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
         ) as req:
             notifications.dispatch_staff_reply_notification(n.pk)
         req.assert_not_called()
@@ -5853,7 +5865,7 @@ class StaffReplyNotificationIdempotencySafetyTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_zero_attempts'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ):
             outcome = notifications.dispatch_staff_reply_notification(n.pk)
@@ -5913,7 +5925,7 @@ class StaffReplyNotificationIdempotencySafetyTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_first_send'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             outcome = notifications.dispatch_staff_reply_notification(n.pk)
@@ -5960,7 +5972,7 @@ class StaffReplyNotificationIdempotencySafetyTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_retry_send'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             outcome = notifications.dispatch_staff_reply_notification(n.pk)
@@ -5979,7 +5991,7 @@ class StaffReplyNotificationIdempotencySafetyTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_valid_retry'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ):
             outcome = notifications.dispatch_staff_reply_notification(n.pk)
@@ -6159,7 +6171,7 @@ class StaffReplyNotificationIdempotencySafetyTests(TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {'id': 're_regression'}
         with mock.patch(
-            'apps.messaging.notifications._requests.request',
+            'kape_de_manubag.email_transport.requests.request',
             return_value=mock_resp,
         ) as req:
             out = StringIO()

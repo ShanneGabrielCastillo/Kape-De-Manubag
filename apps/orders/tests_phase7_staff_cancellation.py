@@ -13,6 +13,7 @@ from django.db import DatabaseError, transaction
 from django.test import Client, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.audit.models import AuditLog
 from apps.customers.tests_phase7_customer_cancellation import (
     _cashier,
@@ -54,9 +55,9 @@ class StaffCancellationAuditTests(TestCase):
         self.customer = _customer()
         self.cashier = _cashier()
         self.customer_client = Client()
-        self.customer_client.force_login(self.customer)
+        establish_otp_proof(self.customer_client, self.customer)
         self.staff_client = Client()
-        self.staff_client.force_login(self.cashier)
+        establish_otp_proof(self.staff_client, self.cashier)
 
     def test_customer_then_staff_cancel_creates_one_audit_entry(self):
         order, _item_obj, product = _placed_legacy_order(
@@ -152,7 +153,7 @@ class StaffCancellationStrictAuditTests(TestCase):
         self.customer = _customer()
         self.cashier = _cashier()
         self.staff_client = Client()
-        self.staff_client.force_login(self.cashier)
+        establish_otp_proof(self.staff_client, self.cashier)
 
     def test_audit_failure_rolls_back_legacy_cancellation(self):
         order, _item_obj, product = _placed_legacy_order(

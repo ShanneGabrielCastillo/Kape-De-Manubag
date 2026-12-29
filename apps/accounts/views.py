@@ -660,14 +660,30 @@ def password_reset_confirm(request, uidb64, token):
                 'token': token,
             })
 
+        invalid_after_lock = False
+        locked = None
         with transaction.atomic():
-            locked = CustomUser.objects.select_for_update().get(pk=user.pk)
-            locked.set_password(new_password1)
-            email_otp.invalidate_pending_challenges(
-                locked, 'password_reset',
-            )
-            locked.auth_version = (locked.auth_version or 1) + 1
-            locked.save(update_fields=['password', 'auth_version'])
+            try:
+                locked = CustomUser.objects.select_for_update().get(pk=user.pk)
+            except CustomUser.DoesNotExist:
+                locked = None
+                invalid_after_lock = True
+            if locked is not None and (
+                not locked.is_active
+                or not default_token_generator.check_token(locked, token)
+            ):
+                invalid_after_lock = True
+            if not invalid_after_lock:
+                locked.set_password(new_password1)
+                email_otp.invalidate_pending_challenges(
+                    locked, 'password_reset',
+                )
+                locked.auth_version = (locked.auth_version or 1) + 1
+                locked.save(update_fields=['password', 'auth_version'])
+        if invalid_after_lock:
+            return render(request, 'accounts/password_reset_confirm.html', {
+                'invalid_link': True,
+            })
         user = locked
         log_action(user, 'account.password_reset', user,
                    object_repr=str(user))

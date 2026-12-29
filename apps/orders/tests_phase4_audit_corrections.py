@@ -14,6 +14,7 @@ from django.test import RequestFactory, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.orders.admin import (
     OrderAdmin,
@@ -40,6 +41,7 @@ PASSWORD = 'kdm-phase4-audit-1'
 def _user(username, role):
     return User.objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -123,7 +125,7 @@ class AuditBase(TestCase):
         return order
 
     def _collect_cod(self, order, amount=None):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         return self.client.post(
             reverse('orders:delivery_cod_collect', args=[order.pk]),
             {'amount_paid': str(amount if amount is not None else order.total)},
@@ -174,8 +176,9 @@ class AdminProtectionTests(AuditBase):
         super().setUp()
         self.root = User.objects.create_superuser(
             username='p4a_root', password=PASSWORD, role='admin',
+            email=unique_email(),
         )
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
 
     def _change_url(self, order):
         return reverse('admin:orders_order_change', args=[order.pk])
@@ -354,7 +357,7 @@ class AdminProtectionTests(AuditBase):
         order.refresh_from_db()
         self.assertTrue(cod_collection_recorded(order))
 
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         response = self.client.post(
             self._change_url(order),
             _admin_payload(
@@ -380,7 +383,7 @@ class AdminProtectionTests(AuditBase):
         self._collect_cod(order)
         order.refresh_from_db()
 
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         response = self.client.post(
             self._change_url(order),
             _admin_payload(
@@ -592,7 +595,7 @@ class CodCorrectionTests(AuditBase):
         with self.assertRaises(ValueError):
             validate_status_transition('ready', 'completed', order=order)
 
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:update_status', args=[order.pk]),
             {'status': 'completed'},
@@ -603,7 +606,7 @@ class CodCorrectionTests(AuditBase):
 
     def test_audit_failure_rolls_back_cod_collection(self):
         order = self._confirmed_cod()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with mock.patch(
             'apps.orders.services.log_action',
             side_effect=RuntimeError('audit down'),
@@ -633,7 +636,7 @@ class DeliveryGcashVerificationTests(AuditBase):
         return order
 
     def _verify(self, order):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         return self.client.post(
             reverse('orders:verify_gcash_payment', args=[order.pk]),
         )
@@ -760,7 +763,7 @@ class KitchenQueueTrackingCorrectionTests(AuditBase):
 
     def test_ineligible_delivery_cannot_be_marked_ready(self):
         order = self._delivery_order(status='preparing')
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.post(
             reverse('kitchen:mark_ready', args=[order.pk]),
         )
@@ -772,7 +775,7 @@ class KitchenQueueTrackingCorrectionTests(AuditBase):
 
     def test_non_delivery_kitchen_and_queue_behavior_unchanged(self):
         order = _order(order_type='dine_in', status='preparing', is_paid=True)
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(reverse('kitchen:api_orders'))
         ids = {row['order_id'] for row in response.json()['preparing']}
         self.assertIn(order.pk, ids)
@@ -807,7 +810,7 @@ class KitchenQueueTrackingCorrectionTests(AuditBase):
 class QuotationAuditRollbackTests(AuditBase):
     def _quoted_delivery(self):
         order = self._delivery_order()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:delivery_quotation_submit', args=[order.pk]),
             {'quoted_fee': '25.00', 'adjustment_reason': 'Initial quote'},
@@ -893,7 +896,7 @@ class CodCollectionDisplayTests(AuditBase):
             change_amount=Decimal('0.00'),
             cashier=self.cashier,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('orders:order_detail', args=[order.pk]),
         )
@@ -906,7 +909,7 @@ class CodCollectionDisplayTests(AuditBase):
 
     def test_order_detail_shows_not_applicable_for_non_cod_delivery(self):
         order = self._approved_delivery(payment_method='gcash')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('orders:order_detail', args=[order.pk]),
         )
@@ -925,7 +928,7 @@ class CodCollectionDisplayTests(AuditBase):
                     payment_method='cash', is_paid=False,
                     total=Decimal('100.00'),
                 )
-                self.client.force_login(self.cashier)
+                establish_otp_proof(self.client, self.cashier)
                 response = self.client.get(
                     reverse('orders:order_detail', args=[order.pk]),
                 )
@@ -949,7 +952,7 @@ class ReceiptConsistencyTests(AuditBase):
         order.packaging_fee = Decimal('5.00')
         order.total = Decimal('105.00')
         order.save(update_fields=['packaging_fee', 'total'])
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('orders:order_detail', args=[order.pk]),
         )

@@ -8,6 +8,7 @@ from django.db import IntegrityError, OperationalError, connection, transaction
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.orders.models import (
     DeliveryQuotation,
@@ -23,6 +24,7 @@ PASSWORD = 'kdm-quotation-test-1'
 def _user(username, role):
     return User.objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -76,7 +78,7 @@ class DeliveryQuotationPermissionTests(TestCase):
 
     def test_admin_and_cashier_can_view_delivery_order_details(self):
         for user in (self.admin, self.cashier):
-            self.client.force_login(user)
+            establish_otp_proof(self.client, user)
             response = self.client.get(
                 reverse('orders:order_detail', args=[self.order.pk]),
             )
@@ -89,7 +91,7 @@ class DeliveryQuotationPermissionTests(TestCase):
             zone = _zone(name=f'Zone {index}')
             order.delivery_zone = zone
             order.save(update_fields=['delivery_zone'])
-            self.client.force_login(user)
+            establish_otp_proof(self.client, user)
             response = self.client.post(
                 _submit_url(order),
                 {'quoted_fee': '25.00', 'adjustment_reason': 'Default fee'},
@@ -104,31 +106,31 @@ class DeliveryQuotationPermissionTests(TestCase):
 
     def test_kitchen_and_customer_cannot_access_quotation_pages_or_actions(self):
         for user in (self.kitchen, self.customer):
-            self.client.force_login(user)
-            self.assertEqual(
+            establish_otp_proof(self.client, user)
+            self.assertRedirects(
                 self.client.post(
                     _submit_url(self.order),
                     {'quoted_fee': '20.00', 'adjustment_reason': 'Test'},
-                ).status_code,
-                302,
-                user.role,
+                ),
+                reverse('menu:index'), fetch_redirect_response=False,
+                msg_prefix=user.role,
             )
-            self.assertEqual(
+            self.assertRedirects(
                 self.client.get(
                     reverse('orders:order_detail', args=[self.order.pk]),
-                ).status_code,
-                302,
-                user.role,
+                ),
+                reverse('menu:index'), fetch_redirect_response=False,
+                msg_prefix=user.role,
             )
         self.assertEqual(DeliveryQuotation.objects.count(), 0)
 
     def test_sidebar_has_no_delivery_quotations_link_and_keeps_delivery_zones(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(reverse('kitchen:orders'))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'Delivery Quotations')
 
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('orders:order_detail', args=[self.order.pk]),
         )
@@ -138,7 +140,7 @@ class DeliveryQuotationPermissionTests(TestCase):
         self.assertContains(response, 'aria-label="Delivery Zones"')
 
     def test_removed_standalone_quotation_list_url_returns_404(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/orders/manage/delivery-quotations/')
         self.assertEqual(response.status_code, 404)
 
@@ -147,7 +149,7 @@ class DeliveryQuotationInitialTests(TestCase):
 
     def setUp(self):
         self.cashier = _user('quote_initial_cashier', 'cashier')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.zone = _zone(name='Zone A', fee='25.00')
         DeliveryZoneArea.objects.create(
             zone=self.zone, area_name='Barangay Malinis',
@@ -258,7 +260,7 @@ class DeliveryQuotationValidationTests(TestCase):
 
     def setUp(self):
         self.cashier = _user('quote_validation_cashier', 'cashier')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.zone = _zone(name='Zone A', fee='25.00')
         self.order = _order(
             delivery_zone=self.zone,
@@ -334,7 +336,7 @@ class DeliveryQuotationRevisionTests(TestCase):
 
     def setUp(self):
         self.cashier = _user('quote_revision_cashier', 'cashier')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.zone = _zone(name='Zone A', fee='25.00')
         self.order = _order(
             delivery_zone=self.zone,
@@ -498,7 +500,7 @@ class DeliveryQuotationAuditTests(TestCase):
 
     def setUp(self):
         self.admin = _user('quote_audit_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.zone = _zone(name='Zone A', fee='25.00')
         self.order = _order(
             delivery_zone=self.zone,
@@ -646,7 +648,7 @@ class DeliveryQuotationIntegrityTests(TestCase):
 
     def setUp(self):
         self.cashier = _user('quote_integrity_cashier', 'cashier')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.order = _order()
 
     def test_unique_order_version_constraint_blocks_duplicates(self):

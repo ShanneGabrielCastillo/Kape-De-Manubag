@@ -32,6 +32,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import unique_email
 from apps.audit.models import AuditLog
 from apps.inventory.models import (
     IngredientMovementLog,
@@ -75,6 +76,7 @@ def _user(username=None, role='admin'):
     return CustomUser.objects.create_user(
         username=username or f'p1_user_{_uid()}',
         password=PASSWORD, role=role,
+        email=unique_email(),
     )
 
 

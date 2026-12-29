@@ -19,6 +19,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     PackagingProfile,
     PackagingRuleSubmission,
@@ -40,6 +41,7 @@ def _uid():
 def _user(role='cashier'):
     return User.objects.create_user(
         username=f'lock_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -104,7 +106,7 @@ class EditFormRenderingTests(EditLockBase):
     """1. Product, size and order type are not editable on the Edit form."""
 
     def test_product_size_and_order_type_are_read_only_text(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         body = self.client.get(self.url).content.decode()
 
         # The saved values are shown.
@@ -123,14 +125,14 @@ class EditFormRenderingTests(EditLockBase):
         self.assertNotIn('add a new rule', body)
 
     def test_editable_fields_are_still_dropdowns_and_checkbox(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         body = self.client.get(self.url).content.decode()
 
         self.assertIn('name="profile_id"', body)
         self.assertIn('name="use_packaging_profile"', body)
 
     def test_cashier_sees_the_same_read_only_form(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         body = self.client.get(self.url).content.decode()
 
         self.assertNotIn('name="size"', body)
@@ -141,7 +143,7 @@ class CraftedEditPostTests(EditLockBase):
     """2. A crafted POST cannot change product, size or order type."""
 
     def test_owner_crafted_post_keeps_the_saved_combination(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(self.url, self._crafted_payload())
         self.assertRedirects(response, reverse('inventory:packaging_rule_list'))
 
@@ -151,7 +153,7 @@ class CraftedEditPostTests(EditLockBase):
         self.assertEqual(self.rule.order_type, 'takeout')
 
     def test_cashier_crafted_post_proposes_the_saved_combination(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(self.url, self._crafted_payload())
         self.assertRedirects(response, reverse('inventory:packaging_rule_list'))
 
@@ -168,7 +170,7 @@ class CraftedEditPostTests(EditLockBase):
 
     def test_form_ignores_a_missing_combination(self):
         # A POST without the three fields at all still keeps the saved values.
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(self.url, {
             'use_packaging_profile': 'on',
             'profile_id':   self.other_profile.pk,
@@ -185,13 +187,13 @@ class EditableFieldsTests(EditLockBase):
     """3 and 4. The profile and the "No packaging" flag still change."""
 
     def test_profile_can_still_be_changed(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(self.url, self._crafted_payload())
         self.rule.refresh_from_db()
         self.assertEqual(self.rule.profile, self.other_profile)
 
     def test_no_packaging_can_still_be_changed(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(self.url, {
             'size': 'none',
             'order_type': 'takeout',
@@ -203,7 +205,7 @@ class EditableFieldsTests(EditLockBase):
         self.assertIsNone(self.rule.profile_id)
 
     def test_cashier_profile_correction_is_proposed(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(self.url, self._crafted_payload())
         submission = PackagingRuleSubmission.objects.get(target_rule=self.rule)
         self.assertEqual(submission.profile, self.other_profile)
@@ -225,7 +227,7 @@ class EditAndApproveLockTests(EditLockBase):
 
     def test_new_proposal_page_shows_the_combination_as_text(self):
         submission = self._submission()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         url = reverse(
             'inventory:packaging_rule_submission_edit_approve',
             args=[submission.pk],
@@ -248,7 +250,7 @@ class EditAndApproveLockTests(EditLockBase):
 
     def test_new_proposal_approves_the_proposed_combination(self):
         submission = self._submission()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         url = reverse(
             'inventory:packaging_rule_submission_edit_approve',
             args=[submission.pk],
@@ -282,7 +284,7 @@ class EditAndApproveLockTests(EditLockBase):
         submission = self._submission(
             target_rule=rule, size='medium', order_type='takeout',
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         url = reverse(
             'inventory:packaging_rule_submission_edit_approve',
             args=[submission.pk],
@@ -304,7 +306,7 @@ class EditAndApproveLockTests(EditLockBase):
 
     def test_proposal_keeps_its_own_values_for_audit(self):
         submission = self._submission(size='small', order_type='dine_in')
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         url = reverse(
             'inventory:packaging_rule_submission_edit_approve',
             args=[submission.pk],
@@ -324,7 +326,7 @@ class EditAndApproveLockTests(EditLockBase):
 
     def test_approve_as_submitted_still_works(self):
         submission = self._submission()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             reverse(
                 'inventory:packaging_rule_submission_edit_approve',

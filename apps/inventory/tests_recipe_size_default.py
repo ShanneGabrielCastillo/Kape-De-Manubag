@@ -35,6 +35,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.forms import RecipeForm
 from apps.inventory.models import Recipe
 from apps.menu.models import Category, Product
@@ -53,6 +54,7 @@ def _uid():
 def _admin():
     return User.objects.create_user(
         username=f'u_{_uid()}', password=_PASSWORD, role='admin',
+        email=unique_email(),
     )
 
 
@@ -143,7 +145,7 @@ class RecipeCreateSizeTests(TestCase):
     """recipe_create view."""
 
     def setUp(self):
-        self.client.force_login(_admin())
+        establish_otp_proof(self.client, _admin())
 
     def test_create_without_size_for_unsized_product(self):
         product = _product(has_sizes=False)

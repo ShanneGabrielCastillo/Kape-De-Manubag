@@ -17,6 +17,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, make_user
 from apps.inventory.models import InventoryLog
 from apps.menu.models import Category, Product
 from apps.orders.models import Cart, CartItem, Order, OrderItem
@@ -140,10 +141,10 @@ class PosOrderAtomicityTests(TestCase):
     """Cashier POS orders: order + items + stock deduction."""
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='pos_cashier', password=PASSWORD, role='cashier',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.product = Product.objects.create(
             category=self.category, name='Iced Coffee', price='60.00',
@@ -423,7 +424,7 @@ class PosOrderAtomicityTests(TestCase):
     def test_pos_order_notes_visible_in_kitchen_view(self):
         """POS order notes appear in the kitchen orders view."""
         from apps.accounts.models import CustomUser as User
-        kitchen_user = User.objects.create_user(
+        kitchen_user = make_user(
             username='kitchen_staff_notes', password=PASSWORD, role='kitchen_staff',
         )
         response = self._post_pos_with_notes('No ice please', quantity=1)
@@ -433,7 +434,7 @@ class PosOrderAtomicityTests(TestCase):
         # Advance to preparing so it appears in the kitchen queue
         order.status = 'preparing'
         order.save(update_fields=['status'])
-        self.client.force_login(kitchen_user)
+        establish_otp_proof(self.client, kitchen_user)
         kitchen_response = self.client.get(reverse('kitchen:orders'))
         self.assertEqual(kitchen_response.status_code, 200)
         self.assertContains(kitchen_response, 'No ice please')
@@ -487,10 +488,10 @@ class DuplicateOrderProtectionTests(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='dup_cashier', password=PASSWORD, role='cashier',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.product = Product.objects.create(
             category=self.category, name='Iced Coffee', price='60.00',
@@ -614,10 +615,10 @@ class CancellationAtomicityTests(TestCase):
     """Order cancellation: status change + stock restore commit together."""
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='cancel_cashier', password=PASSWORD, role='cashier',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.product = Product.objects.create(
             category=self.category, name='Iced Coffee', price='60.00',
@@ -703,10 +704,10 @@ class RestockAtomicityTests(TestCase):
     answer a POST with success (410 Gone + explicit error instead)."""
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='restock_cashier', password=PASSWORD, role='cashier',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.product = Product.objects.create(
             category=self.category, name='Iced Coffee', price='60.00',
@@ -763,7 +764,7 @@ class StockAvailabilityGuardTests(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='stock_cashier', password=PASSWORD, role='cashier',
         )
         self.category = Category.objects.create(name='Drinks', slug='drinks')
@@ -879,7 +880,7 @@ class StockAvailabilityGuardTests(TestCase):
     # ── POS (server side) ──────────────────────────────────────────────────
 
     def _post_pos(self, quantity=1):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         return self.client.post(
             reverse('orders:create_pos_order'),
             json.dumps({
@@ -961,7 +962,7 @@ class StockAvailabilityGuardTests(TestCase):
         # Phase 7D-2B: the embedded figure is the DERIVED availability
         # (floor(100/10) = 10), never a frozen stock_quantity.
         product = self._ingredient_card_product('SG Card Ok', on_hand=100)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('orders:pos'))
         self.assertContains(response, f'data-product-id="{product.pk}"')
         self.assertContains(response, 'data-stock="10"')
@@ -971,7 +972,7 @@ class StockAvailabilityGuardTests(TestCase):
         # Phase 7D-2B: a derived-zero ingredient product renders the out
         # card (complete config, floor(5/10) = 0 units).
         product = self._ingredient_card_product('SG Card Out', on_hand=5)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('orders:pos'))
         self.assertContains(response, 'pos-item--out')
         self.assertContains(response, 'data-stock="0"')
@@ -994,10 +995,10 @@ class PosSearchTests(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='pos_search_cashier', password=PASSWORD, role='cashier',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
     def _catalog(self, categories=2, products_per_category=3,
                  mode='ingredient'):
@@ -1082,10 +1083,10 @@ class PosDraftStatusTests(TestCase):
     restores a completed order."""
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='draft_cashier', password=PASSWORD, role='cashier',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.product = Product.objects.create(
             category=self.category, name='Iced Coffee', price='60.00',
@@ -1152,11 +1153,11 @@ class NewOrderRealtimePayloadTests(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='rt-payload-cashier', password=PASSWORD,
             role='cashier', is_active=True,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.category = Category.objects.create(name='Coffee', slug='coffee-rt')
         self.product = Product.objects.create(
             category=self.category, name='Espresso', price='60.00',
@@ -1223,7 +1224,7 @@ class PaymentFirstFlowTests(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='pf_cashier', password='pf-pass-1', role='cashier',
         )
         self.category = Category.objects.create(name='Drinks', slug='drinks-pf')
@@ -1284,7 +1285,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_accept_order_rejects_unpaid_order(self):
         """Accepting an unpaid customer order must return 400 regardless of UI state."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._customer_order()
         self.assertFalse(order.is_paid)
 
@@ -1313,7 +1314,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_accept_order_rejects_already_preparing(self):
         """accept_order on an order already in preparing must return error."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._customer_order()
         # Manually advance to preparing (simulating a prior accept)
         order.is_paid = True
@@ -1329,7 +1330,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_accept_order_rejects_pos_order(self):
         """accept_order must reject POS orders (cashier set) — not customer flow."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._customer_order()
         # Make it look like a POS order by assigning a cashier
         order.is_paid = True
@@ -1345,7 +1346,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_process_payment_cash_advances_to_preparing(self):
         """Cash payment confirms AND auto-advances awaiting_payment → preparing."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._customer_order()
 
         response = self.client.post(
@@ -1366,7 +1367,7 @@ class PaymentFirstFlowTests(TestCase):
     def test_process_payment_gcash_blocked_for_customer_order(self):
         """process_payment must reject GCash for customer orders that have a
         pending submitted screenshot — those must go through verify_gcash_payment."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._customer_order()
         order.payment_method = 'gcash'
         order.gcash_status = 'pending'
@@ -1388,7 +1389,7 @@ class PaymentFirstFlowTests(TestCase):
     def test_process_payment_gcash_onsite_allowed_without_reference(self):
         """Onsite GCash (no customer-submitted reference) must be confirmable
         via process_payment — staff is manually verifying the payment."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._customer_order()
         order.payment_method = 'gcash'
         order.gcash_status = 'none'  # no customer reference submitted
@@ -1413,7 +1414,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_duplicate_payment_rejected(self):
         """A second payment attempt on an already-paid order must be rejected."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._customer_order()
         order.is_paid = True
         order.save(update_fields=['is_paid'])
@@ -1652,7 +1653,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_verify_gcash_marks_paid_and_prepares(self):
         """Staff verification: gcash_status→verified, is_paid→True, status→preparing."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_order()
         order.gcash_status = 'pending'
         order.gcash_reference = 'VERIFY123'
@@ -1688,7 +1689,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_verify_gcash_blocks_already_processed(self):
         """verify_gcash_payment must reject if gcash_status is 'verified'."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_order()
         order.gcash_status = 'verified'
         order.is_paid = True
@@ -1702,7 +1703,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_verify_gcash_idempotent_blocks_double_verify(self):
         """Second verification attempt on already-paid order must be rejected."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_order()
         order.is_paid = True
         order.gcash_status = 'verified'
@@ -1716,7 +1717,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_reject_gcash_resets_to_rejected_allows_resubmit(self):
         """Staff reject: gcash_status→rejected, is_paid stays False."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_order()
         order.gcash_status = 'pending'
         order.gcash_reference = 'BADREF123'
@@ -1737,7 +1738,7 @@ class PaymentFirstFlowTests(TestCase):
 
     def test_verify_gcash_does_not_deduct_inventory_again(self):
         """GCash verification must not deduct inventory a second time."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_order()
         order.gcash_status = 'pending'
         order.gcash_reference = 'INV_TEST'
@@ -1779,10 +1780,10 @@ class GCashPaymentDetailTest(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='detail_cashier', password=PASSWORD, role='cashier',
         )
-        self.kitchen = CustomUser.objects.create_user(
+        self.kitchen = make_user(
             username='detail_kitchen', password=PASSWORD, role='kitchen_staff',
         )
         self.category = Category.objects.create(name='Drinks', slug='drinks-detail')
@@ -1820,7 +1821,7 @@ class GCashPaymentDetailTest(TestCase):
 
     def test_cashier_gets_200_with_correct_fields(self):
         """Authenticated cashier on a pending GCash order receives 200 JSON with all expected fields."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_pending_order()
 
         response = self.client.get(self._url(order.pk))
@@ -1837,7 +1838,7 @@ class GCashPaymentDetailTest(TestCase):
 
     def test_response_does_not_include_tracking_token(self):
         """The JSON response must not expose the order's tracking_token."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_pending_order()
 
         response = self.client.get(self._url(order.pk))
@@ -1849,7 +1850,7 @@ class GCashPaymentDetailTest(TestCase):
 
     def test_returns_400_for_already_paid_order(self):
         """Returns 400 when the order is already paid (is_paid=True)."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_pending_order()
         order.is_paid = True
         order.gcash_status = 'verified'
@@ -1862,7 +1863,7 @@ class GCashPaymentDetailTest(TestCase):
 
     def test_returns_400_for_cash_order(self):
         """Returns 400 when payment_method is not 'gcash'."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = Order.objects.create(
             customer_name='Cash Customer',
             status='awaiting_payment',
@@ -1877,7 +1878,7 @@ class GCashPaymentDetailTest(TestCase):
 
     def test_returns_400_for_gcash_not_pending(self):
         """Returns 400 when payment_method is 'gcash' but gcash_status is not 'pending'."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_pending_order()
         order.gcash_status = 'none'
         order.save(update_fields=['gcash_status'])
@@ -1906,7 +1907,7 @@ class GCashPaymentDetailTest(TestCase):
 
     def test_kitchen_staff_cannot_access_endpoint(self):
         """Kitchen staff (non-cashier) must not gain access — receives JSON 403."""
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         order = self._gcash_pending_order()
 
         response = self.client.get(self._url(order.pk))
@@ -1919,7 +1920,7 @@ class GCashPaymentDetailTest(TestCase):
 
     def test_post_returns_405(self):
         """Only GET is allowed; POST returns 405."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         order = self._gcash_pending_order()
 
         response = self.client.post(self._url(order.pk))
@@ -1936,7 +1937,7 @@ class CustomerReceiptTests(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='receipt_cashier', password=PASSWORD, role='cashier',
         )
         self.category = Category.objects.create(
@@ -2158,7 +2159,7 @@ class CustomerReceiptTests(TestCase):
     def test_staff_print_receipt_works_for_cashier(self):
         """Authenticated cashier must be able to access the staff receipt."""
         order = self._make_order(payment_method='cash', is_paid=True)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('orders:print_receipt', args=[order.pk])
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
@@ -2209,7 +2210,7 @@ class PaidAtTimestampTests(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='paidat_cashier', password=PASSWORD_PAT, role='cashier',
         )
         self.category = Category.objects.create(
@@ -2219,7 +2220,7 @@ class PaidAtTimestampTests(TestCase):
             category=self.category, name='Latte', price='80.00',
             stock_quantity=50, inventory_tracking_mode='legacy',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
     # ── Helpers ────────────────────────────────────────────────────────────
 
@@ -2535,10 +2536,10 @@ class OrderListFilterTests(TestCase):
     realtime (those have their own test classes)."""
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='list_filter_cashier', password=PASSWORD, role='cashier',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.url = reverse('orders:order_list')
 
     def _order(self, customer_name='Walk-in Customer', status='awaiting_payment',
@@ -2667,10 +2668,10 @@ class OrderListAjaxTests(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='ajax_cashier', password=PASSWORD, role='cashier',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.url = reverse('orders:order_list')
         self.category = Category.objects.create(name='Drinks', slug='drinks')
         self.product = Product.objects.create(
@@ -2791,10 +2792,10 @@ class OrderListC13SelectTests(TestCase):
     """
 
     def setUp(self):
-        self.admin = CustomUser.objects.create_user(
+        self.admin = make_user(
             username='c13_admin', password=PASSWORD, role='admin',
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.url = reverse('orders:order_list')
 
     def _html(self):
@@ -2945,10 +2946,10 @@ class StatusChangedOnCommitTests(TestCase):
     """
 
     def setUp(self):
-        self.cashier = CustomUser.objects.create_user(
+        self.cashier = make_user(
             username='sc_cashier', password=PASSWORD, role='cashier',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
     def _make_preparing_order(self):
         """Create a plain order (no inventory items) already in 'preparing'.

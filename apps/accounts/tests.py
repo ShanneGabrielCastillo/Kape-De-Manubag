@@ -2793,10 +2793,18 @@ class MFAEncryptionKeyTests(SimpleTestCase):
 
     @override_settings(
         DEBUG=False, MFA_ENCRYPTION_KEY='', MFA_ALLOW_SECRET_KEY_FALLBACK=True)
-    def test_fallback_outside_debug_is_a_warning(self):
+    def test_fallback_outside_debug_is_rejected(self):
+        with self.assertRaises(ImproperlyConfigured):
+            mfa.encrypt_secret(self.SECRET)
+        self.assertEqual([e.id for e in self._check()], ['accounts.E001'])
+
+    @override_settings(
+        DEBUG=False, MFA_ENCRYPTION_KEY=VALID_KEY,
+        MFA_ALLOW_SECRET_KEY_FALLBACK=True)
+    def test_configured_key_wins_even_when_fallback_enabled(self):
         token = mfa.encrypt_secret(self.SECRET)
         self.assertEqual(mfa.decrypt_secret(token), self.SECRET)
-        self.assertEqual([w.id for w in self._check()], ['accounts.W001'])
+        self.assertEqual(self._check(), [])
 
     @override_settings(
         DEBUG=False, MFA_ENCRYPTION_KEY='not-a-fernet-key',

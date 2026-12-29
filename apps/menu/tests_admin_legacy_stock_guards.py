@@ -21,6 +21,7 @@ from django.contrib.auth import get_user_model
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import InventoryLog
 from apps.menu.admin import ProductAdmin
 from apps.menu.models import Category, Product
@@ -33,12 +34,14 @@ PASSWORD = 'legacy-stock-guard-pass'
 def _superuser(username='legacy_guard_root'):
     return get_user_model().objects.create_superuser(
         username=username, password=PASSWORD, role='admin',
+        email=unique_email(),
     )
 
 
 def _staff(username='legacy_guard_staff'):
     return get_user_model().objects.create_user(
         username=username, password=PASSWORD, role='admin',
+        email=unique_email(),
     )
 
 
@@ -64,7 +67,7 @@ def _product(category, *, mode, name, stock=50, threshold=10):
 class LegacyProductAdminStockTests(TestCase):
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.category = _category()
         self.product = _product(
             self.category,
@@ -222,7 +225,7 @@ class LegacyProductAdminStockTests(TestCase):
 class LegacyStaffStockWorkflowTests(TestCase):
     def setUp(self):
         self.staff = _staff()
-        self.client.force_login(self.staff)
+        establish_otp_proof(self.client, self.staff)
         self.category = _category('Legacy Staff Drinks')
         self.product = _product(
             self.category,

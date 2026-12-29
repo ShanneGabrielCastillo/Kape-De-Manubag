@@ -44,6 +44,7 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import unique_email
 from apps.inventory.models import InventoryItem, Recipe, RecipeItem
 from apps.menu.models import Category, Product
 
@@ -66,7 +67,10 @@ def _uid():
 
 def _user(username=None, role='admin'):
     uid = username or f'user_{_uid()}'
-    return User.objects.create_user(username=uid, password=_PASSWORD, role=role)
+    return User.objects.create_user(
+        username=uid, password=_PASSWORD, role=role,
+        email=unique_email(),
+    )
 
 
 def _category(name=None):

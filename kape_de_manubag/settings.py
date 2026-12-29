@@ -442,8 +442,8 @@ else:
 # accounts.E001) instead of silently deriving one. Local development and the
 # test suite may derive a dedicated key from SECRET_KEY instead; that fallback
 # is allowed by MFA_ALLOW_SECRET_KEY_FALLBACK (defaults to DEBUG, i.e. on for
-# development and off for production) and is surfaced by system check
-# accounts.W001 when it is used outside DEBUG. A SECRET_KEY rotation makes
+# development and off for production) and is rejected by system check
+# accounts.E001 when it is used outside DEBUG. A SECRET_KEY rotation makes
 # fallback-encrypted authenticators unreadable -- recovery codes still work,
 # and `manage.py mfa_reset <username>` restores access.
 MFA_ENCRYPTION_KEY = os.environ.get('MFA_ENCRYPTION_KEY', '')

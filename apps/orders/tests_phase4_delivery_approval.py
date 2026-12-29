@@ -13,6 +13,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.orders.models import (
     DeliveryQuotation,
@@ -33,6 +34,7 @@ PASSWORD = 'kdm-phase4-test-1'
 def _user(username, role):
     return User.objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -102,7 +104,7 @@ class Phase4Base(TestCase):
         return order
 
     def _submit_quote(self, order, fee='25.00', reason='Initial quote'):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:delivery_quotation_submit', args=[order.pk]),
             {'quoted_fee': fee, 'adjustment_reason': reason},
@@ -145,13 +147,13 @@ class Phase4Base(TestCase):
         return order, q
 
     def _confirm_delivery(self, order, user=None):
-        self.client.force_login(user or self.cashier)
+        establish_otp_proof(self.client, user or self.cashier)
         return self.client.post(
             reverse('orders:delivery_order_confirm', args=[order.pk]),
         )
 
     def _collect_cod(self, order, amount=None):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         return self.client.post(
             reverse('orders:delivery_cod_collect', args=[order.pk]),
             {'amount_paid': str(amount if amount is not None else order.total)},
@@ -264,7 +266,7 @@ class CustomerQuotationViewTests(Phase4Base):
                 order = self._delivery_order(
                     subtotal=subtotal, discount=discount, total=total,
                 )
-                self.client.force_login(self.cashier)
+                establish_otp_proof(self.client, self.cashier)
                 response = self.client.post(
                     reverse('orders:delivery_quotation_submit', args=[order.pk]),
                     {'quoted_fee': '0.00', 'adjustment_reason': 'No fee'},
@@ -427,7 +429,7 @@ class CustomerQuotationViewTests(Phase4Base):
     def test_completed_or_cancelled_order_cannot_accept_quotation(self):
         for status in ('completed', 'cancelled'):
             order = self._delivery_order(status=status)
-            self.client.force_login(self.cashier)
+            establish_otp_proof(self.client, self.cashier)
             # Quotation submit is blocked for terminal orders, so insert directly.
             q = DeliveryQuotation.objects.create(
                 order=order, version=1, status='quoted', quoted_fee=Decimal('25.00'),
@@ -455,7 +457,7 @@ class CustomerQuotationViewTests(Phase4Base):
         order = self._delivery_order()
         q = self._submit_quote(order)
         self._accept_quote(order, q.version)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:delivery_quotation_submit', args=[order.pk]),
             {'quoted_fee': '40.00', 'adjustment_reason': 'No longer allowed'},
@@ -508,11 +510,14 @@ class StaffDeliveryConfirmationTests(Phase4Base):
     def test_kitchen_and_customer_cannot_confirm_delivery(self):
         order, q = self._approved_delivery()
         for user in (self.kitchen, self.customer):
-            self.client.force_login(user)
+            establish_otp_proof(self.client, user)
             response = self.client.post(
                 reverse('orders:delivery_order_confirm', args=[order.pk]),
             )
-            self.assertEqual(response.status_code, 302)
+            self.assertRedirects(
+                response, reverse('menu:index'), fetch_redirect_response=False,
+                msg_prefix=user.role,
+            )
             order.refresh_from_db()
             self.assertIsNone(order.delivery_confirmed_at)
             self.assertNotEqual(order.status, 'preparing')
@@ -537,7 +542,7 @@ class StaffDeliveryConfirmationTests(Phase4Base):
 
     def test_gcash_confirmation_succeeds_after_approval_and_verification(self):
         order, q = self._pending_gcash_delivery()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         verify = self.client.post(
             reverse('orders:verify_gcash_payment', args=[order.pk]),
         )
@@ -569,7 +574,7 @@ class StaffDeliveryConfirmationTests(Phase4Base):
 
     def test_audit_failure_rolls_back_confirmation(self):
         order, q = self._approved_delivery()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with mock.patch(
             'apps.orders.views.log_action', side_effect=RuntimeError('audit down'),
         ):
@@ -586,7 +591,7 @@ class DeliveryPaymentTests(Phase4Base):
 
     def test_delivery_cod_cannot_be_processed_as_advance_payment(self):
         order, q = self._approved_delivery(payment_method='cash')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:process_payment', args=[order.pk]),
             {'amount_paid': '125.00', 'payment_method': 'cash'},
@@ -598,7 +603,7 @@ class DeliveryPaymentTests(Phase4Base):
 
     def test_generic_accept_cannot_bypass_delivery_confirmation(self):
         order, q = self._approved_delivery()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:accept_order', args=[order.pk]),
         )
@@ -640,7 +645,7 @@ class DeliveryPaymentTests(Phase4Base):
 
     def test_gcash_verification_uses_approved_total_and_does_not_prepare(self):
         order, q = self._pending_gcash_delivery(fee='25.00')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:verify_gcash_payment', args=[order.pk]),
         )
@@ -656,7 +661,7 @@ class DeliveryPaymentTests(Phase4Base):
         order = self._delivery_order(payment_method='gcash')
         order.gcash_status = 'pending'
         order.save(update_fields=['gcash_status'])
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:verify_gcash_payment', args=[order.pk]),
         )
@@ -667,7 +672,7 @@ class DeliveryPaymentTests(Phase4Base):
 
     def test_non_delivery_payment_workflow_unchanged(self):
         order = _order(order_type='dine_in', total=Decimal('100.00'))
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:process_payment', args=[order.pk]),
             {'amount_paid': '100.00', 'payment_method': 'cash'},
@@ -683,7 +688,7 @@ class DeliveryPaymentTests(Phase4Base):
             order_type='takeout', payment_method='gcash',
             gcash_status='pending', total=Decimal('100.00'),
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:verify_gcash_payment', args=[order.pk]),
         )
@@ -763,7 +768,7 @@ class CodCollectionAndCompletionTests(Phase4Base):
         order.save(update_fields=['status'])
         with self.assertRaises(ValueError):
             validate_status_transition('ready', 'completed', order=order)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:update_status', args=[order.pk]),
             {'status': 'completed'},
@@ -806,7 +811,7 @@ class CodCollectionAndCompletionTests(Phase4Base):
 class KitchenDeliveryVisibilityTests(Phase4Base):
 
     def _kitchen_visible_ids(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(reverse('kitchen:orders'))
         self.assertEqual(response.status_code, 200)
         api = self.client.get(reverse('kitchen:api_orders'))
@@ -842,7 +847,7 @@ class KitchenDeliveryVisibilityTests(Phase4Base):
 
     def test_confirmed_verified_gcash_delivery_visible(self):
         order, q = self._pending_gcash_delivery()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(reverse('orders:verify_gcash_payment', args=[order.pk]))
         self._confirm_delivery(order)
         order.refresh_from_db()
@@ -870,10 +875,20 @@ class KitchenDeliveryVisibilityTests(Phase4Base):
 
     def test_kitchen_cannot_confirm_or_collect(self):
         order, q = self._approved_delivery()
-        self.client.force_login(self.kitchen)
-        self.client.post(reverse('orders:delivery_order_confirm', args=[order.pk]))
+        establish_otp_proof(self.client, self.kitchen)
+        response = self.client.post(
+            reverse('orders:delivery_order_confirm', args=[order.pk]),
+        )
+        self.assertRedirects(
+            response, reverse('menu:index'), fetch_redirect_response=False,
+        )
         order.refresh_from_db()
         self.assertIsNone(order.delivery_confirmed_at)
-        self.client.post(reverse('orders:delivery_cod_collect', args=[order.pk]))
+        response = self.client.post(
+            reverse('orders:delivery_cod_collect', args=[order.pk]),
+        )
+        self.assertRedirects(
+            response, reverse('menu:index'), fetch_redirect_response=False,
+        )
         order.refresh_from_db()
         self.assertFalse(order.is_paid)

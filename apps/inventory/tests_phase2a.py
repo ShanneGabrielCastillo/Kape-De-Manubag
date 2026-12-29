@@ -41,6 +41,7 @@ from apps.inventory.services import (
     record_adjustment,
     record_wastage,
 )
+from apps.accounts.otp_test_support import unique_email
 from apps.menu.models import Category, Product
 
 User = get_user_model()
@@ -576,7 +577,12 @@ class RecordAdjustmentTests(TestCase):
         self.assertEqual(log.note, 'Physical count on 2026-10-31')
 
     def test_adjustment_records_performer(self):
-        user = User.objects.create_user(username='inv_adj', password=PASSWORD, role='admin')
+        user = User.objects.create_user(
+            username='inv_adj',
+            email=unique_email('inv_adj'),
+            password=PASSWORD,
+            role='admin',
+        )
         log = self._adjust(Decimal('900.000'), performed_by=user)
         self.assertEqual(log.performed_by, user)
 
@@ -709,7 +715,12 @@ class RecordWastageTests(TestCase):
         self.assertEqual(log.note, 'Past use-by date')
 
     def test_wastage_records_performer(self):
-        user = User.objects.create_user(username='waste_user', password=PASSWORD, role='admin')
+        user = User.objects.create_user(
+            username='waste_user',
+            email=unique_email('waste_user'),
+            password=PASSWORD,
+            role='admin',
+        )
         log = self._waste(Decimal('50.000'), performed_by=user)
         self.assertEqual(log.performed_by, user)
 
@@ -854,7 +865,10 @@ class LegacyCompatibilityTests(TestCase):
             stock_quantity=100,
         )
         self.admin = User.objects.create_user(
-            username='legacy_admin', password=PASSWORD, role='admin',
+            username='legacy_admin',
+            email=unique_email('legacy_admin'),
+            password=PASSWORD,
+            role='admin',
         )
 
     def test_product_stock_quantity_field_still_exists(self):

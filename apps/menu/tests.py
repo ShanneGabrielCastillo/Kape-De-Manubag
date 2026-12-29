@@ -15,6 +15,7 @@ from django.test import TestCase, RequestFactory, Client
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.models import Category, Product
 from apps.menu.forms import CategoryForm
 
@@ -28,6 +29,7 @@ def _make_admin():
         username='testadmin',
         password='pass123',
         role='admin',
+        email=unique_email(),
     )
 
 
@@ -168,7 +170,7 @@ class CategoryViewTest(TestCase):
     def setUp(self):
         self.admin = _make_admin()
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_create_category_with_drink_type(self):
         url = reverse('menu:category_create')
@@ -295,6 +297,7 @@ class ProductListFilterTests(TestCase):
             username='pl_admin',
             password='pass123',
             role='admin',
+            email=unique_email(),
         )
         cls.drinks = Category.objects.create(
             name='Drinks',
@@ -327,7 +330,7 @@ class ProductListFilterTests(TestCase):
 
     def setUp(self):
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.url = reverse('menu:product_list')
 
     # TC-01
@@ -465,12 +468,15 @@ class ProductListFilterTests(TestCase):
             username='pl_staff',
             password='pass123',
             role='staff',
+            email=unique_email(),
         )
         c = Client()
-        c.force_login(staff)
+        establish_otp_proof(c, staff)
         response = c.get(self.url)
-        # admin_required redirects or returns 403
-        self.assertIn(response.status_code, [302, 403])
+        # admin_required redirects non-admin authenticated users to the dashboard.
+        self.assertRedirects(
+            response, reverse('dashboard:index'), fetch_redirect_response=False,
+        )
 
 
 # ── Product List AJAX Tests ───────────────────────────────────────────────────
@@ -484,9 +490,10 @@ class ProductListAjaxTests(TestCase):
             username='ajax_admin_pl',
             password='pass123',
             role='admin',
+            email=unique_email(),
         )
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_product_list_results_region_present(self):
         response = self.client.get(reverse('menu:product_list'))

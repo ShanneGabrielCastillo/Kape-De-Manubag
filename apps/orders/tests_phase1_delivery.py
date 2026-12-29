@@ -9,6 +9,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     InventoryItem,
     PackagingProfile,
@@ -194,8 +195,9 @@ class DeliveryCheckoutTests(TestCase):
             username=f'delivery_user_{_uid()}',
             password=PASSWORD,
             role='customer',
+            email=unique_email(),
         )
-        self.client.force_login(user)
+        establish_otp_proof(self.client, user)
         _cart_with(self.client, self.product, quantity=1)
         response = self.client.post(reverse('orders:checkout'), {
             'customer_name': 'Logged In Customer',
@@ -253,6 +255,7 @@ class DeliveryIngredientInventoryTests(TestCase):
             username=f'delivery_cashier_{_uid()}',
             password=PASSWORD,
             role='cashier',
+            email=unique_email(),
         )
         self.product = _product(
             mode=Product.INVENTORY_TRACKING_INGREDIENT,
@@ -337,7 +340,7 @@ class DeliveryIngredientInventoryTests(TestCase):
 
     def test_cancelled_delivery_releases_ingredient_and_packaging(self):
         order = self._place_delivery_order()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:update_status', args=[order.pk]),
             {'status': 'cancelled'},
@@ -362,6 +365,7 @@ class DeliveryDisplayTests(TestCase):
             username=f'delivery_staff_{_uid()}',
             password=PASSWORD,
             role='cashier',
+            email=unique_email(),
         )
         self.product = _product()
         self.order = Order.objects.create(
@@ -470,7 +474,7 @@ class DeliveryDisplayTests(TestCase):
         self.assertNotIn('customer_phone', data)
 
     def test_staff_order_detail_displays_delivery_details(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('orders:order_detail', args=[self.order.pk]))
         self.assertEqual(response.status_code, 200)
@@ -510,7 +514,7 @@ class DeliveryDisplayTests(TestCase):
         self.assertIn('Blue gate', pdf_html)
 
     def test_staff_print_receipt_shows_delivery_details(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('orders:print_receipt', args=[self.order.pk]))
         self.assertEqual(response.status_code, 200)

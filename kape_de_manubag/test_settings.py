@@ -68,6 +68,13 @@ SILENCED_SYSTEM_CHECKS = [
     'accounts.E005',
 ]
 
+# Deterministic test-only Fernet key. The Django test runner forces DEBUG=False,
+# so without a key the production check accounts.E001 would (correctly) fail
+# every test run. Tests that exercise the fallback or key validation override
+# MFA_ENCRYPTION_KEY and MFA_ALLOW_SECRET_KEY_FALLBACK explicitly.
+MFA_ENCRYPTION_KEY = 'Q6CyEBMEW95DWjm0b9lUOOUlZvs-Ulwld8xVvXFAm9o='
+MFA_ALLOW_SECRET_KEY_FALLBACK = False
+
 # ── Cloudinary pin: tests always run on the local filesystem backend ──────
 #
 # The production settings module has already read the developer's .env by the

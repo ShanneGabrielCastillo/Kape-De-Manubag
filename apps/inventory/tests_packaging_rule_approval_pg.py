@@ -17,6 +17,7 @@ from django.db import connection
 from django.test import TransactionTestCase
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import unique_email
 from apps.inventory.models import (
     InventoryItem,
     PackagingProfile,
@@ -60,6 +61,7 @@ def _require_postgresql(test_func):
 def _user(role='admin'):
     return User.objects.create_user(
         username=f'pgrule_{role}_{_uid()}', password='x', role=role,
+        email=unique_email(),
     )
 
 

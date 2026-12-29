@@ -26,6 +26,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     InventoryItem,
     PackagingProfile,
@@ -53,6 +54,7 @@ def _uid():
 def _user(role='admin'):
     return User.objects.create_user(
         username=f'ppcomp_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -150,7 +152,7 @@ class PackagingProfileComponentViewTests(TestCase):
 
     def setUp(self):
         self.user = _user()
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
 
     # ── 1. One component ──────────────────────────────────────────────────────
     def test_create_profile_with_one_component(self):
@@ -496,7 +498,7 @@ class PackagingProfileNavigationTests(TestCase):
 
     def setUp(self):
         self.user = _user()
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
 
     def test_detail_page_shows_edit_button_for_pending(self):
         profile = _pending_profile()
@@ -551,7 +553,7 @@ class PackagingProfileNavigationTests(TestCase):
 
     def test_revision_creates_editable_pending_copy(self):
         # A Cashier's revision waits for the Owner and stays editable.
-        self.client.force_login(_user(role='cashier'))
+        establish_otp_proof(self.client, _user(role='cashier'))
         name = f'RevCopyProfile_{_uid()}'
         profile = _approved_profile(name=name, revision=1)
         cup = _packaging()
@@ -604,7 +606,7 @@ class PackagingProfileNavigationTests(TestCase):
 
     def test_revision_number_is_max_plus_one(self):
         # Cashier: no automatic approval, so the copy is simply revision 3.
-        self.client.force_login(_user(role='cashier'))
+        establish_otp_proof(self.client, _user(role='cashier'))
         name = f'RevNumProfile_{_uid()}'
         approved = _approved_profile(name=name, revision=1)
         PackagingProfile.objects.create(

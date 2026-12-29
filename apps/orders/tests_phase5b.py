@@ -33,6 +33,11 @@ from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
+from apps.accounts.otp_test_support import (
+    establish_otp_proof,
+    make_user,
+    unique_email,
+)
 from apps.inventory.models import IngredientMovementLog, InventoryItem
 from apps.menu.models import Category, Product
 from apps.orders.models import (
@@ -776,7 +781,10 @@ def _approved_recipe(product, size='none', scope='all',
     User = get_user_model()
     approver, _ = User.objects.get_or_create(
         username='recipe_approver_5b2',
-        defaults={'role': 'cashier'},
+        defaults={
+            'role': 'cashier',
+            'email': unique_email('recipe_approver_5b2'),
+        },
     )
     r = Recipe.objects.create(
         product=product,
@@ -805,7 +813,10 @@ def _approved_packaging_profile(items=None, revision=1):
     User = get_user_model()
     approver, _ = User.objects.get_or_create(
         username='pp_approver_5b2',
-        defaults={'role': 'cashier'},
+        defaults={
+            'role': 'cashier',
+            'email': unique_email('pp_approver_5b2'),
+        },
     )
     name = f'TestProfile5B2_{_uid()}'
     pp = PackagingProfile.objects.create(
@@ -1797,7 +1808,10 @@ class DuplicateComponentTests(TestCase):
         User = get_user_model()
         approver, _ = User.objects.get_or_create(
             username='pp_approver_5b2_cross',
-            defaults={'role': 'cashier'},
+            defaults={
+                'role': 'cashier',
+                'email': unique_email('pp_approver_5b2_cross'),
+            },
         )
         # Create a packaging profile whose item is actually an ingredient
         pp = PackagingProfile.objects.create(
@@ -1864,10 +1878,10 @@ class ReservationRegressionTests(TestCase):
     def setUp(self):
         from django.contrib.auth import get_user_model
         User = get_user_model()
-        self.cashier = User.objects.create_user(
+        self.cashier = make_user(
             username='cashier5b2', password='pass', role='cashier'
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
     def test_checkout_legacy_order_unchanged(self):
         """Checkout flow for a legacy product: existing behavior identical."""
@@ -3921,7 +3935,7 @@ from django.urls import reverse as _reverse
 def _5b3b_cashier():
     """Create a cashier user for Stage 5B-3b tests."""
     User = _get_user_model()
-    return User.objects.create_user(
+    return make_user(
         username=f'cashier5B3b_{_uid()}',
         password='5b3b-pass',
         role='cashier',
@@ -3941,7 +3955,7 @@ def _5b3b_superuser():
 def _5b3b_kitchen_staff():
     """Create a kitchen_staff user for Stage 5B-3b tests."""
     User = _get_user_model()
-    return User.objects.create_user(
+    return make_user(
         username=f'ks5B3b_{_uid()}',
         password='5b3b-pass',
         role='kitchen_staff',
@@ -3963,7 +3977,7 @@ class NoOpCoordinatorHookTests(TestCase):
 
     def setUp(self):
         self.cashier = _5b3b_cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod, self.ingr = _5b3_ingredient_product_with_rule(
             qty_per_unit=Decimal('10.000'),
             on_hand=Decimal('1000.000'),
@@ -4050,7 +4064,7 @@ class NoOpCoordinatorHookTests(TestCase):
         Phase 6B: ingredients are consumed, reservation becomes consumed.
         """
         ks = _5b3b_kitchen_staff()
-        self.client.force_login(ks)
+        establish_otp_proof(self.client, ks)
 
         order, reservation = self._make_ingredient_awaiting_order()
         order.is_paid = True
@@ -4125,7 +4139,7 @@ class CoordinatorInvocationOrderTests(TestCase):
 
     def setUp(self):
         self.cashier = _5b3b_cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod, self.ingr = _5b3_ingredient_product_with_rule(
             qty_per_unit=Decimal('10.000'),
             on_hand=Decimal('1000.000'),
@@ -4175,7 +4189,7 @@ class CoordinatorInvocationOrderTests(TestCase):
         the Order row in the DB still has status='preparing'.
         """
         ks = _5b3b_kitchen_staff()
-        self.client.force_login(ks)
+        establish_otp_proof(self.client, ks)
 
         order = self._make_placed_order()
         order.is_paid = True
@@ -4381,7 +4395,7 @@ class UpdateOrderStatusNonCancelTests(TestCase):
 
     def setUp(self):
         self.cashier = _5b3b_cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
     # Test 49
     def test_update_order_status_non_cancel_invokes_coordinator(self):
@@ -4680,7 +4694,7 @@ class ReadyTransitionIntegrationTests(TestCase):
 
     def setUp(self):
         self.cashier = _5b3b_cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod, self.ingr = _5b3_ingredient_product_with_rule(
             qty_per_unit=Decimal('10.000'),
             on_hand=Decimal('1000.000'),
@@ -4699,7 +4713,7 @@ class ReadyTransitionIntegrationTests(TestCase):
     def test_mark_order_ready_consumes_via_view(self):
         """mark_order_ready view: ingredients consumed, response is success."""
         ks = _5b3b_kitchen_staff()
-        self.client.force_login(ks)
+        establish_otp_proof(self.client, ks)
         order, reservation = self._make_preparing_order()
 
         self.ingr.refresh_from_db()

@@ -47,6 +47,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import InventoryItem, InventoryLog, ProductPackagingRule, Recipe, RecipeItem
 from apps.menu.models import Category, Product
 from apps.orders.models import Cart, CartItem, Order, OrderItem
@@ -67,7 +68,10 @@ def _uid():
 
 def _cashier(username=None):
     uid = username or f'ch5h_{_uid()}'
-    return User.objects.create_user(username=uid, password=_PASSWORD, role='cashier')
+    return User.objects.create_user(
+        username=uid, password=_PASSWORD, role='cashier',
+        email=unique_email(),
+    )
 
 
 def _category(name=None):
@@ -113,7 +117,7 @@ class PosOrderTypeRejectionTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.product = _product(stock=10)
 
     def test_invalid_value_rejected(self):
@@ -306,7 +310,7 @@ class IdempotencyRegressionTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.product = _product(stock=20)
 
     def test_coordinator_double_call_does_not_deduct_twice(self):
@@ -366,7 +370,7 @@ class IdempotencyRegressionTests(TestCase):
         stock_after_checkout = self.product.stock_quantity  # deducted once
 
         # Now process payment (cashier logs in to confirm)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('orders:process_payment', args=[order.pk]),
             {'payment_method': 'cash', 'amount_paid': str(order.total)},

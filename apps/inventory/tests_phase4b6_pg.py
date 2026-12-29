@@ -56,6 +56,8 @@ exclusively on the Phase 4B configuration-writing services:
 """
 
 import functools
+
+from apps.accounts.otp_test_support import unique_email
 import time
 import threading
 from decimal import Decimal
@@ -94,7 +96,10 @@ def _uid():
 def _make_user(role='admin'):
     from apps.accounts.models import CustomUser
     uid = f'pg6u_{_uid()}'
-    return CustomUser.objects.create_user(username=uid, password='x', role=role)
+    return CustomUser.objects.create_user(
+        username=uid, password='x', role=role,
+        email=unique_email(),
+    )
 
 
 def _make_category():
