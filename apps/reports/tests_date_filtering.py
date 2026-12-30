@@ -44,6 +44,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.views import _get_cash_sales_for_date, _get_gcash_sales_for_date
 from apps.orders.models import Order
 
@@ -59,7 +60,7 @@ DAY_C = datetime.date(2026, 8, 29)   # PHT
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -108,7 +109,7 @@ class MidnightBoundaryTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_midnight')
         self.client = Client()
-        self.client.login(username='admin_midnight', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_midnight'))
         # Midnight PHT on DAY_B = 16:00 UTC on DAY_A
         self._order = _order_at_pht(DAY_B, 0, 0, total=Decimal('200.00'))
 
@@ -142,7 +143,7 @@ class OneMinuteAfterMidnightTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_0001')
         self.client = Client()
-        self.client.login(username='admin_0001', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_0001'))
         _order_at_pht(DAY_B, 0, 1, total=Decimal('150.00'))
 
     def test_0001_in_day_b(self):
@@ -162,7 +163,7 @@ class LastMinuteOfDayTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_2359')
         self.client = Client()
-        self.client.login(username='admin_2359', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_2359'))
         _order_at_pht(DAY_A, 23, 59, total=Decimal('300.00'))
 
     def test_2359_in_day_a(self):
@@ -186,7 +187,7 @@ class CriticalBoundaryTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_0759')
         self.client = Client()
-        self.client.login(username='admin_0759', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_0759'))
         _order_at_pht(DAY_B, 7, 59, total=Decimal('250.00'))
 
     def test_0759_in_day_b(self):
@@ -218,7 +219,7 @@ class OneDayRangeInclusiveTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_oneday')
         self.client = Client()
-        self.client.login(username='admin_oneday', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_oneday'))
         _order_at_pht(DAY_B,  0,  0, total=Decimal('100.00'))   # midnight
         _order_at_pht(DAY_B, 12,  0, total=Decimal('200.00'))   # midday
         _order_at_pht(DAY_B, 23, 59, total=Decimal('150.00'))   # last minute
@@ -243,7 +244,7 @@ class MultiDayRangeTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_multi')
         self.client = Client()
-        self.client.login(username='admin_multi', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_multi'))
         _order_at_pht(DAY_A, 23, 59, total=Decimal('100.00'))
         _order_at_pht(DAY_B,  0,  0, total=Decimal('200.00'))
         _order_at_pht(DAY_B, 23, 59, total=Decimal('300.00'))
@@ -280,7 +281,7 @@ class ConsecutiveDateBoundaryTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_consec')
         self.client = Client()
-        self.client.login(username='admin_consec', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_consec'))
         _order_at_pht(DAY_A, 23, 59, total=Decimal('500.00'))   # Day A last second
         _order_at_pht(DAY_B,  0,  0, total=Decimal('300.00'))   # Day B first instant
 
@@ -319,7 +320,7 @@ class NoMatchRangeTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_nomatch')
         self.client = Client()
-        self.client.login(username='admin_nomatch', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_nomatch'))
         # Order on Day B — filter for Day A should return nothing
         _order_at_pht(DAY_B, 12, 0, total=Decimal('500.00'))
 
@@ -341,7 +342,7 @@ class TruncDateTimezoneTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_trunc')
         self.client = Client()
-        self.client.login(username='admin_trunc', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_trunc'))
         # Two Day B orders at different PHT times
         _order_at_pht(DAY_B, 0, 0,   total=Decimal('100.00'))   # 16:00 UTC Day A
         _order_at_pht(DAY_B, 12, 0,  total=Decimal('200.00'))   # 04:00 UTC Day B
@@ -377,7 +378,7 @@ class DefaultRangeTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_default')
         self.client = Client()
-        self.client.login(username='admin_default', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_default'))
 
     def test_default_range_returns_200(self):
         resp = self.client.get(reverse('reports:index'))
@@ -405,7 +406,7 @@ class FinanceAgreementAtBoundaryTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_finance_agree')
         self.client = Client()
-        self.client.login(username='admin_finance_agree', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_finance_agree'))
 
     def _assert_reports_equals_finance(self, pht_date, hour, minute):
         _order_at_pht(pht_date, hour, minute, total=Decimal('200.00'))
@@ -448,7 +449,7 @@ class DashboardAgreementTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_dash_agree')
         self.client = Client()
-        self.client.login(username='admin_dash_agree', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_dash_agree'))
         # Place orders on today's PHT date
         today = timezone.localdate()
         _order_at_pht(today, 0, 30, total=Decimal('300.00'))
@@ -485,7 +486,7 @@ class ExcelTimezoneTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_excel')
         self.client = Client()
-        self.client.login(username='admin_excel', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_excel'))
         # Order at 00:30 PHT Day B = 16:30 UTC Day A
         self._order = _order_at_pht(DAY_B, 0, 30, total=Decimal('100.00'))
 

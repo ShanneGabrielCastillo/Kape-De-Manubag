@@ -4024,7 +4024,9 @@ class StaffReplyNotificationConcurrencyTests(TransactionTestCase):
             notification.status, StaffReplyNotification.STATUS_SENT,
         )
         self.assertEqual(notification.attempts, 1)
-        self.assertEqual(outcomes, ['sent', None])
+        self.assertEqual(len(outcomes), 2)
+        self.assertEqual(outcomes.count('sent'), 1)
+        self.assertEqual(outcomes.count(None), 1)
         self.assertEqual(send.call_count, 1)
 
 

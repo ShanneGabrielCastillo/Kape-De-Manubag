@@ -14,6 +14,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.audit.models import AuditLog
 from apps.customers.tests_phase7_customer_cancellation import (
     _admin,
@@ -57,9 +58,9 @@ class CancelledOrderGcashRejectionTests(TestCase):
             email=f'p7kitchen_{_uid()}@example.com',
         )
         self.client = Client()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self.staff_client = Client()
-        self.staff_client.force_login(self.cashier)
+        establish_otp_proof(self.staff_client, self.cashier)
 
     def _cancel_url(self, order):
         return reverse('orders:reject_gcash_payment', args=[order.pk])
@@ -145,7 +146,7 @@ class CancelledOrderGcashRejectionTests(TestCase):
     def test_admin_can_reject_cancelled_pending_gcash_proof(self):
         order, _item_obj, _product_obj = self._cancelled_pending_gcash_order()
         admin_client = Client()
-        admin_client.force_login(self.admin)
+        establish_otp_proof(admin_client, self.admin)
 
         response = admin_client.post(
             self._cancel_url(order), {'rejection_note': 'Invalid reference'},
@@ -323,13 +324,13 @@ class CancelledOrderGcashRejectionTests(TestCase):
         self.assertTrue(anonymous.url.startswith('/accounts/login/'))
 
         customer_client = Client()
-        customer_client.force_login(self.customer)
+        establish_otp_proof(customer_client, self.customer)
         customer_resp = customer_client.post(url, {'rejection_note': 'customer'})
         self.assertEqual(customer_resp.status_code, 302)
         self.assertEqual(customer_resp.url, reverse('menu:index'))
 
         kitchen_client = Client()
-        kitchen_client.force_login(self.kitchen)
+        establish_otp_proof(kitchen_client, self.kitchen)
         kitchen_resp = kitchen_client.post(url, {'rejection_note': 'kitchen'})
         self.assertEqual(kitchen_resp.status_code, 302)
         self.assertEqual(kitchen_resp.url, reverse('menu:index'))

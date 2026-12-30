@@ -18,6 +18,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderItem
 
@@ -30,7 +31,7 @@ YEST  = TODAY - datetime.timedelta(days=1)
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _user(username='admin_perf', role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -103,7 +104,7 @@ class QueryCountBoundedTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_qcount')
         self.client = Client()
-        self.client.login(username='admin_qcount', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_qcount'))
 
     def test_query_count_bounded_no_orders(self):
         url = reverse('reports:index')
@@ -186,7 +187,7 @@ class CorrectnessAfterOptimisationTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_correct')
         self.client = Client()
-        self.client.login(username='admin_correct', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_correct'))
         cat  = _category('Coffee')
         prod = _product('Latte', Decimal('120.00'), cat)
         # Create 3 known orders
@@ -235,7 +236,7 @@ class ZeroOrdersCorrectnessTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_zero')
         self.client = Client()
-        self.client.login(username='admin_zero', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_zero'))
 
     def test_zero_orders_does_not_crash(self):
         resp = _reports(self.client)
@@ -269,7 +270,7 @@ class ManyOrdersCorrectnessTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_many')
         self.client = Client()
-        self.client.login(username='admin_many', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_many'))
         for _ in range(100):
             _order(TODAY, total=Decimal('99.90'))
 
@@ -305,7 +306,7 @@ class DateRangeCorrectnessTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_range')
         self.client = Client()
-        self.client.login(username='admin_range', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_range'))
         # Three different days
         _order(TODAY - datetime.timedelta(days=2), total=Decimal('100.00'))
         _order(TODAY - datetime.timedelta(days=1), total=Decimal('200.00'))
@@ -353,7 +354,7 @@ class ExclusionCorrectnessTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_excl')
         self.client = Client()
-        self.client.login(username='admin_excl', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_excl'))
         _order(TODAY, status='completed', is_paid=True,  total=Decimal('200.00'))
         _order(TODAY, status='cancelled', is_paid=False, total=Decimal('999.00'))
         _order(TODAY, status='pending',   is_paid=False, total=Decimal('999.00'))
@@ -385,7 +386,7 @@ class ExistingTestsRegressionTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_regression')
         self.client = Client()
-        self.client.login(username='admin_regression', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_regression'))
         from apps.menu.models import Category, Product
         self.coffee = Category.objects.create(name='Coffee', slug='coffee')
         self.snacks = Category.objects.create(name='Snacks', slug='snacks')

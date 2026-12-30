@@ -44,6 +44,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.views import _get_cash_sales_for_date, _get_gcash_sales_for_date
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderItem
@@ -57,7 +58,7 @@ FEE   = Decimal('6.00')   # packaging fee per eligible item
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -143,7 +144,7 @@ class DineInNoPackagingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_dinein')
         self.client = Client()
-        self.client.login(username='admin_dinein', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_dinein'))
         meal_cat = _meal_category()
         meal     = _product('Burger', Decimal('120.00'), meal_cat)
         # Dine-in: packaging_fee=0 even though meal category is eligible
@@ -180,7 +181,7 @@ class TakeoutMealPackagingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_takeout')
         self.client = Client()
-        self.client.login(username='admin_takeout', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_takeout'))
         meal_cat = _meal_category()
         meal     = _product('Burger', Decimal('120.00'), meal_cat)
         # Takeout: 1 eligible meal → packaging_fee = ₱6
@@ -229,7 +230,7 @@ class TakeoutMultipleMealsTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_multi_meal')
         self.client = Client()
-        self.client.login(username='admin_multi_meal', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_multi_meal'))
         meal_cat = _meal_category()
         meal     = _product('Burger', Decimal('100.00'), meal_cat)
         # 3 eligible meals → packaging = 3 × ₱6 = ₱18
@@ -267,7 +268,7 @@ class TakeoutDrinksNoPackagingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_drinks')
         self.client = Client()
-        self.client.login(username='admin_drinks', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_drinks'))
         drink_cat = _drink_category()
         drink     = _product('Latte', Decimal('120.00'), drink_cat,
                              packaging_fee=Decimal('0.00'))
@@ -302,7 +303,7 @@ class TakeoutMixedTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_mixed')
         self.client = Client()
-        self.client.login(username='admin_mixed', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_mixed'))
         meal_cat  = _meal_category('Food')
         drink_cat = _drink_category('Coffee')
         meal  = _product('Burger', Decimal('100.00'), meal_cat)
@@ -352,7 +353,7 @@ class CashPaymentPackagingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cash_pkg')
         self.client = Client()
-        self.client.login(username='admin_cash_pkg', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cash_pkg'))
         meal_cat = _meal_category()
         meal     = _product('Burger', Decimal('150.00'), meal_cat)
         o = _order(order_type='takeout', payment='cash',
@@ -382,7 +383,7 @@ class GCashPaymentPackagingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_gcash_pkg')
         self.client = Client()
-        self.client.login(username='admin_gcash_pkg', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_gcash_pkg'))
         meal_cat = _meal_category()
         meal     = _product('Burger', Decimal('150.00'), meal_cat)
         o = _order(order_type='takeout', payment='gcash',
@@ -415,7 +416,7 @@ class NoDoubleCountingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_no_double')
         self.client = Client()
-        self.client.login(username='admin_no_double', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_no_double'))
         meal_cat = _meal_category()
         meal     = _product('Burger', Decimal('100.00'), meal_cat)
         # Two takeout orders each with 1 eligible meal
@@ -474,7 +475,7 @@ class FullPackagingReconciliationTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_full_pkg')
         self.client = Client()
-        self.client.login(username='admin_full_pkg', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_full_pkg'))
         meal_cat  = _meal_category('Food')
         drink_cat = _drink_category('Coffee')
         burger = _product('Burger', Decimal('100.00'), meal_cat)

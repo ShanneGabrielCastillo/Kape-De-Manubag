@@ -15,6 +15,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.accounts.models import CustomUser
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderItem
@@ -29,6 +30,7 @@ class ReportsIndexTests(TestCase):
     def setUpTestData(cls):
         cls.admin = CustomUser.objects.create_user(
             username='report_admin', password=PASSWORD, role='admin',
+            email='report_admin@example.com',
         )
         cls.coffee = Category.objects.create(name='Coffee', slug='coffee')
         cls.snacks = Category.objects.create(name='Snacks', slug='snacks')
@@ -104,7 +106,7 @@ class ReportsIndexTests(TestCase):
         )
 
     def test_totals_cover_only_paid_orders(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self._get_report()
         self.assertEqual(response.status_code, 200)
         # 200 + 360 = 560; the unpaid 120 must not appear.
@@ -112,7 +114,7 @@ class ReportsIndexTests(TestCase):
         self.assertNotContains(response, '₱680.00')
 
     def test_sales_by_category_section(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self._get_report()
         self.assertContains(response, '₱480.00')   # Coffee: 120 + 360
         self.assertContains(response, '4 items sold')
@@ -120,7 +122,7 @@ class ReportsIndexTests(TestCase):
         self.assertContains(response, '1 items sold')
 
     def test_daily_sales_chart_data(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self._get_report()
         # The chart payload is the daily_sales list rendered via |safe; the
         # grouped query must reproduce the old per-day values.
@@ -137,7 +139,7 @@ class ReportsIndexTests(TestCase):
         # Category.objects.all() query was removed.  menu_category is no longer
         # queried by the view — it only appears if the ORM join traverses the
         # live product→category FK, which the fix eliminated.
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         with CaptureQueriesContext(connection) as ctx:
             response = self._get_report()
         self.assertEqual(response.status_code, 200)

@@ -25,6 +25,7 @@ from django.contrib.auth import get_user_model
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.accounts.polling import POLLING_PATH_PREFIXES, is_poll_request
 
 PASSWORD = 'stage2-dash-pass'
@@ -34,6 +35,7 @@ POLL = {'HTTP_X_KDM_POLL': '1'}
 def _user(role, username):
     return get_user_model().objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=f'{username}@example.com',
     )
 
 
@@ -75,7 +77,7 @@ class DashboardPollEndpointTests(TestCase):
                 self.assertIn('/accounts/login/', response['Location'])
 
     def test_marked_poll_from_the_wrong_role_is_json_403(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
 
         summary = self.client.get(reverse('dashboard:summary'), **POLL)
         chart = self.client.get(reverse('dashboard:chart_data'), **POLL)
@@ -85,7 +87,7 @@ class DashboardPollEndpointTests(TestCase):
             self.assertEqual(response.json()['error'], 'forbidden')
 
     def test_summary_and_chart_success_are_never_cached(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         summary = self.client.get(reverse('dashboard:summary'), **POLL)
         chart = self.client.get(reverse('dashboard:chart_data'), **POLL)
@@ -98,7 +100,7 @@ class DashboardPollEndpointTests(TestCase):
         self.assertIn('labels', chart.json())
 
     def test_summary_chart_zero_skips_the_chart_computation(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         with mock.patch(
             'apps.dashboard.views._chart_series',
@@ -132,7 +134,7 @@ class DashboardPollEndpointTests(TestCase):
         self.assertIsNone(widgets['chart_data'])
 
     def test_awaiting_count_success_is_never_cached(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         response = self.client.get(reverse('orders:api_awaiting_count'), **POLL)
 
@@ -145,7 +147,7 @@ class DashboardPollPageTests(TestCase):
     """The rendered page uses the poll-aware, latest-wins contract."""
 
     def setUp(self):
-        self.client.force_login(_user('admin', 'dash_poll_page_admin'))
+        establish_otp_proof(self.client, _user('admin', 'dash_poll_page_admin'))
         self.html = self.client.get(reverse('dashboard:index')).content.decode()
         self.realtime_js = _read_static('static/js/realtime.js')
 

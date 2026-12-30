@@ -26,6 +26,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.orders.models import Order
 
 User = get_user_model()
@@ -36,7 +37,7 @@ TODAY = timezone.localdate()
 # ── Helpers (mirror tests_export.py conventions) ─────────────────────────────
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -78,7 +79,7 @@ class SalesHardeningTestBase(TestCase):
     def setUp(self):
         self.admin = _user('sh_admin')
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _download(self, start=None, end=None):
         """Return (status, content, content_type) of an export request."""

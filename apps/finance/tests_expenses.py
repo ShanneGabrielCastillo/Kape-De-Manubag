@@ -8,6 +8,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.models import DailyFinance
 from apps.orders.models import Order
 
@@ -17,7 +18,7 @@ YESTERDAY = TODAY - datetime.timedelta(days=1)
 
 
 def _user(username='cashier', role='cashier'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -75,7 +76,7 @@ class ExpenseViewTest(TestCase):
     def setUp(self):
         self.user = _user()
         self.client = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier'))
 
     def _post(self, **overrides):
         data = {

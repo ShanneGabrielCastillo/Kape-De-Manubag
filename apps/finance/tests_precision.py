@@ -8,6 +8,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.models import DailyFinance
 from apps.finance.views import _annotate_history_qs
 from apps.orders.models import Order
@@ -81,11 +82,11 @@ class DecimalCentavoTest(TestCase):
 
     def test_api_uses_string_values(self):
         _order(TODAY, Decimal('123.10'))
-        user = User.objects.create_user(username='cashier', password='pass123')
+        user = User.objects.create_user(username='cashier', password='pass123', email='cashier@example.com')
         user.role = 'cashier'
         user.save()
         client = Client()
-        client.login(username='cashier', password='pass123')
+        establish_otp_proof(client, user)
         resp = client.get(reverse('finance:api_cash_sales'),
                           {'date': TODAY.isoformat()})
         self.assertEqual(resp.json()['cash_sales'], '123.10')

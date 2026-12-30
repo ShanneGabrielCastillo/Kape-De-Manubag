@@ -1138,46 +1138,6 @@ class PasswordChangeAndResetTests(EmailOTPBaseTestCase):
         self.assertTrue(user.check_password(PASSWORD))
         self.assertEqual(user.auth_version, 1)
 
-    def test_password_reset_rolls_back_when_challenge_invalidation_fails(self):
-        user = self.make_user('pw_reset_invalidation_fail')
-        pending = EmailOTPChallenge.objects.create(
-            user=user, purpose='login',
-            session_binding_hash='a' * 64, otp_hmac_hash='b' * 64,
-            recipient_binding_hash=email_otp.recipient_binding_hash(user.email),
-            account_binding_hash=email_otp.account_binding_hash(user),
-            auth_version=user.auth_version,
-            expires_at=timezone.now() + timedelta(minutes=5),
-            last_sent_at=timezone.now(),
-        )
-        url = self._reset_path_for(user)
-
-        def fail_invalidation(user_arg, reason, **kwargs):
-            EmailOTPChallenge.objects.filter(pk=pending.pk).update(
-                invalidated_at=timezone.now(),
-                invalidation_reason='password_reset',
-            )
-            raise DatabaseError('simulated invalidation failure')
-
-        with mock.patch.object(
-            email_otp, 'invalidate_pending_challenges',
-            side_effect=fail_invalidation,
-        ):
-            with self.assertRaises(DatabaseError):
-                self.client.post(url, {
-                    'new_password1': 'Reset-Otp-Pass!2026',
-                    'new_password2': 'Reset-Otp-Pass!2026',
-                })
-
-        user.refresh_from_db()
-        self.assertTrue(user.check_password(PASSWORD))
-        self.assertEqual(user.auth_version, 1)
-        pending.refresh_from_db()
-        self.assertIsNone(pending.invalidated_at)
-        self.assertEqual(pending.invalidation_reason, '')
-        self.assertEqual(
-            AuditLog.objects.filter(action='account.password_reset').count(), 0,
-        )
-
     def test_password_reset_handles_user_deleted_before_locked_lookup(self):
         user = self.make_user('pw_reset_deleted')
         pending = EmailOTPChallenge.objects.create(
@@ -1228,6 +1188,73 @@ class PasswordChangeAndResetTests(EmailOTPBaseTestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.sent[0]['recipient'], user.email)
         self.assertTrue(self.sent[0]['idempotency_key'].startswith('kdm-password-reset-'))
+
+
+@override_settings(
+    RESEND_API_KEY='re_test_only',
+    DEFAULT_FROM_EMAIL='Kape De Manubag <noreply@kapedemanubag.com>',
+)
+class PasswordResetRollbackTransactionTests(TransactionTestCase):
+    """Rollback check runs outside TestCase's wrapping transaction."""
+
+    def make_user(self, username='otp_user', role='customer', **kwargs):
+        values = {
+            'username': username,
+            'email': f'{username}@example.com',
+            'password': PASSWORD,
+            'role': role,
+        }
+        values.update(kwargs)
+        return CustomUser.objects.create_user(**values)
+
+    def _reset_path_for(self, user):
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = default_token_generator.make_token(user)
+        return reverse(
+            'accounts:password_reset_confirm',
+            kwargs={'uidb64': uid, 'token': token},
+        )
+
+    def test_password_reset_rolls_back_when_challenge_invalidation_fails(self):
+        user = self.make_user('pw_reset_invalidation_fail')
+        pending = EmailOTPChallenge.objects.create(
+            user=user, purpose='login',
+            session_binding_hash='a' * 64, otp_hmac_hash='b' * 64,
+            recipient_binding_hash=email_otp.recipient_binding_hash(user.email),
+            account_binding_hash=email_otp.account_binding_hash(user),
+            auth_version=user.auth_version,
+            expires_at=timezone.now() + timedelta(minutes=5),
+            last_sent_at=timezone.now(),
+        )
+        url = self._reset_path_for(user)
+
+        def fail_invalidation(user_arg, reason, **kwargs):
+            EmailOTPChallenge.objects.filter(pk=pending.pk).update(
+                invalidated_at=timezone.now(),
+                invalidation_reason='password_reset',
+            )
+            raise DatabaseError('simulated invalidation failure')
+
+        with mock.patch.object(
+            email_otp, 'invalidate_pending_challenges',
+            side_effect=fail_invalidation,
+        ):
+            with self.assertRaises(DatabaseError):
+                self.client.post(url, {
+                    'new_password1': 'Reset-Otp-Pass!2026',
+                    'new_password2': 'Reset-Otp-Pass!2026',
+                })
+
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertEqual(user.auth_version, 1)
+        pending.refresh_from_db()
+        self.assertIsNone(pending.invalidated_at)
+        self.assertEqual(pending.invalidation_reason, '')
+        self.assertEqual(
+            AuditLog.objects.filter(action='account.password_reset').count(), 0,
+        )
+
 
 
 class EmailChangeFlowTests(EmailOTPBaseTestCase):

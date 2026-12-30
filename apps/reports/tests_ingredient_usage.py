@@ -17,6 +17,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.inventory.models import IngredientMovementLog, InventoryItem
 from apps.orders.models import Order
 
@@ -27,7 +28,7 @@ TODAY = timezone.localdate()
 
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -83,7 +84,7 @@ class IngredientUsageTestBase(TestCase):
     def setUp(self):
         self.admin = _user('iu_admin')
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _get(self, url=USAGE_URL):
         return self.client.get(url)
@@ -100,12 +101,12 @@ class IngredientUsageAccessTests(IngredientUsageTestBase):
         self.assertIn('/login', resp.url)
 
         cashier = _user('iu_cashier', role='cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         resp = self.client.get(USAGE_URL)
         self.assertEqual(resp.status_code, 302)
         self.assertNotEqual(resp.url, USAGE_URL)
 
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.assertEqual(self._get().status_code, 200)
 
 

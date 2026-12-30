@@ -38,6 +38,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.orders.models import Order, OrderItem
 
 User = get_user_model()
@@ -50,7 +51,7 @@ DAY2  = TODAY - datetime.timedelta(days=2)
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -125,7 +126,7 @@ class SingleOrderExportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export1')
         self.client = Client()
-        self.client.login(username='admin_export1', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export1'))
         _order(TODAY, total=Decimal('250.00'), payment_method='cash')
 
     def test_export_returns_200(self):
@@ -162,7 +163,7 @@ class MultipleOrdersExportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export2')
         self.client = Client()
-        self.client.login(username='admin_export2', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export2'))
         _order(TODAY, total=Decimal('100.00'))
         _order(TODAY, total=Decimal('200.00'))
         _order(TODAY, total=Decimal('300.00'))
@@ -202,7 +203,7 @@ class CashGCashExportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export3')
         self.client = Client()
-        self.client.login(username='admin_export3', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export3'))
         _order(TODAY, total=Decimal('300.00'), payment_method='cash',
                customer='Alice')
         _order(TODAY, total=Decimal('200.00'), payment_method='gcash',
@@ -249,7 +250,7 @@ class CancelledOrdersExportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export4')
         self.client = Client()
-        self.client.login(username='admin_export4', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export4'))
         _order(TODAY, status='completed', is_paid=True,  total=Decimal('200.00'))
         _order(TODAY, status='cancelled', is_paid=False, total=Decimal('999.00'))
 
@@ -275,7 +276,7 @@ class NonCompletedExportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export5')
         self.client = Client()
-        self.client.login(username='admin_export5', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export5'))
         _order(TODAY, status='completed', is_paid=True,  total=Decimal('150.00'))
         for st in ['awaiting_payment', 'preparing', 'ready']:
             _order(TODAY, status=st,  is_paid=False, total=Decimal('999.00'))
@@ -296,7 +297,7 @@ class DateRangeExportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export6')
         self.client = Client()
-        self.client.login(username='admin_export6', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export6'))
         _order(DAY2,  total=Decimal('100.00'))
         _order(YEST,  total=Decimal('200.00'))
         _order(TODAY, total=Decimal('300.00'))
@@ -348,7 +349,7 @@ class EmptyExportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export7')
         self.client = Client()
-        self.client.login(username='admin_export7', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export7'))
 
     def test_empty_export_returns_200(self):
         _skip_if_no_openpyxl(self)
@@ -378,7 +379,7 @@ class ColumnHeadersTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export8')
         self.client = Client()
-        self.client.login(username='admin_export8', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export8'))
         _order(TODAY, total=Decimal('100.00'))
 
     def test_eight_columns(self):
@@ -412,7 +413,7 @@ class TotalColumnNumericTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export9')
         self.client = Client()
-        self.client.login(username='admin_export9', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export9'))
         _order(TODAY, total=Decimal('123.10'))
         _order(TODAY, total=Decimal('99.90'))
 
@@ -447,7 +448,7 @@ class InvalidDateParamsExportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_export10')
         self.client = Client()
-        self.client.login(username='admin_export10', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_export10'))
 
     def test_invalid_start_returns_200(self):
         _skip_if_no_openpyxl(self)

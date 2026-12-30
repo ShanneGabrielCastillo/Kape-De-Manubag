@@ -18,6 +18,7 @@ from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.audit.models import AuditLog
 from apps.audit.views import ACTION_CATEGORIES, ACTION_TO_CATEGORY
 from apps.customers.models import CustomerAddress
@@ -25,6 +26,7 @@ from apps.messaging.models import Conversation, Message
 from apps.orders.models import Order
 
 from .forms import CustomerCloseAccountForm
+from apps.accounts.otp_test_support import patched_email_transport
 
 CustomUser = get_user_model()
 PASSWORD = 'phase6-closure-test-pass-1'
@@ -103,7 +105,7 @@ class CustomerAccountClosureTests(TestCase):
     # ── authorization ────────────────────────────────────────────────────────
 
     def test_customer_get_returns_confirmation_page(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(self.close_url)
         self.assertEqual(response.status_code, 200)
         content = response.content.decode()
@@ -129,7 +131,7 @@ class CustomerAccountClosureTests(TestCase):
         self.assertEqual(AuditLog.objects.count(), 0)
 
     def _assert_staff_rejected(self, user):
-        self.client.force_login(user)
+        establish_otp_proof(self.client, user)
         get_response = self.client.get(self.close_url)
         self.assertIn(get_response.status_code, (302, 403))
         post_response = self.client.post(
@@ -166,7 +168,7 @@ class CustomerAccountClosureTests(TestCase):
     # ── behaviour ─────────────────────────────────────────────────────────────
 
     def test_get_never_deactivates_the_account(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self.client.get(self.close_url)
         fresh = self._reload_customer()
         self.assertTrue(fresh.is_active)
@@ -174,7 +176,7 @@ class CustomerAccountClosureTests(TestCase):
         self.assertEqual(AuditLog.objects.count(), 0)
 
     def test_incorrect_password_leaves_account_active_without_audit(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self._close_post(password='definitely-wrong')
         self.assertEqual(response.status_code, 200)
         content = response.content.decode()
@@ -187,7 +189,7 @@ class CustomerAccountClosureTests(TestCase):
         self.assertTrue(int(self.client.session.get('_auth_user_id', 0)))
 
     def test_correct_password_deactivates_and_populates_deactivated_at(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         with self.captureOnCommitCallbacks(execute=True):
             response = self._close_post()
         self.assertEqual(response.status_code, 302)
@@ -197,7 +199,7 @@ class CustomerAccountClosureTests(TestCase):
         self.assertIsNotNone(fresh.deactivated_at)
 
     def test_successful_closure_logs_out_customer(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self._close_post()
         self.assertFalse(int(self.client.session.get('_auth_user_id', 0)))
         follow_up = self.client.get(reverse('customers:home'))
@@ -205,7 +207,7 @@ class CustomerAccountClosureTests(TestCase):
         self.assertIn('/accounts/login/', follow_up['Location'])
 
     def test_success_message_survives_logout_and_shows_on_login_page(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self._close_post(follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.request['PATH_INFO'].endswith('/accounts/login/'))
@@ -247,7 +249,7 @@ class CustomerAccountClosureTests(TestCase):
     # ── data retention ───────────────────────────────────────────────────────
 
     def test_closure_preserves_orders_addresses_conversation_and_messages(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         with self.captureOnCommitCallbacks(execute=True):
             self._close_post()
 
@@ -274,9 +276,9 @@ class CustomerAccountClosureTests(TestCase):
         ).count(), 2)
 
     def test_staff_inbox_still_accesses_conversation_after_closure(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self._close_post()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         inbox = self.client.get(reverse('messaging:inbox'))
         self.assertEqual(inbox.status_code, 200)
         detail = self.client.get(
@@ -287,7 +289,7 @@ class CustomerAccountClosureTests(TestCase):
     # ── audit logging ────────────────────────────────────────────────────────
 
     def test_successful_closure_creates_account_deactivate_audit_entry(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         with self.captureOnCommitCallbacks(execute=True):
             self._close_post()
         rows = AuditLog.objects.filter(action='account.deactivate')
@@ -306,7 +308,7 @@ class CustomerAccountClosureTests(TestCase):
         )
 
     def test_submitted_password_never_appears_in_audit_fields(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         with self.captureOnCommitCallbacks(execute=True):
             self._close_post(password=PASSWORD)
         for row in AuditLog.objects.all():
@@ -335,23 +337,37 @@ class CustomerAccountClosureTests(TestCase):
         )
         self.assertTrue(good.is_valid())
 
+    @override_settings(
+        RESEND_API_KEY='re_test_only',
+        DEFAULT_FROM_EMAIL='Kape De Manubag <noreply@kapedemanubag.com>',
+    )
     def test_registration_still_works_and_closed_email_stays_unique(self):
-        # A brand-new registration succeeds and logs the customer in.
+        # A brand-new registration succeeds and completes Email OTP login.
         fresh_email = f'fresh_{_uid()}@example.com'
-        response = self.client.post(reverse('accounts:register'), {
-            'username': f'fresh_{_uid()}',
-            'first_name': 'Fresh', 'last_name': 'Customer',
-            'email': fresh_email,
-            'password1': PASSWORD, 'password2': PASSWORD,
-        })
-        self.assertEqual(response.status_code, 302)
+        capture, patcher = patched_email_transport()
+        with patcher:
+            response = self.client.post(reverse('accounts:register'), {
+                'username': f'fresh_{_uid()}',
+                'first_name': 'Fresh', 'last_name': 'Customer',
+                'email': fresh_email,
+                'password1': PASSWORD, 'password2': PASSWORD,
+            })
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(
+                response.url, reverse('accounts:email_otp_verify'),
+            )
+            response = self.client.post(
+                reverse('accounts:email_otp_verify'),
+                {'otp': capture.last_otp},
+            )
+            self.assertEqual(response.status_code, 302)
         self.assertTrue(int(self.client.session.get('_auth_user_id', 0)))
         self.client.logout()
 
         # Closing an account keeps its email reserved: a duplicate
         # registration is refused with the existing generic message and no
         # new account row appears.
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self._close_post()
         users_before = CustomUser.objects.count()
         duplicate = self.client.post(reverse('accounts:register'), {
@@ -371,7 +387,7 @@ class CustomerAccountClosureTests(TestCase):
     def test_staff_deactivation_flow_unchanged(self):
         # The admin staff-toggle endpoint still deactivates/reactivates a
         # staff account and reports JSON success, untouched by closure work.
-        self.client.force_login(_staff('admin'))
+        establish_otp_proof(self.client, _staff('admin'))
         target = _staff('cashier')
         off = self.client.post(
             reverse('accounts:staff_toggle', args=[target.pk]),
@@ -393,7 +409,7 @@ class CustomerAccountClosureTests(TestCase):
     def test_customer_mfa_controls_still_hidden_and_staff_visible(self):
         # Customers never see MFA controls on the profile page; the closure
         # card is rendered only for customer accounts.
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         customer_profile = self.client.get(reverse('accounts:profile'))
         self.assertEqual(customer_profile.status_code, 200)
         self.assertNotIn('id_close_current_password', customer_profile.content.decode())
@@ -407,7 +423,7 @@ class CustomerAccountClosureTests(TestCase):
         )
 
         staff = _staff('admin')
-        self.client.force_login(staff)
+        establish_otp_proof(self.client, staff)
         staff_profile = self.client.get(reverse('accounts:profile'))
         self.assertEqual(staff_profile.status_code, 200)
         staff_html = staff_profile.content.decode()
@@ -417,7 +433,7 @@ class CustomerAccountClosureTests(TestCase):
     # ── method restriction (Phase 6 Step 3 correction) ──────────────────────
 
     def _assert_method_rejected_without_side_effects(self, method):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         sender = getattr(self.client, method)
         response = sender(
             self.close_url,
