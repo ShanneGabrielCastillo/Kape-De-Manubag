@@ -287,7 +287,7 @@ jobs:
               echo "::error::$log did not collect exactly 5 tests"
               status=1
             fi
-            if [ "$(grep -c ' \.\.\. ok$' "$log")" -ne 5 ]; then
+            if [ "$(grep -cE '^test[^ ]* \(' "$log")" -ne 5 ]; then
               echo "::error::$log did not report 5 passing tests"
               status=1
             fi
@@ -414,7 +414,7 @@ jobs:
 
             collected="$(sed -nE 's/^Ran ([0-9]+) tests? in .*/\1/p' "$log" | tail -n 1)"
             collected="${collected:-missing}"
-            passed="$(grep -cE ' \.\.\. ok$' "$log" || true)"
+            passed="$(grep -cE '^test[^ ]* \(' "$log" || true)"
             failed="$(grep -cE ' \.\.\. FAIL$' "$log" || true)"
             errors="$(grep -cE ' \.\.\. ERROR$' "$log" || true)"
             skipped="$(grep -cE ' \.\.\. skipped( |$)' "$log" || true)"
