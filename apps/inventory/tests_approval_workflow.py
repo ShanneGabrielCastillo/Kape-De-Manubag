@@ -30,6 +30,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.inventory.models import (
     InventoryItem,
@@ -67,6 +68,7 @@ def _user(role='admin'):
         username=f'approval_{role}_{_uid()}',
         password=_PASSWORD,
         role=role,
+        email=unique_email(),
     )
 
 
@@ -175,7 +177,7 @@ class RecipeApprovalWorkflowTests(TestCase):
 
     # ── 1. Owner creates a new recipe ────────────────────────────────────────
     def test_owner_create_is_auto_approved(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             reverse('inventory:recipe_create'), self._create_payload(),
         )
@@ -190,7 +192,7 @@ class RecipeApprovalWorkflowTests(TestCase):
 
     def test_owner_create_without_lines_stays_draft(self):
         # Approval needs at least one line; the existing safeguard is kept.
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:recipe_create'), self._create_payload(with_items=False),
         )
@@ -199,7 +201,7 @@ class RecipeApprovalWorkflowTests(TestCase):
 
     # ── 2. Cashier creates a new recipe ──────────────────────────────────────
     def test_cashier_create_needs_approval(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(reverse('inventory:recipe_create'), self._create_payload())
         recipe = Recipe.objects.get(product=self.product)
         self.assertEqual(recipe.status, Recipe.STATUS_PENDING)
@@ -209,7 +211,7 @@ class RecipeApprovalWorkflowTests(TestCase):
     # ── 3. Owner creates a revision ──────────────────────────────────────────
     def test_owner_revision_is_auto_approved_and_retires_previous(self):
         old = _approved_recipe(self.product, self.ingredient, revision=1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             reverse('inventory:recipe_revision_create', args=[old.pk]),
         )
@@ -230,7 +232,7 @@ class RecipeApprovalWorkflowTests(TestCase):
     # ── 4. Cashier creates a revision ────────────────────────────────────────
     def test_cashier_revision_needs_approval_and_keeps_previous_live(self):
         old = _approved_recipe(self.product, self.ingredient, revision=1)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:recipe_revision_create', args=[old.pk]),
         )
@@ -242,7 +244,7 @@ class RecipeApprovalWorkflowTests(TestCase):
     # ── 5. Cashier cannot approve or retire ──────────────────────────────────
     def test_cashier_cannot_approve_through_the_view(self):
         pending = _pending_recipe(self.product, self.ingredient, revision=1)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
         )
@@ -257,7 +259,7 @@ class RecipeApprovalWorkflowTests(TestCase):
 
     def test_cashier_cannot_retire(self):
         approved = _approved_recipe(self.product, self.ingredient)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(reverse('inventory:recipe_retire', args=[approved.pk]))
         approved.refresh_from_db()
         self.assertEqual(approved.status, Recipe.STATUS_APPROVED)
@@ -266,7 +268,7 @@ class RecipeApprovalWorkflowTests(TestCase):
 
     # ── 6. Kitchen Staff cannot create, revise or approve ────────────────────
     def test_kitchen_cannot_create(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.post(
             reverse('inventory:recipe_create'), self._create_payload(),
         )
@@ -275,7 +277,7 @@ class RecipeApprovalWorkflowTests(TestCase):
 
     def test_kitchen_cannot_revise_or_approve(self):
         approved = _approved_recipe(self.product, self.ingredient)
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         self.client.post(
             reverse('inventory:recipe_revision_create', args=[approved.pk]),
         )
@@ -292,7 +294,7 @@ class RecipeApprovalWorkflowTests(TestCase):
     def test_owner_approves_pending_revision_and_retires_previous(self):
         first = _approved_recipe(self.product, self.ingredient, revision=1)
         pending = _pending_recipe(self.product, self.ingredient, revision=2)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
         )
@@ -316,7 +318,7 @@ class RecipeApprovalWorkflowTests(TestCase):
             product=self.product, size='none',
             status=Recipe.STATUS_PENDING, revision=2,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
         )
@@ -331,7 +333,7 @@ class RecipeApprovalWorkflowTests(TestCase):
         second = _pending_recipe(self.product, self.ingredient, revision=2)
         third = _pending_recipe(self.product, self.ingredient, revision=3)
 
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:recipe_approve', args=[second.pk]),
         )
@@ -359,7 +361,7 @@ class RecipeApprovalWorkflowTests(TestCase):
         retired.status = Recipe.STATUS_RETIRED
         retired.save(update_fields=['status'])
 
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         listing = self.client.get(reverse('inventory:recipe_list')).content.decode()
         for label in ('Approved', 'Needs Approval', 'Retired'):
             self.assertIn(label, listing)
@@ -377,7 +379,7 @@ class RecipeApprovalWorkflowTests(TestCase):
     def test_status_filter_accepts_pending(self):
         _approved_recipe(self.product, self.ingredient, revision=1)
         _pending_recipe(self.product, self.ingredient, revision=2)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(
             reverse('inventory:recipe_list'), {'status': 'pending'},
         )
@@ -389,7 +391,7 @@ class RecipeApprovalWorkflowTests(TestCase):
     def test_audit_records_create_approve_and_automatic_retirement(self):
         old = _approved_recipe(self.product, self.ingredient, revision=1)
         pending = _pending_recipe(self.product, self.ingredient, revision=2)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
         )
@@ -408,7 +410,7 @@ class RecipeApprovalWorkflowTests(TestCase):
     # ── 14. Direct POST cannot bypass the checks ─────────────────────────────
     def test_cashier_direct_post_to_approve_url_is_refused(self):
         pending = _pending_recipe(self.product, self.ingredient, revision=1)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
         )
@@ -438,7 +440,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
 
     # ── 1. Owner creates a new profile ───────────────────────────────────────
     def test_owner_create_is_auto_approved(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         data = self._create_payload()
         self.client.post(reverse('inventory:packaging_profile_create'), data)
         profile = PackagingProfile.objects.get(name=data['name'])
@@ -448,7 +450,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
 
     # ── 2. Cashier creates a new profile ─────────────────────────────────────
     def test_cashier_create_needs_approval(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         data = self._create_payload()
         self.client.post(reverse('inventory:packaging_profile_create'), data)
         profile = PackagingProfile.objects.get(name=data['name'])
@@ -465,7 +467,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             quantity=Decimal('1.000'),
         )
         product = _product()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(reverse('inventory:packaging_rule_create'), {
             'product_id': product.pk,
             'size': 'none',
@@ -483,7 +485,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
         old = _approved_profile(
             name=name, revision=1, packaging_item=self.packaging_item,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             reverse('inventory:packaging_profile_revision_create', args=[old.pk]),
         )
@@ -503,7 +505,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
         old = _approved_profile(
             name=name, revision=1, packaging_item=self.packaging_item,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_profile_revision_create', args=[old.pk]),
         )
@@ -522,7 +524,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             profile=profile, inventory_item=self.packaging_item,
             quantity=Decimal('1.000'),
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[profile.pk]),
             {'approval_note': 'Cashier tries'},
@@ -534,7 +536,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
 
     def test_cashier_cannot_retire_profile(self):
         profile = _approved_profile(packaging_item=self.packaging_item)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_profile_retire', args=[profile.pk]),
         )
@@ -545,7 +547,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
 
     # ── 6. Kitchen Staff ─────────────────────────────────────────────────────
     def test_kitchen_cannot_create_revise_or_approve(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         data = self._create_payload()
         response = self.client.post(
             reverse('inventory:packaging_profile_create'), data,
@@ -587,7 +589,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             profile=pending, inventory_item=self.packaging_item,
             quantity=Decimal('2.000'),
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
             {'approval_note': 'Owner confirmed revision 2'},
@@ -608,7 +610,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
         pending = PackagingProfile.objects.create(
             name=name, status=PackagingProfile.STATUS_PENDING, revision=2,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
             {'approval_note': 'Owner tries'},
@@ -647,7 +649,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             for rule in rules
         }
 
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:packaging_profile_revision_create', args=[first.pk]),
         )
@@ -686,7 +688,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             quantity=Decimal('2.000'),
         )
 
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
             {'approval_note': 'Owner confirmed revision 2'},
@@ -718,7 +720,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             quantity=Decimal('1.000'),
         )
 
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         with mock.patch.object(
             ProductPackagingRule, 'save', side_effect=IntegrityError('fake rule failure'),
         ):
@@ -757,7 +759,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
                 raise IntegrityError('pp_one_approved_per_name')
             return original_save(instance, *args, **kwargs)
 
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         with mock.patch.object(PackagingProfile, 'save', failing_save):
             with self.assertRaises(PackagingConfigError):
                 approve_packaging_profile(
@@ -792,7 +794,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             profile=third, inventory_item=self.packaging_item,
             quantity=Decimal('1.000'),
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         for profile in (second, third):
             self.client.post(
                 reverse('inventory:packaging_profile_approve', args=[profile.pk]),
@@ -843,7 +845,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             status=PackagingProfile.STATUS_RETIRED, revision=1,
         )
 
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         listing = self.client.get(
             reverse('inventory:packaging_profile_list'),
         ).content.decode()
@@ -861,7 +863,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             status=PackagingProfile.STATUS_PENDING, revision=1,
         )
         _approved_profile(packaging_item=self.packaging_item)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(
             reverse('inventory:packaging_profile_list'), {'status': 'pending'},
         )
@@ -881,7 +883,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             profile=pending, inventory_item=self.packaging_item,
             quantity=Decimal('1.000'),
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
             {'approval_note': 'Client confirmed revision 2'},
@@ -903,7 +905,7 @@ class PackagingProfileApprovalWorkflowTests(TestCase):
             profile=profile, inventory_item=self.packaging_item,
             quantity=Decimal('1.000'),
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_profile_approve', args=[profile.pk]),
             {'approval_note': 'bypass'},
@@ -976,7 +978,7 @@ class OneClickApprovalTests(TestCase):
     def test_owner_approves_with_single_post_no_note(self):
         """POST to approve URL with no body immediately approves the recipe."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
@@ -989,7 +991,7 @@ class OneClickApprovalTests(TestCase):
     def test_approval_requires_no_approval_note_in_post_data(self):
         """Posting without approval_note key succeeds (field not required)."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(
             reverse('inventory:recipe_approve', args=[pending.pk]),
@@ -1002,7 +1004,7 @@ class OneClickApprovalTests(TestCase):
     def test_approval_timestamp_recorded(self):
         """approved_at is set to a non-null timestamp after approval."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
 
@@ -1012,7 +1014,7 @@ class OneClickApprovalTests(TestCase):
     def test_approving_user_recorded(self):
         """approved_by is set to the Owner who approved."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
 
@@ -1022,7 +1024,7 @@ class OneClickApprovalTests(TestCase):
     def test_approval_note_auto_populated(self):
         """approval_note is blank after one-click approval (no auto-generated note)."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
 
@@ -1035,7 +1037,7 @@ class OneClickApprovalTests(TestCase):
         """When Owner approves a pending revision, the previous approved is retired."""
         previous = self._approved(revision=1)
         pending  = self._pending(revision=2)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
 
@@ -1048,7 +1050,7 @@ class OneClickApprovalTests(TestCase):
         """The retired previous revision is kept, not deleted."""
         previous = self._approved(revision=1)
         pending  = self._pending(revision=2)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
 
@@ -1057,7 +1059,7 @@ class OneClickApprovalTests(TestCase):
     def test_cashier_revision_starts_as_pending(self):
         """A revision created by a Cashier is pending until the Owner approves."""
         previous = self._approved(revision=1)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.client.post(
             reverse('inventory:recipe_revision_create', args=[previous.pk]),
@@ -1071,7 +1073,7 @@ class OneClickApprovalTests(TestCase):
     def test_previous_approved_stays_live_while_pending_awaits_approval(self):
         """Previous approved revision stays active until the Owner approves."""
         previous = self._approved(revision=1)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:recipe_revision_create', args=[previous.pk]),
         )
@@ -1084,7 +1086,7 @@ class OneClickApprovalTests(TestCase):
     def test_cashier_cannot_approve(self):
         """A cashier POST to the approve URL is rejected; recipe stays pending."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
 
@@ -1095,7 +1097,7 @@ class OneClickApprovalTests(TestCase):
     def test_kitchen_staff_cannot_approve(self):
         """Kitchen staff POST to approve URL is rejected."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
 
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
 
@@ -1107,7 +1109,7 @@ class OneClickApprovalTests(TestCase):
     def test_audit_log_records_approval(self):
         """An inventory.recipe_approve audit entry is created."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
 
@@ -1121,7 +1123,7 @@ class OneClickApprovalTests(TestCase):
         """An inventory.recipe_retire audit entry is created for the predecessor."""
         previous = self._approved(revision=1)
         pending  = self._pending(revision=2)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
 
@@ -1137,7 +1139,7 @@ class OneClickApprovalTests(TestCase):
     def test_get_to_approve_url_redirects_not_renders_form(self):
         """A GET to the approve URL does not render a confirmation form."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.get(
             reverse('inventory:recipe_approve', args=[pending.pk])
@@ -1152,7 +1154,7 @@ class OneClickApprovalTests(TestCase):
     def test_detail_page_approve_button_is_a_form_post(self):
         """The Approve button on the detail page is an HTML form, not a plain link."""
         pending = self._pending(revision=1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         html = self.client.get(
             reverse('inventory:recipe_detail', args=[pending.pk])
@@ -1204,7 +1206,7 @@ class PackagingOneClickApprovalTests(TestCase):
 
     def test_owner_approves_with_single_post_no_note(self):
         pending = self._pending_profile()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
@@ -1220,7 +1222,7 @@ class PackagingOneClickApprovalTests(TestCase):
 
     def test_approval_requires_no_approval_note_in_post_data(self):
         pending = self._pending_profile()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
@@ -1232,7 +1234,7 @@ class PackagingOneClickApprovalTests(TestCase):
 
     def test_approval_records_user_and_timestamp(self):
         pending = self._pending_profile()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
@@ -1244,7 +1246,7 @@ class PackagingOneClickApprovalTests(TestCase):
 
     def test_approval_shows_success_message(self):
         pending = self._pending_profile()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
@@ -1257,7 +1259,7 @@ class PackagingOneClickApprovalTests(TestCase):
 
     def test_cashier_cannot_approve(self):
         pending = self._pending_profile()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
@@ -1269,7 +1271,7 @@ class PackagingOneClickApprovalTests(TestCase):
 
     def test_kitchen_staff_cannot_approve(self):
         pending = self._pending_profile()
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
 
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
@@ -1302,7 +1304,7 @@ class PackagingOneClickApprovalTests(TestCase):
             profile=approved, inventory_item=self.packaging_item,
             quantity=Decimal('1.000'),
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.post(
             reverse('inventory:packaging_profile_approve', args=[approved.pk]),
@@ -1324,7 +1326,7 @@ class PackagingOneClickApprovalTests(TestCase):
             profile=retired, inventory_item=self.packaging_item,
             quantity=Decimal('1.000'),
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[retired.pk]),
@@ -1335,7 +1337,7 @@ class PackagingOneClickApprovalTests(TestCase):
 
     def test_get_to_approve_url_redirects_not_renders_form(self):
         pending = self._pending_profile()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.get(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
@@ -1351,7 +1353,7 @@ class PackagingOneClickApprovalTests(TestCase):
     def test_approve_url_uses_post_form_not_plain_link(self):
         import re
         pending = self._pending_profile()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         approve_url = reverse(
             'inventory:packaging_profile_approve', args=[pending.pk],
         )
@@ -1386,7 +1388,7 @@ class PackagingOneClickApprovalTests(TestCase):
 
     def test_approved_profile_remains_immutable(self):
         pending = self._pending_profile()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(
             reverse('inventory:packaging_profile_approve', args=[pending.pk]),
         )
@@ -1418,7 +1420,7 @@ class ApprovalDisplayTests(TestCase):
         self.cashier = _user('cashier')
         self.product = _product()
         self.ingredient = _ingredient()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
     def _detail_html(self, recipe):
         return self.client.get(
@@ -1577,7 +1579,7 @@ class ApprovalDisplayTests(TestCase):
 
     def test_cashier_cannot_approve_still_enforced(self):
         pending = _pending_recipe(self.product, self.ingredient, revision=1)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(reverse('inventory:recipe_approve', args=[pending.pk]))
         pending.refresh_from_db()
         self.assertEqual(pending.status, Recipe.STATUS_PENDING)

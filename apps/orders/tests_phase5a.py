@@ -55,6 +55,7 @@ from django.db import transaction
 from django.test import TestCase
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import unique_email
 from apps.inventory.models import (
     InventoryItem,
     InventoryLog,
@@ -92,7 +93,10 @@ def _uid():
 
 def _user(username=None):
     uid = username or f'u5a_{_uid()}'
-    return User.objects.create_user(username=uid, password=_PASSWORD, role='cashier')
+    return User.objects.create_user(
+        username=uid, password=_PASSWORD, role='cashier',
+        email=unique_email(),
+    )
 
 
 def _category(name=None):

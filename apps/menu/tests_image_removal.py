@@ -16,13 +16,17 @@ from django.core.files.storage import FileSystemStorage, default_storage
 from django.test import Client, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.models import Category, Product
 
 User = get_user_model()
 
 
 def _make_user(username='admin', role='admin'):
-    return User.objects.create_user(username=username, password='pass123', role=role)
+    return User.objects.create_user(
+        username=username, password='pass123', role=role,
+        email=unique_email(),
+    )
 
 
 def _make_category(**kwargs):
@@ -62,7 +66,7 @@ def _messages(response):
 class ProductImageRemovalTests(TestCase):
     def setUp(self):
         self.admin = _make_user('admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = _make_category()
         self.image_name = _store_image('products')
         self.product = _make_product(self.category, image=self.image_name)
@@ -114,7 +118,7 @@ class ProductImageRemovalTests(TestCase):
 
     def test_csrf_protection_is_enforced(self):
         csrf_client = Client(enforce_csrf_checks=True)
-        csrf_client.force_login(self.admin)
+        establish_otp_proof(csrf_client, self.admin)
         response = csrf_client.post(self.url)
         self.assertEqual(response.status_code, 403)
         self.product.refresh_from_db()
@@ -122,7 +126,7 @@ class ProductImageRemovalTests(TestCase):
 
     def test_cashier_cannot_remove_product_image(self):
         cashier = _make_user('cashier', 'cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         response = self.client.post(self.url)
         self.assertRedirects(response, reverse('dashboard:index'))
         self.product.refresh_from_db()
@@ -130,7 +134,7 @@ class ProductImageRemovalTests(TestCase):
 
     def test_customer_cannot_remove_product_image(self):
         customer = _make_user('customer', 'customer')
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         response = self.client.post(self.url)
         # The dashboard may redirect a customer onward; only the refusal
         # redirect itself is asserted here.
@@ -169,7 +173,7 @@ class ProductImageRemovalTests(TestCase):
 class StorageFailureTests(TestCase):
     def setUp(self):
         self.admin = _make_user('admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = _make_category()
         self.image_name = _store_image('products')
         self.product = _make_product(self.category, image=self.image_name)

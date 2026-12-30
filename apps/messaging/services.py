@@ -421,12 +421,12 @@ def _transition_conversation(conversation_id, staff, closing):
     _require_staff_actor(staff)
 
     for attempt in range(50):
-        now = timezone.now()
         try:
             with transaction.atomic():
                 fresh = Conversation.objects.select_for_update().get(
                     pk=conversation_id,
                 )
+                now = timezone.now()
 
                 if closing:
                     if fresh.is_closed:

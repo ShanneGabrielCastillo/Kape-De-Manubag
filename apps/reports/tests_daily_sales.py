@@ -40,6 +40,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.views import _get_cash_sales_for_date, _get_gcash_sales_for_date
 from apps.orders.models import Order
 
@@ -55,7 +56,7 @@ TMRW  = TODAY + datetime.timedelta(days=1)
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -96,7 +97,7 @@ class NoSalesDayTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_nosales')
         self.client = Client()
-        self.client.login(username='admin_nosales', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_nosales'))
 
     def test_single_day_no_sales_entry_has_zero_total(self):
         resp = _reports(self.client, TODAY, TODAY)
@@ -120,7 +121,7 @@ class OneSaleTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_onesale')
         self.client = Client()
-        self.client.login(username='admin_onesale', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_onesale'))
         _order(TODAY, total=Decimal('250.00'))
 
     def test_single_day_entry_total_correct(self):
@@ -148,7 +149,7 @@ class MultipleSalesSameDayTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_multi')
         self.client = Client()
-        self.client.login(username='admin_multi', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_multi'))
         _order(TODAY, total=Decimal('100.00'))
         _order(TODAY, total=Decimal('200.00'))
         _order(TODAY, total=Decimal('150.00'))
@@ -173,7 +174,7 @@ class CashOnlyDayTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cash')
         self.client = Client()
-        self.client.login(username='admin_cash', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cash'))
         _order(TODAY, payment_method='cash', total=Decimal('300.00'))
         _order(TODAY, payment_method='cash', total=Decimal('200.00'))
 
@@ -204,7 +205,7 @@ class GCashOnlyDayTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_gcash')
         self.client = Client()
-        self.client.login(username='admin_gcash', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_gcash'))
         _order(TODAY, payment_method='gcash', total=Decimal('400.00'))
         _order(TODAY, payment_method='gcash', total=Decimal('100.00'))
 
@@ -236,7 +237,7 @@ class MixedPaymentDayTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_mixed')
         self.client = Client()
-        self.client.login(username='admin_mixed', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_mixed'))
         _order(TODAY, payment_method='cash',  total=Decimal('300.00'))
         _order(TODAY, payment_method='gcash', total=Decimal('200.00'))
 
@@ -275,7 +276,7 @@ class CancelledOrderTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cancel')
         self.client = Client()
-        self.client.login(username='admin_cancel', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cancel'))
         _order(TODAY, status='completed', is_paid=True,  total=Decimal('200.00'))
         _order(TODAY, status='cancelled', is_paid=False, total=Decimal('999.00'))
 
@@ -296,7 +297,7 @@ class NonCompletedStatusTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_status')
         self.client = Client()
-        self.client.login(username='admin_status', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_status'))
         _order(TODAY, status='completed', is_paid=True,  total=Decimal('100.00'))
         for st in ['awaiting_payment', 'preparing', 'ready']:
             _order(TODAY, status=st, is_paid=False, total=Decimal('999.00'))
@@ -314,7 +315,7 @@ class PaidNotCompletedTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_pnc')
         self.client = Client()
-        self.client.login(username='admin_pnc', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_pnc'))
         _order(TODAY, status='awaiting_payment',   is_paid=True,  total=Decimal('999.00'))
         _order(TODAY, status='completed', is_paid=True,  total=Decimal('150.00'))
 
@@ -331,7 +332,7 @@ class CompletedNotPaidTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cnp')
         self.client = Client()
-        self.client.login(username='admin_cnp', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cnp'))
         _order(TODAY, status='completed', is_paid=False, total=Decimal('999.00'))
         _order(TODAY, status='completed', is_paid=True,  total=Decimal('150.00'))
 
@@ -348,7 +349,7 @@ class MultipleDateSegregationTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_dates')
         self.client = Client()
-        self.client.login(username='admin_dates', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_dates'))
         _order(DAY2,  total=Decimal('100.00'))
         _order(YEST,  total=Decimal('200.00'))
         _order(TODAY, total=Decimal('300.00'))
@@ -390,7 +391,7 @@ class ConsecutiveDatesTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_consec')
         self.client = Client()
-        self.client.login(username='admin_consec', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_consec'))
         amounts = {
             DAY3: Decimal('50.00'),
             DAY2: Decimal('100.00'),
@@ -444,7 +445,7 @@ class HasAnySalesFlagTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_flag')
         self.client = Client()
-        self.client.login(username='admin_flag', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_flag'))
 
     def test_false_when_no_orders(self):
         resp = _reports(self.client, TODAY, TODAY)
@@ -478,7 +479,7 @@ class DailySalesListStructureTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_struct')
         self.client = Client()
-        self.client.login(username='admin_struct', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_struct'))
 
     def test_one_entry_per_day_in_range(self):
         resp = _reports(self.client, DAY2, TODAY)
@@ -540,7 +541,7 @@ class DecimalPrecisionTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_decimal')
         self.client = Client()
-        self.client.login(username='admin_decimal', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_decimal'))
 
     def test_tricky_centavo_amounts_sum_correctly(self):
         """10 × ₱99.90 = ₱999.00 in daily total (not ₱998.99)."""

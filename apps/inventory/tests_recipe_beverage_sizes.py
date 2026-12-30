@@ -24,6 +24,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.forms import RecipeForm
 from apps.inventory.models import InventoryItem, Recipe, RecipeItem
 from apps.inventory.recipe_sizes import (
@@ -48,6 +49,7 @@ def _uid():
 def _user(role='admin'):
     return User.objects.create_user(
         username=f'bevsize_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -198,7 +200,7 @@ class BeverageSizeListTests(TestCase):
             ['small'],
         )
         # The page renders the map the script uses to rebuild the dropdown.
-        self.client.force_login(_user())
+        establish_otp_proof(self.client, _user())
         response = self.client.get(reverse('inventory:recipe_create'))
         self.assertContains(response, 'recipe-size-options')
 
@@ -220,7 +222,7 @@ class BeverageBackendValidationTests(TestCase):
 
     def test_unpriced_size_rejected_by_create_view(self):
         product = _beverage(price='29.00', medium=None, large='49.00')
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.post(
             reverse('inventory:recipe_create'), _form_data(product, 'medium'),
@@ -232,7 +234,7 @@ class BeverageBackendValidationTests(TestCase):
 
     def test_regular_size_rejected_by_create_view(self):
         product = _beverage()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.post(
             reverse('inventory:recipe_create'), _form_data(product, 'none'),
@@ -247,7 +249,7 @@ class BeverageBackendValidationTests(TestCase):
         # even though a Medium price is stored.
         product = _beverage(price='29.00', medium='39.00', large='49.00',
                             has_sizes=False)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.post(
             reverse('inventory:recipe_create'), _form_data(product, 'medium'),
@@ -260,7 +262,7 @@ class BeverageBackendValidationTests(TestCase):
     def test_size_of_another_product_rejected(self):
         own = _beverage(price='29.00', medium=None, large=None)
         other = _beverage(price='29.00', medium='39.00', large='49.00')
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         # 'large' exists on `other`, not on `own`.
         response = self.client.post(
@@ -274,7 +276,7 @@ class BeverageBackendValidationTests(TestCase):
 
     def test_valid_beverage_size_is_accepted(self):
         product = _beverage()
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.post(
             reverse('inventory:recipe_create'), _form_data(product, 'medium'),
@@ -297,7 +299,7 @@ class BeverageRevisionRulesTests(TestCase):
     def test_revision_with_priced_size_is_allowed(self):
         product = _beverage(price='29.00', medium='39.00', large='49.00')
         recipe = _approved_beverage_recipe(product, size=Recipe.SIZE_MEDIUM)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.get(self._revision_url(recipe))
 
@@ -309,7 +311,7 @@ class BeverageRevisionRulesTests(TestCase):
         product = _beverage(price='29.00', medium='39.00', large='49.00')
         recipe = _approved_beverage_recipe(product, size=Recipe.SIZE_MEDIUM)
         Product.objects.filter(pk=product.pk).update(price_medium=None)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.get(self._revision_url(recipe))
 
@@ -324,7 +326,7 @@ class BeverageRevisionRulesTests(TestCase):
         product = _beverage(price='29.00', medium='39.00', large='49.00')
         recipe = _approved_beverage_recipe(product, size=Recipe.SIZE_MEDIUM)
         Product.objects.filter(pk=product.pk).update(has_sizes=False)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         with self.assertRaises(RecipeConfigError):
             create_recipe_revision(recipe.pk, user=self.owner)

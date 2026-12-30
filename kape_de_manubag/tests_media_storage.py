@@ -69,6 +69,7 @@ from django.test import (
 )
 
 from kape_de_manubag import media_views
+from apps.accounts.otp_test_support import establish_otp_proof
 from kape_de_manubag.storage import (
     AUTHENTICATED_DELIVERY_TYPE,
     GENERIC_CONTENT_TYPE,
@@ -851,6 +852,7 @@ class OrderAdminProofViewTests(TestCase):
         self._override.enable()
         self.admin_user = CustomUser.objects.create_user(
             username='admin_view', password='test-pass-12345', role='admin',
+            email='admin_view@example.com',
         )
 
     def tearDown(self):
@@ -859,7 +861,7 @@ class OrderAdminProofViewTests(TestCase):
 
     def test_admin_can_view_proof_via_private_media_route(self):
         """An admin user hitting /private-media/gcash_proofs/... gets 200."""
-        self.client.force_login(self.admin_user)
+        establish_otp_proof(self.client, self.admin_user)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['Cache-Control'], 'private, no-store')
@@ -867,14 +869,14 @@ class OrderAdminProofViewTests(TestCase):
 
     def test_admin_proof_response_is_image_bytes_not_redirect(self):
         """Django streams the bytes; there is no redirect to Cloudinary."""
-        self.client.force_login(self.admin_user)
+        establish_otp_proof(self.client, self.admin_user)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg', follow=False)
         self.assertNotIn(response.status_code, (301, 302, 307, 308),
                          'Admin proof view must not redirect.')
         self.assertEqual(response.status_code, 200)
 
     def test_admin_proof_response_contains_no_cloudinary_url_in_headers(self):
-        self.client.force_login(self.admin_user)
+        establish_otp_proof(self.client, self.admin_user)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         for header, value in response.items():
             self.assertNotIn(
@@ -885,24 +887,27 @@ class OrderAdminProofViewTests(TestCase):
     def test_cashier_can_view_proof(self):
         cashier = CustomUser.objects.create_user(
             username='cashier_view', password='test-pass-12345', role='cashier',
+            email='cashier_view@example.com',
         )
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
 
     def test_customer_cannot_view_proof(self):
         customer = CustomUser.objects.create_user(
             username='cust_view', password='test-pass-12345', role='customer',
+            email='cust_view@example.com',
         )
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 404)
 
     def test_kitchen_staff_cannot_view_proof(self):
         kitchen = CustomUser.objects.create_user(
             username='kitchen_view', password='test-pass-12345', role='kitchen_staff',
+            email='kitchen_view@example.com',
         )
-        self.client.force_login(kitchen)
+        establish_otp_proof(self.client, kitchen)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 404)
 
@@ -1061,6 +1066,7 @@ class MediaRouteTestMixin:
     def _make_user(self, username, role):
         return CustomUser.objects.create_user(
             username=username, password='test-pass-12345', role=role,
+            email=f'{username}@example.com',
         )
 
 
@@ -1130,23 +1136,23 @@ class PrivateMediaRouteAuthorizationTests(MediaRouteTestMixin, TestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_gcash_proof_customer_denied(self):
-        self.client.force_login(self._make_user('cust', 'customer'))
+        establish_otp_proof(self.client, self._make_user('cust', 'customer'))
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 404)
 
     def test_gcash_proof_kitchen_staff_denied(self):
-        self.client.force_login(self._make_user('kitchen', 'kitchen_staff'))
+        establish_otp_proof(self.client, self._make_user('kitchen', 'kitchen_staff'))
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 404)
 
     def test_gcash_proof_cashier_allowed(self):
-        self.client.force_login(self._make_user('cashier', 'cashier'))
+        establish_otp_proof(self.client, self._make_user('cashier', 'cashier'))
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['Cache-Control'], 'private, no-store')
 
     def test_gcash_proof_admin_allowed(self):
-        self.client.force_login(self._make_user('admin_user', 'admin'))
+        establish_otp_proof(self.client, self._make_user('admin_user', 'admin'))
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
 
@@ -1154,7 +1160,7 @@ class PrivateMediaRouteAuthorizationTests(MediaRouteTestMixin, TestCase):
         user = CustomUser.objects.create_superuser(
             username='root', password='test-pass-12345', email='root@example.com',
         )
-        self.client.force_login(user)
+        establish_otp_proof(self.client, user)
         self.assertEqual(
             self.client.get('/private-media/gcash_proofs/proof.jpg').status_code,
             200,
@@ -1171,7 +1177,7 @@ class PrivateMediaRouteAuthorizationTests(MediaRouteTestMixin, TestCase):
             ('customer', 'cashier', 'kitchen_staff', 'admin'),
         ):
             with self.subTest(role=role):
-                self.client.force_login(self._make_user(f'user{index}', role))
+                establish_otp_proof(self.client, self._make_user(f'user{index}', role))
                 response = self.client.get('/private-media/profiles/avatar.jpg')
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response['Cache-Control'], 'private, no-store')
@@ -1211,18 +1217,18 @@ class PrivateMediaResponseTests(MediaRouteTestMixin, TestCase):
         self.tearDownFixtures()
 
     def test_cache_control_is_private_no_store(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['Cache-Control'], 'private, no-store')
 
     def test_x_content_type_options_nosniff(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response['X-Content-Type-Options'], 'nosniff')
 
     def test_response_has_image_content_type(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(
@@ -1231,7 +1237,7 @@ class PrivateMediaResponseTests(MediaRouteTestMixin, TestCase):
         )
 
     def test_response_does_not_contain_cloudinary_url_in_headers(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
         for header, value in response.items():
@@ -1241,7 +1247,7 @@ class PrivateMediaResponseTests(MediaRouteTestMixin, TestCase):
             )
 
     def test_response_does_not_redirect_to_cloudinary(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         # Follow redirects disabled so we see any redirect immediately.
         response = self.client.get(
             '/private-media/gcash_proofs/proof.jpg', follow=False,
@@ -1254,7 +1260,7 @@ class PrivateMediaResponseTests(MediaRouteTestMixin, TestCase):
 
     def test_head_existing_file_returns_200(self):
         """HEAD on an existing authorized file must return 200 with headers."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.head('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['Cache-Control'], 'private, no-store')
@@ -1262,13 +1268,13 @@ class PrivateMediaResponseTests(MediaRouteTestMixin, TestCase):
 
     def test_head_existing_file_has_no_body(self):
         """HEAD must not include a response body."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.head('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(len(response.content), 0)
 
     def test_head_missing_file_returns_404(self):
         """HEAD on a nonexistent file must return 404, not 200."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.head('/private-media/gcash_proofs/no_such_file.jpg')
         self.assertEqual(
             response.status_code, 404,
@@ -1281,7 +1287,7 @@ class PrivateMediaResponseTests(MediaRouteTestMixin, TestCase):
         The view returns 404 directly (not via raise Http404) so that
         Django's exception middleware cannot strip the security headers.
         """
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.head('/private-media/gcash_proofs/no_such_file.jpg')
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response['Cache-Control'], 'private, no-store')
@@ -1293,7 +1299,7 @@ class PrivateMediaResponseTests(MediaRouteTestMixin, TestCase):
         Applies to authorized users -- they receive 404 with private headers,
         not a bare Django 404 page that leaks the absence of the resource.
         """
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/private-media/gcash_proofs/no_such_file.jpg')
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response['Cache-Control'], 'private, no-store')
@@ -1320,19 +1326,19 @@ class PrivateMediaResponseTests(MediaRouteTestMixin, TestCase):
     def test_head_profile_image_authenticated(self):
         """HEAD on a profile image with any authenticated user returns 200."""
         any_user = self._make_user('any_head', 'customer')
-        self.client.force_login(any_user)
+        establish_otp_proof(self.client, any_user)
         response = self.client.head('/private-media/profiles/avatar.jpg')
         self.assertEqual(response.status_code, 200)
 
     def test_head_profile_image_missing_returns_404(self):
         """HEAD on a nonexistent profile image returns 404."""
         any_user = self._make_user('any_head2', 'customer')
-        self.client.force_login(any_user)
+        establish_otp_proof(self.client, any_user)
         response = self.client.head('/private-media/profiles/no_avatar.jpg')
         self.assertEqual(response.status_code, 404)
 
     def test_unsupported_methods_return_405(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         for method in ('post', 'put', 'delete', 'patch'):
             with self.subTest(method=method):
                 response = getattr(self.client, method)(
@@ -1342,13 +1348,13 @@ class PrivateMediaResponseTests(MediaRouteTestMixin, TestCase):
 
     def test_private_response_body_contains_image_bytes(self):
         """Django streams the actual image bytes through; not an empty 200."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(b''.join(response.streaming_content), b'proof-image')
 
     def test_response_does_not_leak_internal_path(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get('/private-media/gcash_proofs/proof.jpg')
         self.assertEqual(response.status_code, 200)
         # FileResponse uses streaming_content; consume it safely.
@@ -1501,7 +1507,7 @@ class PrivateMediaSessionExpiryTests(MediaRouteTestMixin, TestCase):
     def test_expired_session_cannot_access_private_image(self):
         """SessionIdleTimeoutMiddleware logs out idle sessions; the follow-up
         request must receive a redirect to login, not image bytes."""
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         # Set the last-activity timestamp far in the past.
         from apps.accounts.middleware import LAST_ACTIVITY_KEY
         session = self.client.session
@@ -1720,15 +1726,19 @@ class PrivateMediaCloudinaryRouteTests(TestCase):
         # and roll back only once at teardown.
         cls.cashier = CustomUser.objects.create_user(
             username='cl_cashier', password='test-pass-12345', role='cashier',
+            email='cl_cashier@example.com',
         )
         cls.admin_user = CustomUser.objects.create_user(
             username='cl_admin', password='test-pass-12345', role='admin',
+            email='cl_admin@example.com',
         )
         cls.customer = CustomUser.objects.create_user(
             username='cl_customer', password='test-pass-12345', role='customer',
+            email='cl_customer@example.com',
         )
         cls.kitchen = CustomUser.objects.create_user(
             username='cl_kitchen', password='test-pass-12345', role='kitchen_staff',
+            email='cl_kitchen@example.com',
         )
 
     def _request(self, method, url, user, **storage_kwargs):
@@ -1746,7 +1756,7 @@ class PrivateMediaCloudinaryRouteTests(TestCase):
         )
         with patcher:
             if user is not None:
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
             response = getattr(self.client, method)(url)
         return response, fake
 
@@ -1944,7 +1954,7 @@ class PrivateMediaCloudinaryRouteTests(TestCase):
         ) as storage_fn:
             storage_fn.return_value = fake
             if user is not None:
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
             response = self.client.get(self.PROOF_URL)
         self.assertEqual(response.status_code, 404)
         self._assert_private_headers(response)
@@ -2061,10 +2071,11 @@ class ProfileImageLifecycleTests(TestCase):
         # test's database changes roll back with the transaction.
         cls.user = CustomUser.objects.create_user(
             username='life_user', password='test-pass-12345', role='customer',
+            email='life_user@example.com',
         )
 
     def setUp(self):
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
         self._media_root = _make_test_dir()
         self._override = override_settings(MEDIA_ROOT=self._media_root)
         self._override.enable()
@@ -2170,7 +2181,7 @@ class ProfileImageLifecycleTests(TestCase):
         """If form.save() raises after upload, the old image survives."""
         old_name = self._give_avatar()
         client = Client(raise_request_exception=False)
-        client.force_login(self.user)
+        establish_otp_proof(client, self.user)
         with mock.patch.object(
             ProfileUpdateForm, 'save', side_effect=RuntimeError('storage down'),
         ), mock.patch.object(
@@ -2328,6 +2339,7 @@ class PrivateMediaLoggingSafetyTests(TestCase):
     def setUpTestData(cls):
         cls.cashier = CustomUser.objects.create_user(
             username='log_cashier', password='test-pass-12345', role='cashier',
+            email='log_cashier@example.com',
         )
 
     def _request_with_error(self, method, error):
@@ -2339,7 +2351,7 @@ class PrivateMediaLoggingSafetyTests(TestCase):
             'kape_de_manubag.media_views._private_storage_for',
             return_value=fake,
         ):
-            self.client.force_login(self.cashier)
+            establish_otp_proof(self.client, self.cashier)
             with self.assertLogs(
                 'kape_de_manubag.media_views', level='ERROR',
             ) as captured:

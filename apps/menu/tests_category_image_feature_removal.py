@@ -15,6 +15,7 @@ from django.test import TestCase
 from django.urls import NoReverseMatch, reverse
 from PIL import Image as PILImage
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.forms import CategoryForm, ProductForm
 from apps.menu.models import Category, Product
 
@@ -22,7 +23,10 @@ User = get_user_model()
 
 
 def _make_user(username='admin', role='admin'):
-    return User.objects.create_user(username=username, password='pass123', role=role)
+    return User.objects.create_user(
+        username=username, password='pass123', role=role,
+        email=unique_email(),
+    )
 
 
 def _category_payload(**overrides):
@@ -64,7 +68,7 @@ class CategoryImageFieldRemovedTests(TestCase):
 class CategoryCreateAndEditTests(TestCase):
     def setUp(self):
         self.admin = _make_user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_category_can_be_created_without_an_image(self):
         response = self.client.post(
@@ -124,7 +128,7 @@ class CategoryCreateAndEditTests(TestCase):
 class CategoryTemplatesHaveNoImageUiTests(TestCase):
     def setUp(self):
         self.admin = _make_user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(
             name='Coffee', category_type=Category.DRINK, icon='☕',
         )
@@ -207,7 +211,7 @@ class ProductImageStillWorksTests(TestCase):
         product = form.save()
         image_name = product.image.name
         self.admin = _make_user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         response = self.client.post(
             reverse('menu:product_remove_image', args=[product.pk]))

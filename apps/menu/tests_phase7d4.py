@@ -24,6 +24,7 @@ from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.inventory.models import (
     IngredientMovementLog,
@@ -55,12 +56,14 @@ def _category():
 
 def _admin_user():
     return get_user_model().objects.create_user(
-        username=f'p7d4_admin_{_uid()}', password=PASSWORD, role='admin')
+        username=f'p7d4_admin_{_uid()}', password=PASSWORD, role='admin',
+        email=unique_email())
 
 
 def _superuser():
     return get_user_model().objects.create_superuser(
-        username=f'p7d4_root_{_uid()}', password=PASSWORD, role='admin')
+        username=f'p7d4_root_{_uid()}', password=PASSWORD, role='admin',
+        email=unique_email())
 
 
 def _product(category, *, mode='legacy', name=None, stock=25):
@@ -239,7 +242,7 @@ class LegacyActivationModelTests(TestCase):
 class ProductToggleActiveViewTests(TestCase):
     def setUp(self):
         self.admin = _admin_user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = _category()
         self.url = 'menu:product_toggle_active'
 
@@ -312,7 +315,7 @@ class ProductToggleActiveViewTests(TestCase):
 class ProductAdminActionTests(TestCase):
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.category = _category()
         self.url = reverse('admin:menu_product_changelist')
 
@@ -390,7 +393,7 @@ class ProductAdminActionTests(TestCase):
 class ProductAdminChangeFormTests(TestCase):
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.category = _category()
 
     def _payload(self, product, **overrides):

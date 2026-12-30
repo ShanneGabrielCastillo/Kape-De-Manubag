@@ -27,6 +27,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     IngredientMovementLog, InventoryItem, ProductPackagingRule, Recipe,
     RecipeItem,
@@ -41,12 +42,13 @@ def _uid():
 
 def _staff():
     return get_user_model().objects.create_user(
-        username=f'p7b2_staff_{_uid()}', password='p7b2-pass', role='admin')
+        username=f'p7b2_staff_{_uid()}', password='p7b2-pass', role='admin',
+        email=unique_email())
 
 
 def _client(user):
     c = Client(HTTP_HOST='testserver')
-    c.force_login(user)
+    establish_otp_proof(c, user)
     return c
 
 

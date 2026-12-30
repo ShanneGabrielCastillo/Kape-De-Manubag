@@ -9,7 +9,6 @@ import logging
 from urllib.parse import quote
 
 from django.contrib import messages
-from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.http import HttpResponseForbidden
 from django.shortcuts import redirect, render
@@ -21,7 +20,6 @@ from django.views.decorators.http import require_POST
 from apps.audit.services import log_action
 
 from . import bruteforce, mfa
-from .views import login_and_keep_guest_cart
 
 logger = logging.getLogger(__name__)
 
@@ -151,26 +149,24 @@ def mfa_manage(request):
 
 @never_cache
 def mfa_challenge(request):
-    """Verify a TOTP or recovery code.
+    """Verify a TOTP or recovery code for re-authentication only.
 
-    Two contexts share this view:
-
-    * **Pending login** (``mode='login'|'admin'``): password already verified,
-      no authenticated session exists yet. On success ``login()`` is called
-      (which cycles the session key) and a safe redirect is followed.
-    * **Re-authentication** (authenticated staff whose session lacks a recent
-      MFA marker): used before MFA disable/regenerate and after the MFA
-      session age limit.
-
-    The pending account is read only from the HMAC-signed session record, so
-    the client cannot switch identity.
+    Email OTP is the login verification method. Legacy pending-login TOTP
+    challenges (``mfa_pending`` in an old session) must never establish an
+    authenticated session: they are cleared and the user is sent to sign in
+    again. This view remains available for authenticated staff who explicitly
+    re-authenticate before sensitive TOTP management actions.
     """
-    pending = mfa.get_pending(request)
-    if pending is not None:
-        user = pending['user']
-        mode = pending['mode']
-        next_url = pending['next']
-    elif (
+    if mfa.get_pending(request) is not None:
+        mfa.clear_pending(request)
+        messages.error(
+            request,
+            'Sign-in verification now uses a code sent to your email. '
+            'Please sign in again.',
+        )
+        return redirect('accounts:login')
+
+    if (
         request.user.is_authenticated
         and mfa.can_enroll(request.user)
         and mfa.has_confirmed_device(request.user)
@@ -225,20 +221,9 @@ def mfa_challenge(request):
                 if use_recovery:
                     log_action(user, 'mfa.recovery.used', user)
 
-                if mode == 'reauth':
-                    mfa.mark_session_verified(request, user)
-                    _clear_password_counters(request, user)
-                    return redirect(next_url or MANAGE_URL)
-
-                login_and_keep_guest_cart(request, user)
                 mfa.mark_session_verified(request, user)
                 _clear_password_counters(request, user)
-                if mode == 'admin':
-                    default = reverse('admin:index')
-                    return redirect(mfa.safe_next_url(
-                        request, next_url or default, default, prefix='/admin/'))
-                return redirect(
-                    mfa.safe_next_url(request, next_url) or _default_landing(user))
+                return redirect(next_url or MANAGE_URL)
 
             mfa.register_failure(request, user)
             error = ('That recovery code is not valid.' if use_recovery

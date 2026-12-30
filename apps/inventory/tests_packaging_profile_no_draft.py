@@ -16,6 +16,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     InventoryItem,
     PackagingProfile,
@@ -44,6 +45,7 @@ def _uid():
 def _user(role='cashier'):
     return User.objects.create_user(
         username=f'nodraft_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -121,7 +123,7 @@ class PackagingProfileStatusTests(TestCase):
                 )
 
     def test_list_status_filter_has_no_draft_option(self):
-        self.client.force_login(_user('admin'))
+        establish_otp_proof(self.client, _user('admin'))
         response = self.client.get(
             reverse('inventory:packaging_profile_list')
         )
@@ -131,7 +133,7 @@ class PackagingProfileStatusTests(TestCase):
         self.assertIn('Needs Approval', body)
 
     def test_list_filter_ignores_draft_parameter(self):
-        self.client.force_login(_user('admin'))
+        establish_otp_proof(self.client, _user('admin'))
         response = self.client.get(
             reverse('inventory:packaging_profile_list'), {'status': 'draft'}
         )
@@ -146,7 +148,7 @@ class PackagingProfileWorkflowTests(TestCase):
         self.pkg = _packaging_item()
 
     def test_cashier_submission_is_pending(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_profile_create'),
             {'name': f'CashierPending_{_uid()}', **_profile_formset(self.pkg)},
@@ -188,7 +190,7 @@ class PackagingProfileWorkflowTests(TestCase):
         approved = _profile(status=PackagingProfile.STATUS_APPROVED)
         pending = _profile(status=PackagingProfile.STATUS_PENDING)
         retired = _profile(status=PackagingProfile.STATUS_RETIRED)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(
             reverse('inventory:packaging_rule_create')
         )
@@ -201,7 +203,7 @@ class PackagingProfileWorkflowTests(TestCase):
     def test_rule_creation_accepts_approved_profile(self):
         product = _product()
         approved = _profile(status=PackagingProfile.STATUS_APPROVED)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             {
@@ -227,7 +229,7 @@ class PackagingProfileWorkflowTests(TestCase):
             with self.subTest(status=status):
                 product = _product()
                 profile = _profile(status=status)
-                self.client.force_login(self.owner)
+                establish_otp_proof(self.client, self.owner)
                 response = self.client.post(
                     reverse('inventory:packaging_rule_create'),
                     {
@@ -256,7 +258,7 @@ class PackagingProfileWorkflowTests(TestCase):
         pending = _profile(
             name=name, revision=3, status=PackagingProfile.STATUS_PENDING,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[current.pk])
         )

@@ -31,7 +31,7 @@ from django.db import connection, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
 
-from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, make_user
 from apps.orders import polling
 from apps.orders.models import Order
 
@@ -67,10 +67,10 @@ def _require_postgresql(test_func):
 class BaselineCommitRaceTests(TransactionTestCase):
 
     def setUp(self):
-        self.admin = CustomUser.objects.create_user(
+        self.admin = make_user(
             username='poll_pg_admin', password='x', role='admin',
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     @_require_postgresql
     def test_uncommitted_insert_is_new_by_pk_after_it_commits(self):
@@ -148,10 +148,10 @@ class LateCommitOverlapTests(TransactionTestCase):
     """
 
     def setUp(self):
-        self.admin = CustomUser.objects.create_user(
+        self.admin = make_user(
             username='poll_late_admin', password='x', role='admin',
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     @_require_postgresql
     def test_late_committing_row_is_returned_within_the_overlap(self):

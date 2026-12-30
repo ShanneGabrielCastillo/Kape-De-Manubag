@@ -23,6 +23,7 @@ from django.db import transaction
 from django.test import Client, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import IngredientMovementLog, InventoryItem, InventoryLog
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderCancellationDisposition, OrderItem
@@ -38,12 +39,13 @@ def _uid():
 
 def _user(role='admin'):
     return get_user_model().objects.create_user(
-        username=f'p7b3a_{role}_{_uid()}', password=PASSWORD, role=role)
+        username=f'p7b3a_{role}_{_uid()}', password=PASSWORD, role=role,
+        email=unique_email())
 
 
 def _client(user):
     c = Client(HTTP_HOST='testserver')
-    c.force_login(user)
+    establish_otp_proof(c, user)
     return c
 
 

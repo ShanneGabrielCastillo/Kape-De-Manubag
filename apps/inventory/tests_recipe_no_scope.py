@@ -22,6 +22,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.forms import RecipeForm
 from apps.inventory.models import (
     InventoryItem, PackagingProfile, PackagingProfileItem,
@@ -44,6 +45,7 @@ def _uid():
 def _admin():
     return User.objects.create_user(
         username=f'u_{_uid()}', password=_PASSWORD, role='admin',
+        email=unique_email(),
     )
 
 
@@ -100,7 +102,7 @@ class RecipeScopeRemovedFormTests(TestCase):
         self.assertNotIn('defaultScope', form.revision_data)
 
     def test_add_page_has_no_order_type_control(self):
-        self.client.force_login(_admin())
+        establish_otp_proof(self.client, _admin())
         response = self.client.get(reverse('inventory:recipe_create'))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'Order-Type Scope')
@@ -108,7 +110,7 @@ class RecipeScopeRemovedFormTests(TestCase):
         self.assertNotContains(response, 'recipe-scope-note')
 
     def test_create_saves_product_and_size(self):
-        self.client.force_login(_admin())
+        establish_otp_proof(self.client, _admin())
         product = _product()
         response = self.client.post(reverse('inventory:recipe_create'), {
             'product': product.pk,
@@ -124,7 +126,7 @@ class RecipeScopeRemovedRevisionTests(TestCase):
     """Revision numbers follow Product + Size."""
 
     def setUp(self):
-        self.client.force_login(_admin())
+        establish_otp_proof(self.client, _admin())
 
     def test_revisions_follow_product_and_size(self):
         product = _product(has_sizes=True)

@@ -19,6 +19,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import InventoryItem, Recipe, RecipeItem
 from apps.menu.models import Category, Product
 
@@ -36,6 +37,7 @@ def _uid():
 def _user(role='admin'):
     return User.objects.create_user(
         username=f'auto_rev_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -94,7 +96,7 @@ class ProductStatusLabelTests(TestCase):
 
     def setUp(self):
         self.admin = _user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.add_url = reverse('inventory:recipe_create')
 
     def _statuses(self, response):
@@ -230,7 +232,7 @@ class AutomaticRevisionNumberTests(TestCase):
     def setUp(self):
         self.admin = _user()
         self.owner = _user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _create(self, product, size=Recipe.SIZE_NONE, revision=None):
         data = {
@@ -373,7 +375,7 @@ class AutomaticRevisionNumberTests(TestCase):
             recipe=source, inventory_item=ingredient,
             quantity=Decimal('10.000'),
         )
-        self.client.force_login(_user('cashier'))
+        establish_otp_proof(self.client, _user('cashier'))
         url = reverse('inventory:recipe_revision_create', args=[source.pk])
         data = _formset_data([{'inventory_item': ingredient.pk,
                                'quantity': '11.000'}])

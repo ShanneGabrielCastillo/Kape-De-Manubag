@@ -21,6 +21,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, make_user
 from apps.dashboard.views import _load_widgets
 from apps.orders import polling
 from apps.orders.models import Order, OrderItem
@@ -66,10 +67,10 @@ def _fake_screenshot(name='proof.jpg'):
 
 class PollingTestBase(TestCase):
     def setUp(self):
-        self.admin = CustomUser.objects.create_user(
+        self.admin = make_user(
             username='poll_admin', password='x', role='admin',
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _baseline(self, **params):
         return self.client.get(BASELINE_URL, params)
@@ -1273,8 +1274,9 @@ class AdminCancellationUpdatedAtTests(TestCase):
     def test_admin_cancellation_bumps_updated_at(self):
         root = CustomUser.objects.create_superuser(
             username='poll_cancel_root', password='x', role='admin',
+            email='poll_cancel_root@example.com',
         )
-        self.client.force_login(root)
+        establish_otp_proof(self.client, root)
         order = _make_order(status='awaiting_payment')
         before = order.updated_at
 

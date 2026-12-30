@@ -26,6 +26,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import InventoryItem, Recipe, RecipeItem
 from apps.inventory.services import RecipeConfigError
 from apps.menu.models import Category, Product
@@ -46,6 +47,7 @@ def _user(role='admin'):
         username=f'rows_{role}_{_uid()}',
         password=_PASSWORD,
         role=role,
+        email=unique_email(),
     )
 
 
@@ -116,7 +118,7 @@ class RecipeMultiRowCreateTests(TestCase):
         return data
 
     def test_owner_creates_recipe_with_multiple_ingredients(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(reverse('inventory:recipe_create'), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '10.000'},
             {'inventory_item': self.ing_b.pk, 'quantity': '5.500'},
@@ -138,7 +140,7 @@ class RecipeMultiRowCreateTests(TestCase):
         })
 
     def test_cashier_create_with_multiple_ingredients_needs_approval(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(reverse('inventory:recipe_create'), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '10.000'},
             {'inventory_item': self.ing_b.pk, 'quantity': '2.000'},
@@ -149,7 +151,7 @@ class RecipeMultiRowCreateTests(TestCase):
         self.assertEqual(recipe.items.count(), 2)
 
     def test_duplicate_ingredient_rows_are_refused(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(reverse('inventory:recipe_create'), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '10.000'},
             {'inventory_item': self.ing_a.pk, 'quantity': '3.000'},
@@ -164,7 +166,7 @@ class RecipeMultiRowCreateTests(TestCase):
             item.pk: (item.on_hand_quantity, item.reserved_quantity)
             for item in (self.ing_a, self.ing_b, self.ing_c)
         }
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(reverse('inventory:recipe_create'), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '10.000'},
             {'inventory_item': self.ing_b.pk, 'quantity': '5.000'},
@@ -177,7 +179,7 @@ class RecipeMultiRowCreateTests(TestCase):
             )
 
     def test_create_page_has_add_and_remove_controls(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(reverse('inventory:recipe_create'))
 
         self.assertEqual(response.status_code, 200)
@@ -210,7 +212,7 @@ class RecipeRevisionFormTests(TestCase):
 
     # ── 4. The form shows the copied lines and creates nothing ──────────────
     def test_revision_form_is_editable_and_shows_copied_lines(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(self._revision_url())
 
         self.assertEqual(response.status_code, 200)
@@ -227,13 +229,13 @@ class RecipeRevisionFormTests(TestCase):
         self.assertEqual(self.approved.revision, 1)
 
     def test_cashier_revision_form_label(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(self._revision_url())
         self.assertContains(response, 'Submit for Approval')
 
     # ── 2. Edit quantities of several ingredients ───────────────────────────
     def test_owner_changes_several_quantities(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(self._revision_url(), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '12.500'},
             {'inventory_item': self.ing_b.pk, 'quantity': '6.250'},
@@ -255,7 +257,7 @@ class RecipeRevisionFormTests(TestCase):
 
     # ── 3. Add and remove ingredients ───────────────────────────────────────
     def test_revision_adds_and_removes_ingredients(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(self._revision_url(), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '10.000'},
             {'inventory_item': self.ing_c.pk, 'quantity': '1.000'},
@@ -275,7 +277,7 @@ class RecipeRevisionFormTests(TestCase):
     # ── 5. Owner: approved at once, previous retired, history kept ─────────
     def test_owner_revision_is_approved_and_previous_retired(self):
         older = _recipe(self.product, status=Recipe.STATUS_RETIRED, revision=5)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(self._revision_url(), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '11.000'},
         ]))
@@ -291,7 +293,7 @@ class RecipeRevisionFormTests(TestCase):
 
     # ── 6. Cashier: pending, previous stays active ─────────────────────────
     def test_cashier_revision_is_pending_and_previous_stays_active(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(self._revision_url(), self._payload([
             {'inventory_item': self.ing_b.pk, 'quantity': '9.000'},
         ]))
@@ -316,7 +318,7 @@ class RecipeRevisionFormTests(TestCase):
 
     # ── 7. Validation errors keep the entered rows ─────────────────────────
     def test_validation_error_keeps_entered_values(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(self._revision_url(), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '3.000'},
             {'inventory_item': self.ing_a.pk, 'quantity': '7.000'},
@@ -331,7 +333,7 @@ class RecipeRevisionFormTests(TestCase):
         self.assertEqual(self.approved.status, Recipe.STATUS_APPROVED)
 
     def test_zero_quantity_is_refused_and_values_are_kept(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(self._revision_url(), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '0.000'},
         ]))
@@ -341,7 +343,7 @@ class RecipeRevisionFormTests(TestCase):
         self.assertFalse(Recipe.objects.filter(product=self.product, revision=2).exists())
 
     def test_revision_without_rows_is_refused(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(self._revision_url(), self._payload([]))
 
         self.assertEqual(response.status_code, 200)
@@ -350,7 +352,7 @@ class RecipeRevisionFormTests(TestCase):
 
     # ── 8. A failed save or approval changes nothing ───────────────────────
     def test_failed_approval_rolls_back_the_revision(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         with mock.patch(
             'apps.inventory.views.approve_recipe',
             side_effect=RecipeConfigError('Simulated approval failure'),
@@ -367,7 +369,7 @@ class RecipeRevisionFormTests(TestCase):
         self.assertEqual(self.approved.items.count(), 2)
 
     def test_second_submission_does_not_create_another_revision(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         payload = self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '10.000'},
         ])
@@ -384,7 +386,7 @@ class RecipeRevisionFormTests(TestCase):
             item.pk: (item.on_hand_quantity, item.reserved_quantity)
             for item in (self.ing_a, self.ing_b, self.ing_c)
         }
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.client.post(self._revision_url(), self._payload([
             {'inventory_item': self.ing_a.pk, 'quantity': '20.000'},
             {'inventory_item': self.ing_c.pk, 'quantity': '2.000'},

@@ -1,9 +1,10 @@
+import hashlib
 import logging
 
+from kape_de_manubag import email_transport
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import (
     login, logout, authenticate,
-    update_session_auth_hash,
 )
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib.auth.decorators import login_required
@@ -15,12 +16,15 @@ from django.db.models import Q
 from django.http import JsonResponse
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.utils.crypto import constant_time_compare
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode, url_has_allowed_host_and_scheme
 from django.conf import settings
 from django.views.decorators.http import require_POST, require_http_methods
-from . import bruteforce, mfa, registration_throttle, reset_throttle
+from . import (
+    auth_service, bruteforce, email_otp, mfa, registration_throttle,
+    reset_throttle,
+)
+from .email_otp import EmailOTPError
 from apps.accounts import email_change as _ec
 from apps.accounts import email_change_throttle
 from .forms import (
@@ -28,7 +32,6 @@ from .forms import (
     ProfileUpdateForm, StaffPasswordChangeForm, PasswordResetRequestForm,
     EmailChangeForm,
     REGISTRATION_DUPLICATE_MESSAGE,
-    EMAIL_CHANGE_UNAVAILABLE_RESPONSE,
 )
 from .models import CustomUser
 from .validators import validate_password_strength
@@ -115,25 +118,25 @@ def login_view(request):
         if form.is_valid():
             user = form.get_user()
             # Never follow a validated-only-at-this-point URL later: capture it
-            # now and re-validate it when the MFA challenge completes.
+            # now and re-validate it when the email OTP challenge completes.
             next_url = _get_safe_next_url(request)
 
-            # Phase 5D: staff who have enrolled in MFA must pass the TOTP (or
-            # recovery-code) step BEFORE any authenticated session exists.
-            # Accounts without a confirmed device keep the existing password
-            # login so the rollout cannot lock anyone out; admins without a
-            # device are still denied the Django Admin site by the MFA
-            # middleware until they enrol.
-            if mfa.is_staff_user(user) and mfa.has_confirmed_device(user):
-                mfa.start_pending(request, user, next_url=next_url, mode='login')
-                return redirect('accounts:mfa_challenge')
-
-            login_and_keep_guest_cart(request, user)
-            bruteforce.clear_failed_attempts(request)
-            messages.success(request, f'Welcome back, {user.first_name or user.username}!')
-            # Only ever follow a validated internal 'next'; anything else falls
-            # back to the role-appropriate landing page (prevents open redirects).
-            return redirect(next_url or _default_login_redirect(user))
+            # Email OTP is mandatory for every account type.  No authenticated
+            # session exists until the OTP challenge is verified.
+            try:
+                auth_service.start_login_otp(request, user, next_url=next_url)
+            except EmailOTPError as exc:
+                if exc.code == 'rate_limited':
+                    status = 429
+                elif exc.code in ('provider_timeout', 'provider_auth_failed'):
+                    status = 429 if exc.code == 'rate_limited' else 200
+                else:
+                    status = 200
+                return render(request, 'accounts/login.html', {
+                    'form': form,
+                    'otp_error': exc.message,
+                }, status=status)
+            return redirect('accounts:email_otp_verify')
         else:
             # Record every failed submission -- for unknown usernames too --
             # so attackers cannot distinguish existing accounts from fake ones.
@@ -193,12 +196,28 @@ def register_view(request):
                     request, 'accounts/register.html', {'form': form}, status=503,
                 )
 
-            login_and_keep_guest_cart(request, user)
-            messages.success(
-                request,
-                'Welcome to Kape De Manubag! Your customer account is ready.',
-            )
-            return redirect(next_url or 'menu:index')
+            # Account is created, but no authenticated session exists until
+            # the email OTP is verified.
+            try:
+                auth_service.start_registration_otp(
+                    request, user, next_url=next_url,
+                )
+            except EmailOTPError as exc:
+                # Keep the account. No login, no provider details, and no
+                # repair workflow; show a safe retry/sign-in message.
+                logger.error(
+                    'Registration OTP delivery failed for user pk=%s code=%s',
+                    user.pk, exc.code,
+                )
+                status = 429 if exc.code == 'rate_limited' else 200
+                return render(request, 'accounts/login.html', {
+                    'form': LoginForm(request),
+                    'otp_error': (
+                        'Your account was created, but we could not send a '
+                        'verification code right now. Please sign in to try again.'
+                    ),
+                }, status=status)
+            return redirect('accounts:email_otp_verify')
 
     return render(request, 'accounts/register.html', {'form': form})
 
@@ -405,25 +424,75 @@ def change_password(request):
 
     if request.method == 'POST':
         if form.is_valid():
-            form.save()
-            # Rotate the session auth hash so the current session stays valid
-            # after the password change (prevents an immediate self-lockout).
-            update_session_auth_hash(request, request.user)
-            log_action(request.user, 'account.password_change', request.user,
-                       object_repr=str(request.user))
-            # Queue the success notification before responding. Django's message
-            # framework stores it in the session, so it survives the redirect
-            # (whether triggered client-side via JS or by a plain POST fallback)
-            # and is rendered as a dismissable success alert on My Profile.
-            messages.success(request, 'Password changed successfully.')
-            if is_ajax:
-                return JsonResponse({
-                    'ok': True,
-                    'redirect': reverse('accounts:profile'),
-                })
-            return redirect('accounts:profile')
+            password_error = None
+            locked = None
+            # Validate the old password again against the locked database row.
+            # The password update, auth_version increment, and pending-challenge
+            # invalidation are one transaction: any failure rolls back all
+            # three, including a forced failure during challenge invalidation.
+            try:
+                with transaction.atomic():
+                    locked = CustomUser.objects.select_for_update().get(
+                        pk=request.user.pk,
+                    )
+                    if not locked.is_active:
+                        password_error = (
+                            None, 'Your account is no longer active.',
+                        )
+                    elif not locked.check_password(
+                        form.cleaned_data['current_password'],
+                    ):
+                        password_error = (
+                            'current_password',
+                            'Your current password is incorrect.',
+                        )
+                    else:
+                        locked.set_password(
+                            form.cleaned_data['new_password1'],
+                        )
+                        locked.auth_version = (
+                            (locked.auth_version or 1) + 1
+                        )
+                        email_otp.invalidate_pending_challenges(
+                            locked, 'password_change',
+                        )
+                        locked.save(update_fields=[
+                            'password', 'auth_version',
+                        ])
+            except CustomUser.DoesNotExist:
+                locked = None
+                password_error = (
+                    None, 'Your account is no longer active.',
+                )
 
-        # Form is invalid
+            if password_error is not None:
+                form.add_error(password_error[0], password_error[1])
+            else:
+                # Refresh only the in-memory secret state needed by Django's
+                # session auth hash and the production OTP proof helper. Do not
+                # write the stale request.user instance back to the database.
+                request.user.password = locked.password
+                request.user.auth_version = locked.auth_version
+                email_otp.clear_pending_session(request)
+                auth_service.update_current_session_after_credential_change(
+                    request, request.user,
+                )
+                log_action(request.user, 'account.password_change',
+                           request.user, object_repr=str(request.user))
+                # Queue the success notification before responding. Django's
+                # message framework stores it in the session, so it survives
+                # the redirect (whether triggered client-side via JS or by a
+                # plain POST fallback) and is rendered as a dismissable success
+                # alert on My Profile.
+                messages.success(request, 'Password changed successfully.')
+                if is_ajax:
+                    return JsonResponse({
+                        'ok': True,
+                        'redirect': reverse('accounts:profile'),
+                    })
+                return redirect('accounts:profile')
+
+        # Form is invalid or the locked recheck rejected the request.
         if is_ajax:
             # Collect all field errors and non-field errors into a plain dict.
             # Passwords are NEVER included in this response — only the error
@@ -498,25 +567,28 @@ def password_reset_request(request):
             })
 
             try:
-                # Use the Resend HTTP API instead of Django's SMTP backend.
-                # Render's free tier blocks all outbound SMTP ports (25, 465,
-                # 587), so SMTP-based sending always fails there.  The Resend
-                # SDK sends over HTTPS (port 443) which is never blocked.
-                import resend
-                resend.api_key = settings.RESEND_API_KEY
-                resend.Emails.send({
-                    'from':    settings.DEFAULT_FROM_EMAIL,
-                    'to':      [user.email],
-                    'subject': subject,
-                    'text':    body,
-                })
+                digest = hashlib.sha256(
+                    reset_url.encode('utf-8'),
+                ).hexdigest()[:32]
+                email_transport.send_email(
+                    user.email,
+                    subject,
+                    body,
+                    idempotency_key=f'kdm-password-reset-{digest}',
+                    timeout=email_transport.timeout_seconds(),
+                    user_agent='kdm-accounts/1',
+                )
+            except email_transport.EmailTransportError as exc:
+                # Log only the safe code and internal PK. Never reveal the
+                # failure to the requester; the same success page is shown.
+                logger.error(
+                    'Password reset email failed for user pk=%s code=%s',
+                    user.pk, exc.code,
+                )
             except Exception:
-                # Log the failure but do not reveal it to the requester —
-                # the same success page is shown so enumeration remains
-                # impossible even when email delivery fails.
-                import logging
-                logging.getLogger(__name__).exception(
-                    'Password reset email failed for user pk=%s', user.pk
+                logger.error(
+                    'Password reset email failed for user pk=%s code=provider_error',
+                    user.pk,
                 )
 
         # Always redirect to the same "check your email" page regardless of
@@ -588,8 +660,31 @@ def password_reset_confirm(request, uidb64, token):
                 'token': token,
             })
 
-        user.set_password(new_password1)
-        user.save(update_fields=['password'])
+        invalid_after_lock = False
+        locked = None
+        with transaction.atomic():
+            try:
+                locked = CustomUser.objects.select_for_update().get(pk=user.pk)
+            except CustomUser.DoesNotExist:
+                locked = None
+                invalid_after_lock = True
+            if locked is not None and (
+                not locked.is_active
+                or not default_token_generator.check_token(locked, token)
+            ):
+                invalid_after_lock = True
+            if not invalid_after_lock:
+                locked.set_password(new_password1)
+                email_otp.invalidate_pending_challenges(
+                    locked, 'password_reset',
+                )
+                locked.auth_version = (locked.auth_version or 1) + 1
+                locked.save(update_fields=['password', 'auth_version'])
+        if invalid_after_lock:
+            return render(request, 'accounts/password_reset_confirm.html', {
+                'invalid_link': True,
+            })
+        user = locked
         log_action(user, 'account.password_reset', user,
                    object_repr=str(user))
         messages.success(request, 'Your password has been reset. You can now log in.')
@@ -637,57 +732,39 @@ def change_email_view(request):
                 )
                 return redirect('accounts:email_change')
 
-            # 2. Increment throttle — before availability check and send.
-            #    Every syntactically valid submission counts, including:
-            #    same address, occupied address, available address,
-            #    and Resend delivery failures.
+            # 2. Increment throttle — every syntactically valid submission
+            #    counts, including occupied/same addresses and failures.
             email_change_throttle.register_email_change_request(
                 request, request.user
             )
 
-            # 3. Internal availability gate — not disclosed to the user.
-            is_same = (
-                new_email.strip().casefold()
-                == request.user.email.strip().casefold()
+            # 3. Fresh OTP to the CURRENT registered email. Availability of
+            #    the proposed address is checked only after this OTP succeeds,
+            #    so this step does not disclose whether the new address is free.
+            try:
+                auth_service.start_email_change_otp(
+                    request, request.user, new_email,
+                    next_url=reverse('accounts:email_change'),
+                )
+            except EmailOTPError as exc:
+                logger.error(
+                    'Email change OTP start failed for user pk=%s code=%s',
+                    request.user.pk, exc.code,
+                )
+                if exc.code == 'rate_limited':
+                    messages.warning(request, exc.message)
+                else:
+                    messages.error(
+                        request,
+                        'We could not start email verification right now. '
+                        'Please try again later.',
+                    )
+                return redirect('accounts:email_change')
+            messages.info(
+                request,
+                'Enter the verification code sent to your current email address.',
             )
-            address_available = not CustomUser.objects.filter(
-                email__iexact=new_email,
-            ).exclude(pk=request.user.pk).exists()
-
-            # 4. Send only when eligible, but always show the same response.
-            if not is_same and address_available:
-                try:
-                    token = _ec.make_email_change_token(request.user, new_email)
-                    confirm_url = request.build_absolute_uri(
-                        reverse('accounts:email_change_confirm', args=[token])
-                    )
-                    subject = 'Kape De Manubag — Confirm your new email address'
-                    body = render_to_string(
-                        'accounts/email_change_email.html',
-                        {
-                            'user': request.user,
-                            'confirm_url': confirm_url,
-                            'site_name': 'Kape De Manubag',
-                        },
-                    )
-                    import resend as _resend
-                    _resend.api_key = settings.RESEND_API_KEY
-                    _resend.Emails.send({
-                        'from': settings.DEFAULT_FROM_EMAIL,
-                        'to': [new_email],
-                        'subject': subject,
-                        'text': body,
-                    })
-                except Exception:
-                    logger.exception(
-                        'Email change verification send failed for user pk=%s',
-                        request.user.pk,
-                    )
-                    # Delivery failure is not disclosed — same response shown below.
-
-            # 5. Generic response for every non-throttled syntactically valid request.
-            messages.info(request, EMAIL_CHANGE_UNAVAILABLE_RESPONSE)
-            return redirect('accounts:email_change')
+            return redirect('accounts:email_otp_verify')
     else:
         form = EmailChangeForm(user=request.user)
     return render(request, 'accounts/email_change_request.html', {
@@ -781,9 +858,13 @@ def confirm_email_change(request, token):
                         #    and is used only for the stale-token check above.
                         old_email = locked_user.email
 
-                        # 7. Write the new email.
+                        # 7. CustomUser.save() detects the email change,
+                        #    bumps auth_version once, and invalidates pending
+                        #    OTP challenges in this transaction.
                         locked_user.email = new_email
-                        locked_user.save(update_fields=['email', 'updated_at'])
+                        locked_user.save(update_fields=[
+                            'email', 'updated_at',
+                        ])
 
                         # 8. Register post-commit callbacks inside the block so
                         #    they fire only on a successful commit.
@@ -806,15 +887,27 @@ def confirm_email_change(request, token):
             raise  # last-admin guard or unexpected constraint
 
     if result == 'success':
+        if (request.user.is_authenticated
+                and locked_user is not None
+                and request.user.pk == locked_user.pk):
+            # Preserve only the confirming session: refresh its auth hash and
+            # email OTP proof with the new auth_version. Other sessions fail
+            # proof validation on their next request.
+            email_otp.clear_pending_session(request)
+            auth_service.update_current_session_after_credential_change(
+                request, locked_user,
+            )
+            messages.success(
+                request,
+                'Your email address has been updated. '
+                'A security notification has been sent to your previous address.',
+            )
+            return redirect('accounts:profile')
         messages.success(
             request,
             'Your email address has been updated. '
             'A security notification has been sent to your previous address.',
         )
-        if (request.user.is_authenticated
-                and locked_user is not None
-                and request.user.pk == locked_user.pk):
-            return redirect('accounts:profile')
         return redirect('accounts:login')
 
     if result == 'unavailable':
@@ -842,15 +935,24 @@ def _ec_post_commit(user, old_email, new_email):
                 ),
             },
         )
-        import resend as _resend
-        _resend.api_key = settings.RESEND_API_KEY
-        _resend.Emails.send({
-            'from': settings.DEFAULT_FROM_EMAIL,
-            'to': [old_email],
-            'subject': subject,
-            'text': body,
-        })
+        digest = hashlib.sha256(
+            f'{old_email}\x1f{new_email}'.encode('utf-8'),
+        ).hexdigest()[:32]
+        email_transport.send_email(
+            old_email,
+            subject,
+            body,
+            idempotency_key=f'kdm-email-change-notify-{user.pk}-{digest}',
+            timeout=email_transport.timeout_seconds(),
+            user_agent='kdm-accounts/1',
+        )
+    except email_transport.EmailTransportError as exc:
+        logger.error(
+            'Email change notification send failed for user pk=%s code=%s',
+            user.pk, exc.code,
+        )
     except Exception:
-        logger.exception(
-            'Email change notification send failed for user pk=%s', user.pk
+        logger.error(
+            'Email change notification send failed for user pk=%s code=provider_error',
+            user.pk,
         )

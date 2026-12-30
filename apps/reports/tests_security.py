@@ -37,6 +37,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.orders.models import Order
 
 User = get_user_model()
@@ -50,14 +51,14 @@ TODAY         = timezone.localdate()
 # ── User factories ────────────────────────────────────────────────────────────
 
 def _make_user(username, role):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
 
 
 def _make_superuser(username='superuser'):
-    u = User.objects.create_superuser(username=username, password='pass123')
+    u = User.objects.create_superuser(username=username, password='pass123', email=f'{username}@example.com')
     # Deliberately leave role as default to prove is_superuser overrides role
     u.role = 'customer'
     u.save()
@@ -133,7 +134,7 @@ class CustomerAccessTest(TestCase):
     def setUp(self):
         self.customer = _make_user('cust', 'customer')
         self.client   = Client()
-        self.client.login(username='cust', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cust'))
         _completed_order()
 
     def _assert_denied(self, url):
@@ -185,7 +186,7 @@ class CashierAccessTest(TestCase):
     def setUp(self):
         self.cashier = _make_user('cashier', 'cashier')
         self.client  = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier'))
         _completed_order()
 
     def test_cashier_index_denied(self):
@@ -222,7 +223,7 @@ class AdminAccessTest(TestCase):
     def setUp(self):
         self.admin  = _make_user('admin', 'admin')
         self.client = Client()
-        self.client.login(username='admin', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin'))
         _completed_order()
 
     def test_admin_index_allowed(self):
@@ -275,7 +276,7 @@ class SuperuserAccessTest(TestCase):
     def setUp(self):
         self.su     = _make_superuser()
         self.client = Client()
-        self.client.login(username='superuser', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='superuser'))
         _completed_order()
 
     def test_superuser_index_allowed(self):
@@ -317,7 +318,7 @@ class DecoratorOrderTest(TestCase):
         """Authenticated customers are redirected to dashboard, not login."""
         _make_user('cust_dec', 'customer')
         c = Client()
-        c.login(username='cust_dec', password='pass123')
+        establish_otp_proof(c, User.objects.get(username='cust_dec'))
         for url in [INDEX_URL, EXPORT_URL]:
             resp = c.get(url)
             self.assertNotIn(LOGIN_PREFIX, resp['Location'],
@@ -326,7 +327,7 @@ class DecoratorOrderTest(TestCase):
     def test_cashier_goes_to_dashboard_not_login(self):
         _make_user('cash_dec', 'cashier')
         c = Client()
-        c.login(username='cash_dec', password='pass123')
+        establish_otp_proof(c, User.objects.get(username='cash_dec'))
         for url in [INDEX_URL, EXPORT_URL]:
             resp = c.get(url)
             self.assertNotIn(LOGIN_PREFIX, resp['Location'],
@@ -335,7 +336,7 @@ class DecoratorOrderTest(TestCase):
     def test_admin_is_not_redirected(self):
         _make_user('admin_dec', 'admin')
         c = Client()
-        c.login(username='admin_dec', password='pass123')
+        establish_otp_proof(c, User.objects.get(username='admin_dec'))
         resp = c.get(INDEX_URL)
         self.assertEqual(resp.status_code, 200)
 
@@ -357,7 +358,7 @@ class DataIsolationTest(TestCase):
     def test_customer_receives_no_report_context(self):
         _make_user('cust_iso', 'customer')
         c = Client()
-        c.login(username='cust_iso', password='pass123')
+        establish_otp_proof(c, User.objects.get(username='cust_iso'))
         resp = c.get(INDEX_URL)
         # Must not be 200 with context
         self.assertNotEqual(resp.status_code, 200,
@@ -366,7 +367,7 @@ class DataIsolationTest(TestCase):
     def test_cashier_receives_no_report_context(self):
         _make_user('cash_iso', 'cashier')
         c = Client()
-        c.login(username='cash_iso', password='pass123')
+        establish_otp_proof(c, User.objects.get(username='cash_iso'))
         resp = c.get(INDEX_URL)
         self.assertNotEqual(resp.status_code, 200)
 
@@ -379,7 +380,7 @@ class DataIsolationTest(TestCase):
         """Customer must not receive the Excel file."""
         _make_user('cust_xl', 'customer')
         c = Client()
-        c.login(username='cust_xl', password='pass123')
+        establish_otp_proof(c, User.objects.get(username='cust_xl'))
         resp = c.get(EXPORT_URL)
         self.assertNotEqual(resp.status_code, 200)
         if resp.get('Content-Type'):
@@ -389,7 +390,7 @@ class DataIsolationTest(TestCase):
     def test_cashier_cannot_download_excel(self):
         _make_user('cash_xl', 'cashier')
         c = Client()
-        c.login(username='cash_xl', password='pass123')
+        establish_otp_proof(c, User.objects.get(username='cash_xl'))
         resp = c.get(EXPORT_URL)
         self.assertNotEqual(resp.status_code, 200)
         if resp.get('Content-Type'):

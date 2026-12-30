@@ -1,11 +1,13 @@
 """Request middleware for the accounts app.
 
-Two middlewares live here:
-
+* ``EmailOTPProofMiddleware`` -- forces every authenticated session to carry
+  the server-side email OTP proof for the current account/auth version.
 * ``ActiveUserMiddleware`` -- logs out sessions whose account has been
   deactivated (or deleted), so deactivation takes effect immediately.
 * ``SessionIdleTimeoutMiddleware`` -- expires authenticated sessions after a
   configurable period of inactivity.
+* ``MFAEnforcementMiddleware`` -- legacy TOTP enforcement; a valid email OTP
+  proof satisfies it.
 """
 
 import time
@@ -17,7 +19,7 @@ from django.contrib.auth import SESSION_KEY, logout
 from django.shortcuts import redirect
 from django.urls import reverse
 
-from . import mfa
+from . import email_otp, mfa
 from .polling import (
     is_json_fetch_request,
     is_poll_request,
@@ -25,6 +27,85 @@ from .polling import (
     poll_json_error,
     poll_return_url,
 )
+
+
+class EmailOTPProofMiddleware:
+    """Reject authenticated sessions that lack a valid email OTP proof.
+
+    Runs after session/authentication/message middleware and before active-user,
+    idle-timeout, and MFA enforcement.  Existing sessions created before the
+    cutover have no proof and are logged out immediately (no session rows are
+    bulk-deleted and SECRET_KEY is not rotated).
+    """
+
+    PUBLIC_AUTH_PATHS = frozenset({
+        '/accounts/login/',
+        '/accounts/register/',
+        '/accounts/logout/',
+        '/accounts/email-otp/verify/',
+        '/accounts/email-otp/resend/',
+        '/accounts/email-otp/cancel/',
+        '/admin/login/',
+        '/admin/logout/',
+    })
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def _is_public_auth_path(self, path):
+        return (
+            path in self.PUBLIC_AUTH_PATHS
+            or path.startswith('/accounts/password/reset/')
+            or path.startswith('/static/')
+            or path.startswith('/media/')
+        )
+
+    def __call__(self, request):
+        user = getattr(request, 'user', None)
+        if user is None or not user.is_authenticated:
+            return self.get_response(request)
+        if email_otp.validate_session_proof(request, user):
+            return self.get_response(request)
+
+        previous_session_key = request.session.session_key
+        user_pk = user.pk
+        logout(request)
+        # Keep any cart recoverable by the anonymous session. The old cart is
+        # moved/merged by the existing guest cart recovery helper on a later
+        # request.
+        if previous_session_key:
+            try:
+                from apps.orders.cart import queue_guest_cart_recovery
+                queue_guest_cart_recovery(request, previous_session_key)
+            except Exception:
+                pass
+        messages.error(request, 'Please sign in again to continue.')
+        from apps.audit.services import log_action
+        try:
+            log_action(
+                None, 'email_otp.auth_rejected', None,
+                object_type='customuser', object_id=str(user_pk),
+                detail='reason=missing_or_invalid_session_proof',
+            )
+        except Exception:
+            pass
+
+        if self._is_public_auth_path(request.path):
+            return self.get_response(request)
+
+        is_admin_path = request.path.startswith('/admin/')
+        target = reverse('admin:login') if is_admin_path else reverse('accounts:login')
+        raw_next = request.get_full_path()
+        if raw_next and raw_next != target:
+            target = f'{target}?next={quote(raw_next)}'
+        response = poll_json_error(
+            request, 'auth_required',
+            'Please sign in again to continue.',
+            status=401, redirect_to=target,
+        )
+        if response is not None:
+            return response
+        return redirect(target)
 
 
 class ActiveUserMiddleware:
@@ -108,6 +189,15 @@ class MFAEnforcementMiddleware:
 
     def __call__(self, request):
         user = getattr(request, 'user', None)
+        # Email OTP is the login verification method. A valid email OTP proof
+        # satisfies MFA enforcement and must never be sent to TOTP setup or a
+        # TOTP challenge, even when MFA_REQUIRE_ADMIN_ENROLLMENT is enabled.
+        if (
+            user is not None
+            and user.is_authenticated
+            and email_otp.validate_session_proof(request, user)
+        ):
+            return self.get_response(request)
         if (
             user is not None
             and user.is_authenticated

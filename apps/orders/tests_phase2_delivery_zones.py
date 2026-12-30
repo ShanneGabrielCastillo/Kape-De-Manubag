@@ -10,6 +10,7 @@ from django.db.models.deletion import ProtectedError
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.orders.admin import (
     OrderAdmin,
@@ -31,6 +32,7 @@ PASSWORD = 'kdm-zone-test-1'
 def _user(username, role):
     return User.objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -220,7 +222,7 @@ class DeliveryZonePermissionTests(TestCase):
     def test_admin_and_cashier_can_view_zone_list(self):
         list_url = reverse('orders:delivery_zone_list')
         for user in (self.admin, self.cashier):
-            self.client.force_login(user)
+            establish_otp_proof(self.client, user)
             response = self.client.get(list_url)
             self.assertEqual(response.status_code, 200, user.role)
             self.assertContains(response, 'Zone A')
@@ -229,12 +231,12 @@ class DeliveryZonePermissionTests(TestCase):
 
     def test_admin_sees_manage_controls_cashier_does_not(self):
         list_url = reverse('orders:delivery_zone_list')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(list_url)
         self.assertContains(response, 'Add Delivery Zone')
         self.assertContains(response, 'Edit')
 
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(list_url)
         self.assertNotContains(response, 'Add Delivery Zone')
         self.assertNotContains(
@@ -246,25 +248,31 @@ class DeliveryZonePermissionTests(TestCase):
         )
 
     def test_cashier_cannot_create_edit_or_toggle_zone(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:delivery_zone_create'), _form_data(name='New Zone'),
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertRedirects(
+            response, reverse('dashboard:index'), fetch_redirect_response=False,
+        )
         self.assertFalse(DeliveryZone.objects.filter(name='New Zone').exists())
 
         response = self.client.post(
             reverse('orders:delivery_zone_edit', args=[self.zone.pk]),
             _form_data(name='Changed Zone'),
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertRedirects(
+            response, reverse('dashboard:index'), fetch_redirect_response=False,
+        )
         self.zone.refresh_from_db()
         self.assertEqual(self.zone.name, 'Zone A')
 
         response = self.client.post(
             reverse('orders:delivery_zone_toggle_active', args=[self.zone.pk]),
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertRedirects(
+            response, reverse('dashboard:index'), fetch_redirect_response=False,
+        )
         self.zone.refresh_from_db()
         self.assertTrue(self.zone.is_active)
 
@@ -273,37 +281,44 @@ class DeliveryZonePermissionTests(TestCase):
         edit_url = reverse('orders:delivery_zone_edit', args=[zone.pk])
         toggle_url = reverse('orders:delivery_zone_toggle_active', args=[zone.pk])
         for user in (self.kitchen, self.customer):
-            self.client.force_login(user)
-            self.assertEqual(
-                self.client.get(reverse('orders:delivery_zone_list')).status_code,
-                302, user.role,
+            establish_otp_proof(self.client, user)
+            self.assertRedirects(
+                self.client.get(reverse('orders:delivery_zone_list')),
+                reverse('menu:index'), fetch_redirect_response=False,
+                msg_prefix=user.role,
             )
-            self.assertEqual(
-                self.client.get(reverse('orders:delivery_zone_create')).status_code,
-                302, user.role,
+            self.assertRedirects(
+                self.client.get(reverse('orders:delivery_zone_create')),
+                reverse('dashboard:index'), fetch_redirect_response=False,
+                msg_prefix=user.role,
             )
-            self.assertEqual(
-                self.client.get(edit_url).status_code, 302, user.role,
+            self.assertRedirects(
+                self.client.get(edit_url),
+                reverse('dashboard:index'), fetch_redirect_response=False,
+                msg_prefix=user.role,
             )
-            self.assertEqual(
-                self.client.post(edit_url, _form_data()).status_code,
-                302, user.role,
+            self.assertRedirects(
+                self.client.post(edit_url, _form_data()),
+                reverse('dashboard:index'), fetch_redirect_response=False,
+                msg_prefix=user.role,
             )
-            self.assertEqual(
-                self.client.post(toggle_url).status_code, 302, user.role,
+            self.assertRedirects(
+                self.client.post(toggle_url),
+                reverse('dashboard:index'), fetch_redirect_response=False,
+                msg_prefix=user.role,
             )
         zone.refresh_from_db()
         self.assertTrue(zone.is_active)
         self.assertEqual(zone.name, 'Zone A')
 
     def test_kitchen_sidebar_has_no_delivery_zones_link(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(reverse('kitchen:orders'))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'Delivery Zones')
 
     def test_cashier_sidebar_has_delivery_zones_link(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('orders:delivery_zone_list'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'aria-label="Delivery Zones"')
@@ -323,7 +338,7 @@ class DeliveryZoneViewTests(TestCase):
 
     def setUp(self):
         self.admin = _user('zone_view_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_admin_can_create_zone_and_audit_log_is_written(self):
         response = self.client.post(
@@ -441,7 +456,7 @@ class DeliveryZoneHistoryTests(TestCase):
 
     def setUp(self):
         self.admin = _user('zone_history_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _order(self, zone):
         return Order.objects.create(

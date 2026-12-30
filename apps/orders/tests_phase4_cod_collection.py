@@ -23,6 +23,7 @@ from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.orders.models import (
     CODCollection,
@@ -47,6 +48,7 @@ PASSWORD = 'kdm-phase4-cod-1'
 def _user(username, role):
     return User.objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -141,7 +143,7 @@ class CodCollectionTestBase(TestCase):
         return collection
 
     def _collect_via_view(self, order, amount=None):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         return self.client.post(
             reverse('orders:delivery_cod_collect', args=[order.pk]),
             {'amount_paid': str(amount if amount is not None else order.total)},
@@ -328,7 +330,7 @@ class CodCollectionCreationTests(CodCollectionTestBase):
         order = self._make_order()
         for user in (self.customer, self.kitchen):
             with self.subTest(user=user.username):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 self.client.post(
                     reverse('orders:delivery_cod_collect', args=[order.pk]),
                     {'amount_paid': str(order.total)},
@@ -661,7 +663,7 @@ class CodCollectionCompletionTests(CodCollectionTestBase):
         self._make_collection(order)
         order.refresh_from_db()
         validate_status_transition('ready', 'completed', order=order)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('orders:update_status', args=[order.pk]),
             {'status': 'completed'},
@@ -674,7 +676,7 @@ class CodCollectionCompletionTests(CodCollectionTestBase):
         order = self._set_ready(self._make_order())
         collection = self._collect(order, Decimal('150.00'))
         order.refresh_from_db()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(
             reverse('orders:update_status', args=[order.pk]),
             {'status': 'completed'},
@@ -701,7 +703,7 @@ class CodCollectionCompletionTests(CodCollectionTestBase):
         order = self._set_ready(self._make_order())
         collection = self._collect(order, Decimal('150.00'))
         order.refresh_from_db()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(
             reverse('orders:quick_status_advance', args=[order.pk]),
         )

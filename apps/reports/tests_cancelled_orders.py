@@ -39,6 +39,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.views import _get_cash_sales_for_date, _get_gcash_sales_for_date
 from apps.orders.models import Order
 
@@ -50,14 +51,14 @@ TODAY = timezone.localdate()
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
 
 
 def _cashier(username='cashier_test'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = 'cashier'
     u.save()
     return u
@@ -138,7 +139,7 @@ class PendingOrderTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_pending')
         self.client = Client()
-        self.client.login(username='admin_pending', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_pending'))
         _order(status='awaiting_payment', is_paid=False, total=Decimal('250.00'))
 
     def test_pending_excluded_from_all_modules(self):
@@ -155,7 +156,7 @@ class PreparingOrderTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_preparing')
         self.client = Client()
-        self.client.login(username='admin_preparing', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_preparing'))
         _order(status='preparing', is_paid=False, total=Decimal('250.00'))
 
     def test_preparing_excluded_from_all_modules(self):
@@ -168,7 +169,7 @@ class ReadyOrderTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_ready')
         self.client = Client()
-        self.client.login(username='admin_ready', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_ready'))
         _order(status='ready', is_paid=False, total=Decimal('250.00'))
 
     def test_ready_excluded_from_all_modules(self):
@@ -181,7 +182,7 @@ class CompletedOrderTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_completed')
         self.client = Client()
-        self.client.login(username='admin_completed', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_completed'))
         _order(status='completed', is_paid=True,
                payment_method='cash', total=Decimal('300.00'))
 
@@ -205,7 +206,7 @@ class CancelledFromPendingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cancel_pending')
         self.client = Client()
-        self.client.login(username='admin_cancel_pending', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cancel_pending'))
         _order(status='cancelled', is_paid=False, total=Decimal('250.00'))
 
     def test_cancelled_pending_excluded_from_all_modules(self):
@@ -230,7 +231,7 @@ class CancelledFromPreparingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cancel_prep')
         self.client = Client()
-        self.client.login(username='admin_cancel_prep', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cancel_prep'))
         _order(status='cancelled', is_paid=False, total=Decimal('350.00'))
 
     def test_cancelled_preparing_excluded(self):
@@ -243,7 +244,7 @@ class CancelledFromReadyTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cancel_ready')
         self.client = Client()
-        self.client.login(username='admin_cancel_ready', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cancel_ready'))
         _order(status='cancelled', is_paid=False, total=Decimal('400.00'))
 
     def test_cancelled_ready_excluded(self):
@@ -262,7 +263,7 @@ class PaidButCancelledEdgeCaseTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_paid_cancel')
         self.client = Client()
-        self.client.login(username='admin_paid_cancel', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_paid_cancel'))
         # Simulate direct DB edit: paid but cancelled
         _order(status='cancelled', is_paid=True, total=Decimal('500.00'))
 
@@ -288,7 +289,7 @@ class MixedCompletedAndCancelledTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_mixed')
         self.client = Client()
-        self.client.login(username='admin_mixed', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_mixed'))
         # 3 valid completed orders
         _order(status='completed', is_paid=True, total=Decimal('100.00'))
         _order(status='completed', is_paid=True, total=Decimal('200.00'))
@@ -322,7 +323,7 @@ class LargeScaleMixedTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_large')
         self.client = Client()
-        self.client.login(username='admin_large', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_large'))
         for _ in range(10):
             _order(status='completed', is_paid=True, total=Decimal('50.00'))
         for _ in range(5):
@@ -353,7 +354,7 @@ class FullWorkflowTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_workflow')
         self.client = Client()
-        self.client.login(username='admin_workflow', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_workflow'))
 
     def test_workflow_step_by_step(self):
         # Step 1: Create order (pending)
@@ -421,7 +422,7 @@ class ProcessPaymentGuardTest(TestCase):
     def setUp(self):
         self.cashier = _cashier('cashier_guard')
         self.client  = Client()
-        self.client.login(username='cashier_guard', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier_guard'))
 
     def test_cannot_pay_cancelled_order(self):
         order = _order(status='cancelled', is_paid=False, total=Decimal('200.00'))
@@ -448,7 +449,7 @@ class ProcessPaymentGuardTest(TestCase):
         })
         admin = _user('admin_guard_check')
         ac = Client()
-        ac.login(username='admin_guard_check', password='pass123')
+        establish_otp_proof(ac, User.objects.get(username='admin_guard_check'))
         _assert_all_modules_zero(self, ac)
 
 
@@ -463,7 +464,7 @@ class CrossModuleStatusConsistencyTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cross')
         self.client = Client()
-        self.client.login(username='admin_cross', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cross'))
         _order(status='awaiting_payment',   is_paid=False, total=Decimal('999.00'))
         _order(status='preparing', is_paid=False, total=Decimal('999.00'))
         _order(status='ready',     is_paid=False, total=Decimal('999.00'))

@@ -25,6 +25,7 @@ from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.models import Category, Product
 from apps.orders.models import (
     Order,
@@ -800,7 +801,8 @@ from django.urls import reverse
 
 def _cashier():
     return User.objects.create_user(
-        username=f'cashier6A3_{_uid()}', password=_PASSWORD, role='cashier'
+        username=f'cashier6A3_{_uid()}', password=_PASSWORD, role='cashier',
+        email=unique_email(),
     )
 
 
@@ -819,7 +821,7 @@ class CashierCancelAwaitingPaymentTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=2, stock=10)
 
@@ -853,7 +855,7 @@ class CashierCancelPreparingTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=3, stock=10)
         self.order.status = 'preparing'
@@ -936,7 +938,7 @@ class CashierCancelReadyTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=2, stock=10)
         self.order.status = 'ready'
@@ -1008,7 +1010,7 @@ class CashierCancelMixedOrderTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.legacy_prod = _product(stock=10)
         self.ingr_prod = Product.objects.create(
             category=_category(), name=f'IngrMix6A3_{_uid()}',
@@ -1087,16 +1089,19 @@ class CashierCancelSecurityTests(TestCase):
     def test_kitchen_staff_cannot_cancel(self):
         """Kitchen staff role → blocked by cashier_or_admin_required."""
         ks = User.objects.create_user(
-            username=f'ks6A3_{_uid()}', password=_PASSWORD, role='kitchen_staff'
+            username=f'ks6A3_{_uid()}', password=_PASSWORD, role='kitchen_staff',
+            email=unique_email(),
         )
-        self.client.force_login(ks)
+        establish_otp_proof(self.client, ks)
         prod = _product(stock=10)
         order, item = _deducted_order(prod, qty=2, stock=10)
         response = self.client.post(
             reverse('orders:update_status', args=[order.pk]),
             {'status': 'cancelled'},
         )
-        self.assertEqual(response.status_code, 302)  # redirect (access denied)
+        self.assertRedirects(
+            response, reverse('menu:index'), fetch_redirect_response=False,
+        )
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1118,7 +1123,7 @@ class CashierCancelTransactionRollbackTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=2, stock=10)
         # Order is awaiting_payment with stock_deducted=True
@@ -1218,7 +1223,7 @@ class AdminCancelAwaitingPaymentTests(TestCase):
 
     def setUp(self):
         self.su = _superuser()
-        self.client.force_login(self.su)
+        establish_otp_proof(self.client, self.su)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=2, stock=10)
 
@@ -1253,7 +1258,7 @@ class AdminCancelPreparingTests(TestCase):
 
     def setUp(self):
         self.su = _superuser()
-        self.client.force_login(self.su)
+        establish_otp_proof(self.client, self.su)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=3, stock=10)
         self.order.status = 'preparing'
@@ -1327,7 +1332,7 @@ class AdminCancelReadyTests(TestCase):
 
     def setUp(self):
         self.su = _superuser()
-        self.client.force_login(self.su)
+        establish_otp_proof(self.client, self.su)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=2, stock=10)
         self.order.status = 'ready'
@@ -1376,7 +1381,7 @@ class AdminCancelBypassPreventionTests(TestCase):
 
     def setUp(self):
         self.su = _superuser()
-        self.client.force_login(self.su)
+        establish_otp_proof(self.client, self.su)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=2, stock=10)
 
@@ -1407,10 +1412,11 @@ class AdminCancelBypassPreventionTests(TestCase):
     def test_admin_cancel_page_inaccessible_to_non_admin(self):
         """Non-admin cashier cannot access the admin cancel page."""
         cashier = _cashier()
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         response = self.client.get(_admin_cancel_url(self.order.pk))
         # Admin wraps the view — non-staff get redirected to admin login
-        self.assertIn(response.status_code, [302, 403])
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response['Location'].startswith(reverse('admin:login')))
 
     def test_admin_cancel_page_inaccessible_to_anonymous(self):
         """Anonymous user cannot access the admin cancel page."""
@@ -1424,7 +1430,7 @@ class AdminCancelTransactionRollbackTests(TestCase):
 
     def setUp(self):
         self.su = _superuser()
-        self.client.force_login(self.su)
+        establish_otp_proof(self.client, self.su)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=2, stock=10)
 
@@ -1493,7 +1499,7 @@ class OrderDetailUIPreparingTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=3, stock=10)
         self.order.status = 'preparing'
@@ -1589,7 +1595,7 @@ class OrderDetailUIReadyTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=2, stock=10)
         self.order.status = 'ready'
@@ -1652,7 +1658,7 @@ class OrderDetailUIAwaitingPaymentTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod = _product(stock=10)
         self.order, self.item = _deducted_order(self.prod, qty=2, stock=10)
         # order starts as awaiting_payment (default from _deducted_order)
@@ -1692,7 +1698,7 @@ class OrderListNoCancelButtonTests(TestCase):
 
     def setUp(self):
         self.cashier = _cashier()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.prod = _product(stock=10)
         # Create one order in each active status to ensure no cancel button appears
         self.order_ap, _ = _deducted_order(self.prod, qty=1, stock=10)
@@ -1724,7 +1730,7 @@ class AdminCancelTemplateRenderingTests(TestCase):
 
     def setUp(self):
         self.su = _superuser()
-        self.client.force_login(self.su)
+        establish_otp_proof(self.client, self.su)
         self.prod = _product(stock=10)
 
     def test_admin_cancel_awaiting_shows_no_item_inputs(self):

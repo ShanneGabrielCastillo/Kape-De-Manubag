@@ -17,6 +17,7 @@ from django.test import TestCase, Client
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.models import DailyFinance
 from apps.finance.views import _annotate_history_qs
 from apps.orders.models import Order
@@ -28,7 +29,7 @@ YESTERDAY = TODAY - datetime.timedelta(days=1)
 
 
 def make_user(username='cashier', role='cashier'):
-    u = User.objects.create_user(username=username, password='testpass123')
+    u = User.objects.create_user(username=username, password='testpass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -143,7 +144,7 @@ class FinanceViewTest(TestCase):
     def setUp(self):
         self.user = make_user()
         self.client = Client()
-        self.client.login(username='cashier', password='testpass123')
+        establish_otp_proof(self.client, self.user)
 
     def _post(self, **overrides):
         data = {
@@ -213,7 +214,7 @@ class FinancePrintViewTest(TestCase):
     def setUp(self):
         self.user = make_user()
         self.client = Client()
-        self.client.login(username='cashier', password='testpass123')
+        establish_otp_proof(self.client, self.user)
 
     def test_print_view_shows_new_figures(self):
         make_order(TODAY, payment_method='cash', total=Decimal('400.00'))
@@ -242,7 +243,7 @@ class FinanceApiTest(TestCase):
     def setUp(self):
         self.user = make_user()
         self.client = Client()
-        self.client.login(username='cashier', password='testpass123')
+        establish_otp_proof(self.client, self.user)
 
     def test_api_returns_cash_and_gcash_as_strings(self):
         make_order(TODAY, payment_method='cash', total=Decimal('123.10'))
@@ -271,7 +272,7 @@ class FinanceHistoryFilterTests(TestCase):
     def setUp(self):
         self.user = make_user()
         self.client = Client()
-        self.client.login(username='cashier', password='testpass123')
+        establish_otp_proof(self.client, self.user)
 
     def test_history_filters_by_month_and_search(self):
         make_finance(TODAY, previous_retained_coins=Decimal('10.00'))

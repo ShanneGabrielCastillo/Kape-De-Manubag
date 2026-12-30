@@ -35,6 +35,18 @@ services:
       # secrets unreadable.
       - key: MFA_ENCRYPTION_KEY
         sync: false
+      # Mandatory Resend HTTPS transport for email OTP login, password reset,
+      # email change, and staff reply notifications. Set these in the Render
+      # Dashboard; never commit values. DEFAULT_FROM_EMAIL must use a domain
+      # verified in Resend (placeholder domains fail production checks).
+      # Missing or invalid configuration fails `manage.py check`
+      # (accounts.E003/E004/E005) and blocks the deploy.
+      - key: RESEND_API_KEY
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
+      - key: RESEND_TIMEOUT_SECONDS
+        value: "15"
       # Required on Render (see the Cloudinary checks in settings.py). Values
       # are set once in the Render Dashboard and never stored in Git.
       - key: CLOUDINARY_CLOUD_NAME
@@ -60,7 +72,8 @@ services:
       # once in the Render Dashboard (Service → Environment). Values are never
       # stored in this file or in Git. The command is idempotent: it skips
       # silently if the username already exists and never resets an existing
-      # password. DJANGO_SUPERUSER_EMAIL is optional.
+      # password. DJANGO_SUPERUSER_EMAIL is REQUIRED for a new superuser and
+      # must be a valid email address; existing usernames are skipped.
       - key: DJANGO_SUPERUSER_USERNAME
         sync: false
       - key: DJANGO_SUPERUSER_PASSWORD

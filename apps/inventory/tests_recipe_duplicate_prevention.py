@@ -30,6 +30,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import InventoryItem, Recipe, RecipeItem
 from apps.menu.models import Category, Product
 
@@ -47,6 +48,7 @@ def _uid():
 def _user(role='admin'):
     return User.objects.create_user(
         username=f'dupe_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -107,7 +109,7 @@ class DuplicateRecipePreventionTests(TestCase):
     def setUp(self):
         self.admin = _user()
         self.cashier = _user('cashier')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.create_url = reverse('inventory:recipe_create')
 
     def _post(self, product, size=None, revision=1, rows=None):
@@ -312,7 +314,7 @@ class DuplicateRecipePreventionTests(TestCase):
     def test_cashier_duplicate_is_rejected_too(self):
         product = _product()
         _recipe(product, status=Recipe.STATUS_APPROVED)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self._post(product, revision=2)
 
         self.assertEqual(response.status_code, 200)

@@ -9,6 +9,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.forms import DailyFinanceForm
 from apps.finance.models import DailyFinance
 
@@ -17,7 +18,7 @@ TODAY = timezone.localdate()
 
 
 def _user(username='cashier', role='cashier'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -36,7 +37,7 @@ class RapidSubmissionTest(TestCase):
     def setUp(self):
         self.user = _user()
         self.client = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier'))
         self.data = {
             'date': TODAY.isoformat(),
             'previous_retained_coins': '10.00',
@@ -91,7 +92,7 @@ class EditExistingRecordTest(TestCase):
             retained_coins=Decimal('0.00'), prepared_by=user,
         )
         client = Client()
-        client.login(username='cashier', password='pass123')
+        establish_otp_proof(client, User.objects.get(username='cashier'))
         client.post(reverse('finance:index'), {
             'date': TODAY.isoformat(),
             'previous_retained_coins': '10.00',

@@ -26,6 +26,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import InventoryLog
 from apps.menu.admin import ProductAdmin
 from apps.menu.forms import ProductForm
@@ -46,7 +47,8 @@ def _category():
 
 def _admin_user():
     return get_user_model().objects.create_user(
-        username=f'p7c1_admin_{_uid()}', password=PASSWORD, role='admin')
+        username=f'p7c1_admin_{_uid()}', password=PASSWORD, role='admin',
+        email=unique_email())
 
 
 def _legacy_product(category, stock=10, name=None):
@@ -74,7 +76,7 @@ def _ingredient_product(category, stock=7, name=None):
 class LegacyWriteGuardTests(TestCase):
     def setUp(self):
         self.admin = _admin_user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = _category()
 
     def _payload(self, name, **overrides):

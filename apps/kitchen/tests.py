@@ -1,10 +1,13 @@
 from unittest import mock
 import queue as queue_module
 
-from django.test import TestCase, Client
+from django.test import TestCase, Client, override_settings
 from django.urls import reverse
 from django.db import transaction as db_transaction
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import (
+    establish_otp_proof, login_with_email_otp,
+)
 from apps.orders.models import Order, OrderItem
 
 
@@ -12,22 +15,25 @@ class KitchenAccessTest(TestCase):
     def setUp(self):
         self.client = Client()
         self.kitchen_user = CustomUser.objects.create_user(
-            username='kitchen1', password='pass123', role='kitchen_staff'
+            username='kitchen1', password='pass123', role='kitchen_staff',
+            email='kitchen1@example.com',
         )
         self.cashier_user = CustomUser.objects.create_user(
-            username='cashier1', password='pass123', role='cashier'
+            username='cashier1', password='pass123', role='cashier',
+            email='cashier1@example.com',
         )
         self.admin_user = CustomUser.objects.create_user(
-            username='admin1', password='pass123', role='admin'
+            username='admin1', password='pass123', role='admin',
+            email='admin1@example.com',
         )
 
     def test_kitchen_orders_accessible_by_kitchen_staff(self):
-        self.client.login(username='kitchen1', password='pass123')
+        establish_otp_proof(self.client, self.kitchen_user)
         response = self.client.get(reverse('kitchen:orders'))
         self.assertEqual(response.status_code, 200)
 
     def test_kitchen_orders_blocked_for_cashier(self):
-        self.client.login(username='cashier1', password='pass123')
+        establish_otp_proof(self.client, self.cashier_user)
         response = self.client.get(reverse('kitchen:orders'))
         # Should redirect with error message
         self.assertNotEqual(response.status_code, 200)
@@ -41,7 +47,7 @@ class KitchenAccessTest(TestCase):
 
     def test_kitchen_orders_accessible_by_admin(self):
         # Admin should NOT have access to kitchen:orders (kitchen_staff_required only)
-        self.client.login(username='admin1', password='pass123')
+        establish_otp_proof(self.client, self.admin_user)
         response = self.client.get(reverse('kitchen:orders'))
         self.assertNotEqual(response.status_code, 200)
 
@@ -57,7 +63,7 @@ class KitchenAccessTest(TestCase):
             status='preparing',
             is_paid=True
         )
-        self.client.login(username='kitchen1', password='pass123')
+        establish_otp_proof(self.client, self.kitchen_user)
         url = reverse('kitchen:mark_ready', args=[order.pk])
         # GET should be rejected (require_POST decorator)
         response = self.client.get(url)
@@ -69,7 +75,7 @@ class KitchenAccessTest(TestCase):
             status='preparing',
             is_paid=True
         )
-        self.client.login(username='kitchen1', password='pass123')
+        establish_otp_proof(self.client, self.kitchen_user)
         url = reverse('kitchen:mark_ready', args=[order.pk])
         response = self.client.post(url, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
         self.assertEqual(response.status_code, 200)
@@ -88,7 +94,7 @@ class KitchenAccessTest(TestCase):
             status='awaiting_payment',
             is_paid=False
         )
-        self.client.login(username='kitchen1', password='pass123')
+        establish_otp_proof(self.client, self.kitchen_user)
         url = reverse('kitchen:mark_ready', args=[order.pk])
         response = self.client.post(url, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
         self.assertEqual(response.status_code, 400)
@@ -114,7 +120,7 @@ class KitchenAccessTest(TestCase):
             status='preparing',
             is_paid=True
         )
-        self.client.login(username='cashier1', password='pass123')
+        establish_otp_proof(self.client, self.cashier_user)
         url = reverse('kitchen:mark_ready', args=[order.pk])
         response = self.client.post(url)
         # Should redirect (kitchen_staff_required blocks cashier)
@@ -143,7 +149,7 @@ class KitchenAccessTest(TestCase):
             is_paid=True
         )
 
-        self.client.login(username='kitchen1', password='pass123')
+        establish_otp_proof(self.client, self.kitchen_user)
         response = self.client.get(reverse('kitchen:orders'))
         self.assertEqual(response.status_code, 200)
         # Only preparing orders should appear
@@ -151,14 +157,18 @@ class KitchenAccessTest(TestCase):
         self.assertEqual(len(orders), 1)
         self.assertEqual(orders[0].customer_name, 'Customer B')
 
+    @override_settings(
+        RESEND_API_KEY='re_test_only',
+        DEFAULT_FROM_EMAIL='Kape De Manubag <noreply@kapedemanubag.com>',
+    )
     def test_login_redirects_kitchen_staff_to_kitchen(self):
-        # Test that kitchen_staff login redirects to kitchen:orders
-        response = self.client.post(reverse('accounts:login'), {
-            'username': 'kitchen1',
-            'password': 'pass123',
-        }, follow=False)
+        # Kitchen staff complete the real password + Email OTP login flow and
+        # are then redirected to kitchen:orders.
+        response = login_with_email_otp(
+            self.client, self.kitchen_user, password='pass123',
+            login_url=reverse('accounts:login'),
+        )
         self.assertEqual(response.status_code, 302)
-        # Should redirect to kitchen:orders
         self.assertEqual(response.url, reverse('kitchen:orders'))
 
 
@@ -182,10 +192,12 @@ class KitchenRealtimeTests(TestCase):
     def setUp(self):
         self.client = Client()
         self.kitchen_user = CustomUser.objects.create_user(
-            username='rt-kitchen1', password='pass123', role='kitchen_staff'
+            username='rt-kitchen1', password='pass123', role='kitchen_staff',
+            email='rt-kitchen1@example.com',
         )
         self.cashier_user = CustomUser.objects.create_user(
-            username='rt-cashier1', password='pass123', role='cashier'
+            username='rt-cashier1', password='pass123', role='cashier',
+            email='rt-cashier1@example.com',
         )
 
     # ── helpers ──────────────────────────────────────────────────────────
@@ -217,7 +229,7 @@ class KitchenRealtimeTests(TestCase):
         with mock.patch.object(db_transaction, 'on_commit', side_effect=lambda fn: fn()):
             q = subscribe()
             try:
-                self.client.login(username='rt-kitchen1', password='pass123')
+                establish_otp_proof(self.client, self.kitchen_user)
                 response = self.client.post(
                     reverse('kitchen:mark_ready', args=[order.pk])
                 )
@@ -243,7 +255,7 @@ class KitchenRealtimeTests(TestCase):
         with mock.patch.object(db_transaction, 'on_commit', side_effect=lambda fn: fn()):
             q = subscribe()
             try:
-                self.client.login(username='rt-kitchen1', password='pass123')
+                establish_otp_proof(self.client, self.kitchen_user)
                 self.client.post(reverse('kitchen:mark_ready', args=[order.pk]))
                 events = self._drain(q)
             finally:
@@ -269,7 +281,7 @@ class KitchenRealtimeTests(TestCase):
              mock.patch('apps.kitchen.views.log_action', side_effect=RuntimeError("boom")):
             q = subscribe()
             try:
-                self.client.login(username='rt-kitchen1', password='pass123')
+                establish_otp_proof(self.client, self.kitchen_user)
                 # The view will raise inside the atomic block → rollback
                 try:
                     self.client.post(reverse('kitchen:mark_ready', args=[order.pk]))
@@ -292,7 +304,7 @@ class KitchenRealtimeTests(TestCase):
         with mock.patch.object(db_transaction, 'on_commit', side_effect=lambda fn: fn()):
             q = subscribe()
             try:
-                self.client.login(username='rt-kitchen1', password='pass123')
+                establish_otp_proof(self.client, self.kitchen_user)
                 self.client.post(reverse('kitchen:mark_ready', args=[order.pk]))
                 events = self._drain(q)
             finally:
@@ -311,7 +323,7 @@ class KitchenRealtimeTests(TestCase):
     def test_mark_ready_db_status_is_ready(self):
         """After a successful POST, the DB row status is 'ready'."""
         order = self._make_preparing_order()
-        self.client.login(username='rt-kitchen1', password='pass123')
+        establish_otp_proof(self.client, self.kitchen_user)
 
         with mock.patch.object(db_transaction, 'on_commit', side_effect=lambda fn: fn()):
             response = self.client.post(reverse('kitchen:mark_ready', args=[order.pk]))
@@ -323,7 +335,7 @@ class KitchenRealtimeTests(TestCase):
     def test_mark_ready_unauthorized_cashier_cannot_mark_ready(self):
         """A cashier (wrong role) is rejected and the order status is unchanged."""
         order = self._make_preparing_order()
-        self.client.login(username='rt-cashier1', password='pass123')
+        establish_otp_proof(self.client, self.cashier_user)
         response = self.client.post(reverse('kitchen:mark_ready', args=[order.pk]))
         self.assertNotEqual(response.status_code, 200)
         order.refresh_from_db()
@@ -336,7 +348,7 @@ class KitchenRealtimeTests(TestCase):
             status='awaiting_payment',
             is_paid=False,
         )
-        self.client.login(username='rt-kitchen1', password='pass123')
+        establish_otp_proof(self.client, self.kitchen_user)
         response = self.client.post(reverse('kitchen:mark_ready', args=[order.pk]))
         self.assertEqual(response.status_code, 400)
         data = response.json()

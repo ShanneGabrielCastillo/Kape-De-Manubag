@@ -137,7 +137,7 @@ def _fernet():
 
     allow_fallback = getattr(
         settings, 'MFA_ALLOW_SECRET_KEY_FALLBACK', settings.DEBUG)
-    if not allow_fallback:
+    if not allow_fallback or not settings.DEBUG:
         raise ImproperlyConfigured(
             'MFA_ENCRYPTION_KEY must be set when DEBUG=False. Generate one with: '
             'python -c "from cryptography.fernet import Fernet; '

@@ -25,6 +25,7 @@ from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import IngredientMovementLog, InventoryItem, InventoryLog
 from apps.inventory.services import record_adjustment
 from apps.menu.models import Category, Product
@@ -39,7 +40,8 @@ def _uid():
 
 def _user(role='admin'):
     return get_user_model().objects.create_user(
-        username=f'p11_{role}_{_uid()}', password=PASSWORD, role=role)
+        username=f'p11_{role}_{_uid()}', password=PASSWORD, role=role,
+        email=unique_email())
 
 
 def _item(name, item_type, base_unit, on_hand):
@@ -54,7 +56,7 @@ class StockMovementsPageTests(TestCase):
         self.admin = _user('admin')
         self.cashier = _user('cashier')
         self.kitchen = _user('kitchen_staff')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         self.ingredient = _item(f'P11 Coffee {_uid()}', 'ingredient', 'g', '100.000')
         self.packaging = _item(f'P11 Cup {_uid()}', 'packaging', 'pcs', '50.000')
@@ -90,7 +92,7 @@ class StockMovementsPageTests(TestCase):
         self.assertTemplateUsed(response, 'inventory/movement_log.html')
 
     def test_cashier_can_access_current_movements(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.assertEqual(
             self.client.get(reverse('inventory:log')).status_code, 200)
 
@@ -100,7 +102,7 @@ class StockMovementsPageTests(TestCase):
         self.assertIn('/login', response['Location'])
 
     def test_kitchen_staff_denied(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(reverse('inventory:log'))
         self.assertIn(response.status_code, (302, 403))
 
@@ -226,7 +228,7 @@ class StockMovementsPageTests(TestCase):
 class EmptyStockMovementsTests(TestCase):
     def setUp(self):
         self.admin = _user('admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_empty_history_renders_safely(self):
         response = self.client.get(reverse('inventory:log'))

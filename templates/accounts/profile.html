@@ -632,8 +632,8 @@
             <div class="profile-security-text">
               <h3 class="profile-security-title">Two-Factor Authentication</h3>
               <p class="profile-security-desc">
-                {% if mfa_enabled %}Enabled — sign-in requires a code from your authenticator app.
-                {% else %}Add an authenticator app for an extra layer of security at sign-in.{% endif %}
+                {% if mfa_enabled %}Enabled — optional authenticator protection for sensitive security actions. Sign-in uses an email verification code.
+                {% else %}Add an optional authenticator app for extra protection on sensitive security actions. Sign-in uses an email verification code.{% endif %}
               </p>
             </div>
             <a href="{% url 'accounts:mfa_manage' %}" class="btn profile-security-btn">{% if mfa_enabled %}Manage MFA{% else %}Set Up MFA{% endif %}</a>

@@ -23,6 +23,7 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.dashboard.models import GCashSettings
 from apps.inventory.models import (
@@ -61,6 +62,7 @@ def _uid():
 def _user(role='admin'):
     return User.objects.create_user(
         username=f'toggle_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -196,7 +198,7 @@ class ToggleMarkupTests(TestCase):
         )
 
     def test_product_options_render_as_toggle_switches(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         body = self.client.get(reverse('menu:product_create')).content.decode()
         self.assertIn('css/toggle-switch.css', body)
         self.assertEqual(body.count('class="pf-toggle-switch"'), 3)
@@ -213,13 +215,13 @@ class ToggleMarkupTests(TestCase):
         self.assertIn('pf-toggle-thumb', body)
 
     def test_category_active_renders_as_toggle_switch(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         body = self.client.get(reverse('menu:category_create')).content.decode()
         self._assert_toggle(body, 'id_is_active', 'is_active')
         self.assertRegex(body, r'role="switch"[^>]*id="id_is_active"')
 
     def test_purchase_unit_edit_renders_active_as_toggle_switch(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         item = _item()
         conversion = UnitConversion.objects.create(
             inventory_item=item,
@@ -238,7 +240,7 @@ class ToggleMarkupTests(TestCase):
         self.assertNotIn('checked', body)
 
     def test_purchase_unit_create_has_no_active_toggle(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(reverse('inventory:purchase_unit_create'))
         self.assertEqual(response.status_code, 200)
         self.assertNotIn('is_active', response.context['form'].fields)
@@ -248,7 +250,7 @@ class ToggleMarkupTests(TestCase):
         self.assertNotIn('pf-toggle-switch', body)
 
     def test_inventory_create_forms_do_not_render_status_toggle(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         for url_name in (
             'inventory:ingredient_create',
             'inventory:packaging_create',
@@ -262,7 +264,7 @@ class ToggleMarkupTests(TestCase):
                 self.assertNotIn('name="is_active"', body)
 
     def test_inventory_edit_forms_render_status_toggle(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         ingredient = InventoryItem.objects.create(
             name=f'ToggleIngredient_{_uid()}',
             item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
@@ -291,7 +293,7 @@ class ToggleMarkupTests(TestCase):
                 self.assertNotIn('checked', body)
 
     def test_inventory_edit_forms_render_checked_toggle_for_active_items(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         ingredient = InventoryItem.objects.create(
             name=f'ToggleActiveIngredient_{_uid()}',
             item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
@@ -342,7 +344,7 @@ class ToggleMarkupTests(TestCase):
         ]
         for label, user, url in pages:
             with self.subTest(form=label):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 response = self.client.get(url)
                 self.assertEqual(response.status_code, 200)
                 body = response.content.decode()
@@ -388,7 +390,7 @@ class ToggleSubmitAndValidationTests(TestCase):
 
     def setUp(self):
         self.admin = _user('admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_inventory_creation_forces_active_even_with_posted_false(self):
         ingredient_name = f'ToggleIngredient_{_uid()}'
@@ -524,19 +526,19 @@ class ToggleSubmitAndValidationTests(TestCase):
         packaging_url = reverse('inventory:packaging_edit', args=[packaging.pk])
 
         cashier = _user('cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         self.assertEqual(self.client.get(ingredient_url).status_code, 200)
         self.assertEqual(self.client.get(packaging_url).status_code, 200)
 
-        self.client.force_login(_user('kitchen_staff'))
+        establish_otp_proof(self.client, _user('kitchen_staff'))
         self.assertEqual(self.client.get(ingredient_url).status_code, 302)
         self.assertEqual(self.client.get(packaging_url).status_code, 302)
 
-        self.client.force_login(_user('customer'))
+        establish_otp_proof(self.client, _user('customer'))
         self.assertEqual(self.client.get(ingredient_url).status_code, 302)
         self.assertEqual(self.client.get(packaging_url).status_code, 302)
 
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.assertEqual(
             self.client.get(
                 reverse('inventory:ingredient_edit', args=[packaging.pk])
@@ -568,7 +570,7 @@ class ToggleSubmitAndValidationTests(TestCase):
 
         for role in ('kitchen_staff', 'customer'):
             with self.subTest(role=role):
-                self.client.force_login(_user(role))
+                establish_otp_proof(self.client, _user(role))
                 ingredient_response = self.client.post(
                     ingredient_url, {'is_active': ''},
                 )
@@ -797,7 +799,7 @@ class ToggleSubmitAndValidationTests(TestCase):
         product = _product(category)
         profile = _profile()
         cashier = _user('cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         url = reverse('inventory:packaging_rule_create')
 
         missing_profile = self.client.post(url, {
@@ -838,7 +840,7 @@ class SelectionCheckboxRetentionTests(TestCase):
 
     def test_gcash_clear_qr_remains_a_plain_checkbox(self):
         GCashSettings.objects.create(pk=1, qr_image='gcash_qr/test.png')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         body = self.client.get(
             reverse('dashboard:gcash_settings')
         ).content.decode()
@@ -848,7 +850,7 @@ class SelectionCheckboxRetentionTests(TestCase):
         self.assertNotIn('class="pf-toggle-switch"', body)
 
     def test_formset_delete_markers_remain_plain_checkboxes(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         body = self.client.get(
             reverse('inventory:packaging_profile_create')
         ).content.decode()

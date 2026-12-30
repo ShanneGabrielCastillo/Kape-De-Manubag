@@ -13,6 +13,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.customers.models import CustomerAddress
 from apps.menu.models import Category, Product
 from apps.orders.models import Cart, CartItem, Order
@@ -111,7 +112,7 @@ class SavedAddressContextTests(TestCase):
     def test_customer_with_one_saved_address_receives_it_in_context(self):
         customer = _customer()
         addr = _address(customer, is_default=True)
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         response = self.client.get(reverse('orders:checkout'))
         self.assertEqual(response.status_code, 200)
@@ -122,7 +123,7 @@ class SavedAddressContextTests(TestCase):
         customer = _customer()
         a1 = _address(customer, label='home', is_default=True, recipient='Home A')
         a2 = _address(customer, label='work', is_default=False, recipient='Work B')
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         response = self.client.get(reverse('orders:checkout'))
         addrs = response.context['saved_addresses']
@@ -133,7 +134,7 @@ class SavedAddressContextTests(TestCase):
 
     def test_customer_with_no_saved_addresses_gets_empty_list(self):
         customer = _customer()
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         response = self.client.get(reverse('orders:checkout'))
         self.assertEqual(list(response.context['saved_addresses']), [])
@@ -145,7 +146,7 @@ class SavedAddressContextTests(TestCase):
 
     def test_staff_gets_empty_saved_addresses(self):
         staff = _staff()
-        self.client.force_login(staff)
+        establish_otp_proof(self.client, staff)
         _seed_cart(self.client, self.product)
         response = self.client.get(reverse('orders:checkout'))
         self.assertEqual(list(response.context['saved_addresses']), [])
@@ -155,7 +156,7 @@ class SavedAddressContextTests(TestCase):
         so the selector is not lost on a re-render."""
         customer = _customer()
         addr = _address(customer, is_default=True)
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         # Submit with a missing required field.
         response = self.client.post(reverse('orders:checkout'), {
@@ -180,7 +181,7 @@ class SavedAddressOrderCreationTests(TestCase):
     def setUp(self):
         self.customer = _customer()
         self.product = _product()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
 
     def test_selecting_saved_address_copies_database_values_into_order(self):
         addr = _address(
@@ -301,7 +302,7 @@ class SavedAddressSecurityTests(TestCase):
             owner, is_default=True,
             address='Victim St', barangay='Victim Brgy', mobile='09181111111',
         )
-        self.client.force_login(attacker)
+        establish_otp_proof(self.client, attacker)
         _seed_cart(self.client, self.product)
         # Attacker submits victim's address PK but also provides valid manual fields.
         response = _post_checkout(
@@ -326,7 +327,7 @@ class SavedAddressSecurityTests(TestCase):
     def test_invalid_address_id_raises_safe_error(self):
         """A nonexistent address PK must not create an order silently."""
         customer = _customer()
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         response = _post_checkout(
             self.client,
@@ -350,7 +351,7 @@ class SavedAddressSecurityTests(TestCase):
                         address='Temp St', barangay='Temp Brgy')
         addr_pk = addr.pk
         addr.delete()  # simulate deletion after GET, before POST
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         response = _post_checkout(
             self.client,
@@ -371,7 +372,7 @@ class SavedAddressSecurityTests(TestCase):
         addr = _address(owner, is_default=True,
                         address='Owner St', barangay='Owner Brgy', mobile='09182222222')
         staff = _staff()
-        self.client.force_login(staff)
+        establish_otp_proof(self.client, staff)
         _seed_cart(self.client, self.product)
         # Staff checking out manually — the saved_address_id must be ignored.
         response = _post_checkout(
@@ -420,7 +421,7 @@ class SavedAddressSecurityTests(TestCase):
             customer, is_default=True,
             address='Real DB Street', barangay='Real DB Brgy', mobile='09184444444',
         )
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         # The client submits valid delivery fields (as JS would pre-fill them),
         # but also includes a saved_address_id.  The server must use DB values.
@@ -473,7 +474,7 @@ class SavedAddressSecurityTests(TestCase):
         owner = _customer()
         addr = _address(owner, is_default=True)
         staff = _staff()
-        self.client.force_login(staff)
+        establish_otp_proof(self.client, staff)
         _seed_cart(self.client, self.product)
         response = _post_checkout(
             self.client,
@@ -552,7 +553,7 @@ class Phase3RegressionTests(TestCase):
 
     def test_authenticated_customer_manual_delivery_unchanged(self):
         customer = _customer()
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         response = _post_checkout(
             self.client,
@@ -570,7 +571,7 @@ class Phase3RegressionTests(TestCase):
     def test_cash_payment_method_stored_correctly(self):
         customer = _customer()
         addr = _address(customer, is_default=True)
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         _post_checkout(
             self.client,
@@ -588,7 +589,7 @@ class Phase3RegressionTests(TestCase):
     def test_gcash_payment_method_stored_correctly(self):
         customer = _customer()
         addr = _address(customer, is_default=True)
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         response = _post_checkout(
             self.client,
@@ -608,7 +609,7 @@ class Phase3RegressionTests(TestCase):
         customer = _customer()
         addr = _address(customer, is_default=True,
                         address='Delivery St', barangay='Delivery Brgy')
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         _post_checkout(
             self.client,
@@ -628,7 +629,7 @@ class Phase3RegressionTests(TestCase):
         customer = _customer()
         addr = _address(customer, is_default=True,
                         address='Delivery St', barangay='Delivery Brgy')
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         _post_checkout(
             self.client,
@@ -647,7 +648,7 @@ class Phase3RegressionTests(TestCase):
             customer, is_default=True,
             address='Original Street', barangay='Original Brgy', mobile='09171111111',
         )
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         _post_checkout(
             self.client,
@@ -678,7 +679,7 @@ class Phase3RegressionTests(TestCase):
             customer, is_default=True,
             address='Deletable Street', barangay='Deletable Brgy',
         )
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         _post_checkout(
             self.client,
@@ -702,7 +703,7 @@ class Phase3RegressionTests(TestCase):
         """Submitting the same request_token twice must not create two orders."""
         customer = _customer()
         addr = _address(customer, is_default=True)
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         # First checkout — establish token.
         self.client.get(reverse('orders:checkout'))
@@ -727,7 +728,7 @@ class Phase3RegressionTests(TestCase):
         """Submitting a delivery order without manual fields (and no saved
         address) must still produce a validation error."""
         customer = _customer()
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         response = _post_checkout(
             self.client,

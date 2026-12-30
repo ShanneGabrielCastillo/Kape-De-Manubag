@@ -34,6 +34,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderItem
 
@@ -45,7 +46,7 @@ TODAY = timezone.localdate()
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -132,7 +133,7 @@ class OneProductOneOrderTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_one')
         self.client = Client()
-        self.client.login(username='admin_one', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_one'))
         cat  = _category()
         prod = _product('Latte', Decimal('120.00'), cat)
         o    = _completed_order()
@@ -167,7 +168,7 @@ class MultipleProductsRankingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_ranking')
         self.client = Client()
-        self.client.login(username='admin_ranking', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_ranking'))
         cat = _category()
         # Deliberately out-of-order so ranking is what matters
         prod_a = _product('Americano', Decimal('100.00'), cat)
@@ -202,7 +203,7 @@ class SameProductMultipleOrdersTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_multi_order')
         self.client = Client()
-        self.client.login(username='admin_multi_order', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_multi_order'))
         cat  = _category()
         prod = _product('Latte', Decimal('120.00'), cat)
         # Three separate orders, each with 2 lattes
@@ -232,7 +233,7 @@ class DifferentQuantitiesTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_qty')
         self.client = Client()
-        self.client.login(username='admin_qty', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_qty'))
         cat  = _category()
         prod = _product('Latte', Decimal('100.00'), cat)
         o    = _completed_order()
@@ -267,7 +268,7 @@ class CancelledOrdersExcludedTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cancel_top')
         self.client = Client()
-        self.client.login(username='admin_cancel_top', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cancel_top'))
         cat  = _category()
         prod = _product('Latte', Decimal('120.00'), cat)
         # Completed order: should appear
@@ -296,7 +297,7 @@ class NonCompletedExcludedTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_noncomplete')
         self.client = Client()
-        self.client.login(username='admin_noncomplete', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_noncomplete'))
         cat  = _category()
         prod = _product('Americano', Decimal('90.00'), cat)
         # One valid completed order
@@ -333,7 +334,7 @@ class TieBreakingTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_tie')
         self.client = Client()
-        self.client.login(username='admin_tie', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_tie'))
         cat    = _category()
         prod_z = _product('Zucchini Cake',  Decimal('100.00'), cat)
         prod_a = _product('Apple Pie',      Decimal('100.00'), cat)
@@ -364,7 +365,7 @@ class ZeroSalesTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_zero_top')
         self.client = Client()
-        self.client.login(username='admin_zero_top', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_zero_top'))
 
     def test_empty_top_products_when_no_sales(self):
         top = _top(_reports(self.client))
@@ -387,7 +388,7 @@ class ProductNameSnapshotTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_snapshot')
         self.client = Client()
-        self.client.login(username='admin_snapshot', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_snapshot'))
         cat  = _category()
         prod = _product('Classic Latte', Decimal('130.00'), cat)
         o    = _completed_order()
@@ -433,7 +434,7 @@ class RevenueUsesStoredPriceTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_price')
         self.client = Client()
-        self.client.login(username='admin_price', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_price'))
         cat      = _category()
         self.prod = _product('Mocha', Decimal('150.00'), cat)
         o        = _completed_order()
@@ -460,7 +461,7 @@ class TopTenLimitTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_top10')
         self.client = Client()
-        self.client.login(username='admin_top10', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_top10'))
         cat = _category()
         o   = _completed_order()
         # Create 12 products with descending revenue (100, 95, 90, ... 45)
@@ -498,7 +499,7 @@ class SameProductDifferentNamesTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_names')
         self.client = Client()
-        self.client.login(username='admin_names', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_names'))
         cat   = _category()
         prod  = _product('Latte', Decimal('120.00'), cat)
         o     = _completed_order()

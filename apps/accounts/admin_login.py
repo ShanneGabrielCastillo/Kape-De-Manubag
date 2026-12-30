@@ -15,26 +15,16 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
 
-from . import bruteforce, mfa
+from . import auth_service, bruteforce, mfa
+from .email_otp import EmailOTPError
 
 
-def _locked_response(request, remaining, extra_context=None):
-    """Render the standard Admin login page with a lockout error."""
+def _form_error_response(request, message, *, status=200, extra_context=None):
+    """Render the standard Admin login page with one safe error."""
     request.current_app = admin.site.name
-
-    # The form is intentionally unbound: no credentials are submitted to the
-    # authentication backend while the lockout is active. ``full_clean()`` on
-    # an unbound form only initialises the error dict (it returns before
-    # field cleaning or the authenticating ``clean()`` runs). The supported
-    # ``add_error()`` cannot be used here — its tail guard reads
-    # ``self.cleaned_data``, which an unbound form never creates — so the
-    # non-field error is seeded directly, the standard workaround the admin
-    # template renders via ``form.non_field_errors``.
     form = AdminAuthenticationForm(request)
     form.full_clean()
-    form._errors[NON_FIELD_ERRORS] = form.error_class([
-        bruteforce.lockout_message(remaining),
-    ])
+    form._errors[NON_FIELD_ERRORS] = form.error_class([message])
 
     next_url = (
         request.POST.get('next')
@@ -55,7 +45,17 @@ def _locked_response(request, remaining, extra_context=None):
         request,
         admin.site.login_template or 'admin/login.html',
         context,
+        status=status,
+    )
+
+
+def _locked_response(request, remaining, extra_context=None):
+    """Render the standard Admin login page with a lockout error."""
+    return _form_error_response(
+        request,
+        bruteforce.lockout_message(remaining),
         status=429,
+        extra_context=extra_context,
     )
 
 
@@ -67,23 +67,36 @@ def admin_login(request, extra_context=None):
         if remaining is not None:
             return _locked_response(request, remaining, extra_context)
 
-        # Phase 5D: if these credentials belong to an MFA-enrolled admin, stop
-        # here -- no session is created until the TOTP/recovery step passes.
-        # For anyone else this pre-validation is discarded and authentication
-        # continues through ``admin.site.login`` below (unchanged Phase 5B
-        # behaviour, including failure recording and 5B test expectations).
+        # Every valid AdminAuthenticationForm login must pass email OTP before
+        # any authenticated session exists. This applies to superusers and
+        # staff regardless of TOTP enrollment or role labels.
         form = AdminAuthenticationForm(request, data=request.POST)
         if form.is_valid():
             user = form.get_user()
-            if mfa.requires_admin_mfa(user) and mfa.has_confirmed_device(user):
-                next_url = mfa.safe_next_url(
-                    request,
-                    request.POST.get('next') or request.GET.get('next'),
-                    default=reverse('admin:index', current_app=admin.site.name),
-                    prefix='/admin/',
+            next_url = mfa.safe_next_url(
+                request,
+                request.POST.get('next') or request.GET.get('next'),
+                default=reverse('admin:index', current_app=admin.site.name),
+                prefix='/admin/',
+            )
+            try:
+                auth_service.start_admin_otp(
+                    request, user, next_url=next_url,
                 )
-                mfa.start_pending(request, user, next_url=next_url, mode='admin')
-                return redirect('accounts:mfa_challenge')
+            except EmailOTPError as exc:
+                status = 200
+                if exc.code == 'rate_limited':
+                    status = 429
+                elif exc.code.startswith('provider_') or exc.code in (
+                    'email_not_configured', 'uncertain_delivery',
+                    'idempotency_conflict',
+                ):
+                    status = 503
+                return _form_error_response(
+                    request, exc.message, status=status,
+                    extra_context=extra_context,
+                )
+            return redirect('accounts:email_otp_verify')
 
     # Delegate the actual authentication, form rendering, redirect
     # validation (including ``next``), and staff/superuser checks to Django.

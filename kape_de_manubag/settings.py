@@ -135,6 +135,10 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
+    # Must run after session/auth/messages and before active-user, idle
+    # timeout, and MFA enforcement. Authenticated sessions must carry the
+    # server-side email OTP proof (no path exemption for authenticated users).
+    'apps.accounts.middleware.EmailOTPProofMiddleware',
     'apps.accounts.middleware.ActiveUserMiddleware',
     'apps.accounts.middleware.SessionIdleTimeoutMiddleware',
     'apps.accounts.middleware.MFAEnforcementMiddleware',
@@ -438,8 +442,8 @@ else:
 # accounts.E001) instead of silently deriving one. Local development and the
 # test suite may derive a dedicated key from SECRET_KEY instead; that fallback
 # is allowed by MFA_ALLOW_SECRET_KEY_FALLBACK (defaults to DEBUG, i.e. on for
-# development and off for production) and is surfaced by system check
-# accounts.W001 when it is used outside DEBUG. A SECRET_KEY rotation makes
+# development and off for production) and is rejected by system check
+# accounts.E001 when it is used outside DEBUG. A SECRET_KEY rotation makes
 # fallback-encrypted authenticators unreadable -- recovery codes still work,
 # and `manage.py mfa_reset <username>` restores access.
 MFA_ENCRYPTION_KEY = os.environ.get('MFA_ENCRYPTION_KEY', '')
@@ -455,7 +459,47 @@ MFA_SESSION_MAX_AGE_SECONDS = int(os.environ.get('MFA_SESSION_MAX_AGE_SECONDS', 
 MFA_RECOVERY_CODE_COUNT = int(os.environ.get('MFA_RECOVERY_CODE_COUNT', '10'))
 # Hard-require enrollment before /admin/ access. Off during rollout so the
 # existing administrator is not locked out; enable once every admin has enrolled.
+# A valid email OTP login proof satisfies this check and is never sent to TOTP.
 MFA_REQUIRE_ADMIN_ENROLLMENT = _env_bool('MFA_REQUIRE_ADMIN_ENROLLMENT', False)
+
+# ── Email OTP authentication (mandatory login verification) ──────────────────
+# Approved policy defaults. The OTP is six digits, expires after 5 minutes,
+# allows 5 verification attempts per challenge, has a 60-second resend
+# cooldown, and limits resends to 5 per account per hour. See
+# apps/accounts/email_otp.py for the full security model.
+EMAIL_OTP_TTL_SECONDS = int(os.environ.get('EMAIL_OTP_TTL_SECONDS', '300'))
+EMAIL_OTP_PENDING_WINDOW_SECONDS = int(
+    os.environ.get('EMAIL_OTP_PENDING_WINDOW_SECONDS', '900')
+)
+EMAIL_OTP_MAX_ATTEMPTS = int(os.environ.get('EMAIL_OTP_MAX_ATTEMPTS', '5'))
+EMAIL_OTP_RESEND_COOLDOWN_SECONDS = int(
+    os.environ.get('EMAIL_OTP_RESEND_COOLDOWN_SECONDS', '60')
+)
+EMAIL_OTP_SEND_MAX_PER_ACCOUNT = int(
+    os.environ.get('EMAIL_OTP_SEND_MAX_PER_ACCOUNT', '10')
+)
+EMAIL_OTP_SEND_MAX_PER_IP = int(os.environ.get('EMAIL_OTP_SEND_MAX_PER_IP', '30'))
+EMAIL_OTP_SEND_MAX_PER_ACCOUNT_WINDOW_SECONDS = 3600
+EMAIL_OTP_SEND_MAX_PER_IP_WINDOW_SECONDS = 3600
+EMAIL_OTP_RESEND_MAX_PER_ACCOUNT = int(
+    os.environ.get('EMAIL_OTP_RESEND_MAX_PER_ACCOUNT', '5')
+)
+EMAIL_OTP_RESEND_MAX_PER_IP = int(
+    os.environ.get('EMAIL_OTP_RESEND_MAX_PER_IP', '20')
+)
+EMAIL_OTP_RESEND_MAX_PER_ACCOUNT_WINDOW_SECONDS = 3600
+EMAIL_OTP_RESEND_MAX_PER_IP_WINDOW_SECONDS = 3600
+EMAIL_OTP_VERIFY_MAX_FAILURES_PER_ACCOUNT = int(
+    os.environ.get('EMAIL_OTP_VERIFY_MAX_FAILURES_PER_ACCOUNT', '10')
+)
+EMAIL_OTP_VERIFY_MAX_FAILURES_PER_IP = int(
+    os.environ.get('EMAIL_OTP_VERIFY_MAX_FAILURES_PER_IP', '20')
+)
+EMAIL_OTP_VERIFY_MAX_FAILURES_PER_ACCOUNT_WINDOW_SECONDS = 900
+EMAIL_OTP_VERIFY_MAX_FAILURES_PER_IP_WINDOW_SECONDS = 900
+EMAIL_OTP_CHALLENGE_RETENTION_DAYS = int(
+    os.environ.get('EMAIL_OTP_CHALLENGE_RETENTION_DAYS', '30')
+)
 
 # ── Anonymous customer order rate limiting ────────────────────────────────────
 # Maximum number of successful orders an anonymous customer session may place
@@ -500,6 +544,11 @@ PAGE_SIZE = 10
 # SessionIdleTimeoutMiddleware), so a forgotten terminal never stays open
 # indefinitely. Both are configurable through the environment for deployment.
 SESSION_COOKIE_AGE = int(os.environ.get('SESSION_COOKIE_AGE', str(60 * 60 * 24)))  # 24h
+# Maximum age of the server-side email OTP session proof. Defaults to the
+# session cookie lifetime; a longer session cannot outlive its login proof.
+EMAIL_OTP_PROOF_MAX_AGE_SECONDS = int(
+    os.environ.get('EMAIL_OTP_PROOF_MAX_AGE_SECONDS', str(SESSION_COOKIE_AGE))
+)
 SESSION_IDLE_TIMEOUT_MINUTES = int(
     os.environ.get('SESSION_IDLE_TIMEOUT_MINUTES', '30')
 )
@@ -565,10 +614,19 @@ DEFAULT_FROM_EMAIL  = os.environ.get('DEFAULT_FROM_EMAIL', 'Kape De Manubag <nor
 
 # ── Resend — transactional email via HTTP API ─────────────────────────────────
 # Render's free tier blocks all outbound SMTP ports (25, 465, 587), so Django's
-# SMTP backend cannot send email there. The Resend SDK uses HTTPS (port 443)
-# which is never blocked. Set RESEND_API_KEY in the Render environment variables
-# panel. Get your key from https://resend.com → Dashboard → API Keys.
+# SMTP backend cannot send email there. Email OTP, password reset, email-change
+# mail, and staff reply notifications all use the shared Resend HTTPS transport
+# (kape_de_manubag/email_transport.py). Set RESEND_API_KEY in the Render
+# environment variables panel. The sender domain must be verified in Resend,
+# and DEFAULT_FROM_EMAIL must use that verified domain in production.
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
+RESEND_API_URL = os.environ.get('RESEND_API_URL', 'https://api.resend.com').rstrip('/')
+try:
+    RESEND_TIMEOUT_SECONDS = max(
+        1, int(os.environ.get('RESEND_TIMEOUT_SECONDS', '15'))
+    )
+except (TypeError, ValueError):
+    RESEND_TIMEOUT_SECONDS = 15
 
 # Django's password-reset token expires after this many seconds (default 3 days).
 # Override via env if you want shorter-lived links.

@@ -35,6 +35,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.views import _get_cash_sales_for_date, _get_gcash_sales_for_date
 from apps.orders.models import Order
 
@@ -50,7 +51,7 @@ DAY3  = TODAY - datetime.timedelta(days=3)
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -113,7 +114,7 @@ class OneDayReportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_oneday')
         self.client = Client()
-        self.client.login(username='admin_oneday', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_oneday'))
         _order(TODAY, total=Decimal('250.00'))
         _order(TODAY, total=Decimal('150.00'))
 
@@ -145,7 +146,7 @@ class MultipleDayReportTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_multiday')
         self.client = Client()
-        self.client.login(username='admin_multiday', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_multiday'))
         _order(DAY2,  total=Decimal('100.00'))
         _order(YEST,  total=Decimal('200.00'))
         _order(TODAY, total=Decimal('300.00'))
@@ -184,7 +185,7 @@ class MixedSalesDaysTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_mixed_days')
         self.client = Client()
-        self.client.login(username='admin_mixed_days', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_mixed_days'))
         # Sales on DAY2 and TODAY, nothing on YEST
         _order(DAY2,  total=Decimal('100.00'))
         _order(TODAY, total=Decimal('300.00'))
@@ -226,7 +227,7 @@ class NoSalesBreakdownTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_nosales_bd')
         self.client = Client()
-        self.client.login(username='admin_nosales_bd', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_nosales_bd'))
 
     def test_all_entries_zero(self):
         daily = _daily(_reports(self.client, YEST, TODAY))
@@ -259,7 +260,7 @@ class MidnightBreakdownTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_midnight_bd')
         self.client = Client()
-        self.client.login(username='admin_midnight_bd', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_midnight_bd'))
         # Midnight on TODAY (PHT) = 16:00 UTC yesterday
         _order_at_pht(TODAY, 0, 0, total=Decimal('200.00'))
 
@@ -294,7 +295,7 @@ class CancelledOrderBreakdownTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cancel_bd')
         self.client = Client()
-        self.client.login(username='admin_cancel_bd', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cancel_bd'))
         _order(TODAY, status='completed', is_paid=True,  total=Decimal('200.00'))
         _order(TODAY, status='cancelled', is_paid=False, total=Decimal('999.00'))
 
@@ -323,7 +324,7 @@ class CashAndGCashBreakdownTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_cashgcash_bd')
         self.client = Client()
-        self.client.login(username='admin_cashgcash_bd', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_cashgcash_bd'))
         _order(TODAY, payment_method='cash',  total=Decimal('300.00'))
         _order(TODAY, payment_method='gcash', total=Decimal('200.00'))
 
@@ -358,7 +359,7 @@ class ConsecutiveDatesBreakdownTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_consec_bd')
         self.client = Client()
-        self.client.login(username='admin_consec_bd', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_consec_bd'))
         _order(DAY2,  total=Decimal('100.00'))
         _order(YEST,  total=Decimal('200.00'))
         _order(TODAY, total=Decimal('300.00'))
@@ -413,7 +414,7 @@ class ReconciliationTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_reconcile')
         self.client = Client()
-        self.client.login(username='admin_reconcile', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_reconcile'))
 
     def _assert_reconciles(self, start, end):
         resp      = _reports(self.client, start, end)
@@ -464,7 +465,7 @@ class StructuralGuaranteesTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_struct_bd')
         self.client = Client()
-        self.client.login(username='admin_struct_bd', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_struct_bd'))
         _order(TODAY, total=Decimal('100.00'))
 
     def test_one_entry_per_day_in_range(self):

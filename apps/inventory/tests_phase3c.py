@@ -17,6 +17,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     IngredientMovementLog,
     InventoryItem,
@@ -33,6 +34,7 @@ _PC_PWD = 'test-33-pass'
 def _user(username, role='cashier'):
     return CustomUser.objects.create_user(
         username=username, password=_PC_PWD, role=role,
+        email=unique_email(),
     )
 
 
@@ -74,19 +76,19 @@ def _detail_url(pk):
 
 class PurchaseListAuthTests(TestCase):
     def test_admin_can_access(self):
-        self.client.force_login(_user('pl_admin', 'admin'))
+        establish_otp_proof(self.client, _user('pl_admin', 'admin'))
         self.assertEqual(self.client.get(LIST_URL).status_code, 200)
 
     def test_cashier_can_access(self):
-        self.client.force_login(_user('pl_cashier', 'cashier'))
+        establish_otp_proof(self.client, _user('pl_cashier', 'cashier'))
         self.assertEqual(self.client.get(LIST_URL).status_code, 200)
 
     def test_kitchen_denied(self):
-        self.client.force_login(_user('pl_kitchen', 'kitchen_staff'))
+        establish_otp_proof(self.client, _user('pl_kitchen', 'kitchen_staff'))
         self.assertEqual(self.client.get(LIST_URL).status_code, 302)
 
     def test_customer_denied(self):
-        self.client.force_login(_user('pl_customer', 'customer'))
+        establish_otp_proof(self.client, _user('pl_customer', 'customer'))
         self.assertEqual(self.client.get(LIST_URL).status_code, 302)
 
     def test_unauthenticated_redirected_to_login(self):
@@ -101,7 +103,7 @@ class PurchaseListAuthTests(TestCase):
 class PurchaseListContentTests(TestCase):
     def setUp(self):
         self.user = _user('plc_admin', 'admin')
-        self.client.force_login(self.user)
+        establish_otp_proof(self.client, self.user)
 
     def test_empty_state_shown(self):
         response = self.client.get(LIST_URL)
@@ -136,26 +138,26 @@ class PurchaseDetailAuthTests(TestCase):
         self.purchase = _purchase('detail-auth-001')
 
     def test_admin_can_access(self):
-        self.client.force_login(_user('pd_admin', 'admin'))
+        establish_otp_proof(self.client, _user('pd_admin', 'admin'))
         self.assertEqual(self.client.get(_detail_url(self.purchase.pk)).status_code, 200)
 
     def test_cashier_can_access(self):
-        self.client.force_login(_user('pd_cashier', 'cashier'))
+        establish_otp_proof(self.client, _user('pd_cashier', 'cashier'))
         self.assertEqual(self.client.get(_detail_url(self.purchase.pk)).status_code, 200)
 
     def test_kitchen_denied(self):
-        self.client.force_login(_user('pd_kitchen', 'kitchen_staff'))
+        establish_otp_proof(self.client, _user('pd_kitchen', 'kitchen_staff'))
         self.assertEqual(self.client.get(_detail_url(self.purchase.pk)).status_code, 302)
 
     def test_404_for_nonexistent_purchase(self):
-        self.client.force_login(_user('pd_404', 'admin'))
+        establish_otp_proof(self.client, _user('pd_404', 'admin'))
         self.assertEqual(self.client.get(_detail_url(99999)).status_code, 404)
 
 
 class PurchaseDetailContentTests(TestCase):
     def setUp(self):
         self.admin    = _user('pdc_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.item     = _item('PD Coffee', 'g')
         self.uc       = _uc(self.item, 'kg', Decimal('1000.0000'))
         self.purchase = _purchase('detail-content-001')
@@ -201,19 +203,19 @@ class PurchaseDetailContentTests(TestCase):
 
 class PurchaseCreateAuthTests(TestCase):
     def test_admin_can_access_form(self):
-        self.client.force_login(_user('pc_admin', 'admin'))
+        establish_otp_proof(self.client, _user('pc_admin', 'admin'))
         self.assertEqual(self.client.get(CREATE_URL).status_code, 200)
 
     def test_cashier_can_access_form(self):
-        self.client.force_login(_user('pc_cashier', 'cashier'))
+        establish_otp_proof(self.client, _user('pc_cashier', 'cashier'))
         self.assertEqual(self.client.get(CREATE_URL).status_code, 200)
 
     def test_kitchen_denied(self):
-        self.client.force_login(_user('pc_kitchen', 'kitchen_staff'))
+        establish_otp_proof(self.client, _user('pc_kitchen', 'kitchen_staff'))
         self.assertEqual(self.client.get(CREATE_URL).status_code, 302)
 
     def test_customer_denied(self):
-        self.client.force_login(_user('pc_customer', 'customer'))
+        establish_otp_proof(self.client, _user('pc_customer', 'customer'))
         self.assertEqual(self.client.get(CREATE_URL).status_code, 302)
 
     def test_unauthenticated_redirected(self):
@@ -228,7 +230,7 @@ class PurchaseCreateAuthTests(TestCase):
 class PurchaseCreatePostTests(TestCase):
     def setUp(self):
         self.admin = _user('pcp_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.item = _item('Post Coffee', 'g')
         self.uc   = _uc(self.item, 'kg', Decimal('1000.0000'))
 
@@ -423,7 +425,7 @@ class PurchaseCreatePostTests(TestCase):
 class Phase33RegressionTests(TestCase):
     def setUp(self):
         self.admin = _user('p33reg_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_legacy_inventory_list_accessible(self):
         # Phase 7B-3A: retired page — the URL redirects to the ingredient list.
@@ -474,7 +476,7 @@ class PurchaseIdempotencyKeyTests(TestCase):
 
     def setUp(self):
         self.admin = _user('pk_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.item = _item('IK Coffee', 'g')
         self.uc   = _uc(self.item, 'kg', Decimal('1000.0000'))
 
@@ -554,7 +556,7 @@ class PurchaseFormDataPreservationTests(TestCase):
 
     def setUp(self):
         self.admin = _user('fdp_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.item = _item('FDP Coffee', 'g')
         self.uc   = _uc(self.item, 'kg', Decimal('1000.0000'))
 
@@ -610,7 +612,7 @@ class PurchaseSecurityTests(TestCase):
 
     def setUp(self):
         self.admin = _user('sec_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.item = _item('Sec Coffee', 'g')
         self.uc   = _uc(self.item, 'kg', Decimal('1000.0000'))
 
@@ -714,7 +716,7 @@ class PurchaseOutputEncodingTests(TestCase):
 
     def setUp(self):
         self.admin = _user('xss_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.item = _item('XSS Coffee', 'g')
         self.uc   = _uc(self.item, 'kg', Decimal('1000.0000'))
 

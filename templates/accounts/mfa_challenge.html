@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 {% load static %}
 
-{% block title %}Two-factor verification — Kape De Manubag{% endblock %}
+{% block title %}Confirm security action — Kape De Manubag{% endblock %}
 
 {% block body %}
 <div class="login-page">
   <div class="login-card" style="max-width:460px">
     <div class="login-brand">
-      <h1>🔐 Verification Required</h1>
-      <p>Enter the code from your authenticator app</p>
+      <h1>🔐 Confirm Security Action</h1>
+      <p>Enter the code from your authenticator app to continue. Sign-in uses a code sent to your registered email.</p>
     </div>
 
     {% if error %}

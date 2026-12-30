@@ -10,6 +10,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.models import DailyFinance
 from apps.finance.views import _annotate_history_qs, _get_cash_sales_for_date
 from apps.orders.models import Order
@@ -54,11 +55,11 @@ class CashSalesQueryTest(TestCase):
 class HistoryQueryTest(TestCase):
 
     def setUp(self):
-        self.user = User.objects.create_user(username='cashier', password='pass123')
+        self.user = User.objects.create_user(username='cashier', password='pass123', email='cashier@example.com')
         self.user.role = 'cashier'
         self.user.save()
         self.client = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, self.user)
 
     def test_history_annotation_values_match(self):
         for i in range(3):

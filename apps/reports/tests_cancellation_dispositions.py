@@ -16,6 +16,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.orders.models import Order, OrderCancellationDisposition, OrderItem
 
 User = get_user_model()
@@ -25,7 +26,7 @@ TODAY = timezone.localdate()
 
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -85,7 +86,7 @@ class CancellationDispositionTestBase(TestCase):
     def setUp(self):
         self.admin = _user('cd_admin')
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _get(self, url=CD_URL):
         return self.client.get(url)
@@ -101,12 +102,12 @@ class CancellationDispositionAccessTests(CancellationDispositionTestBase):
         self.assertIn('/login', resp.url)
 
         cashier = _user('cd_cashier', role='cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         resp = self.client.get(CD_URL)
         self.assertEqual(resp.status_code, 302)
         self.assertNotEqual(resp.url, CD_URL)
 
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.assertEqual(self._get().status_code, 200)
 
 

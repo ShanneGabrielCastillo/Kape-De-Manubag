@@ -31,6 +31,7 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.accounts.models import CustomUser
 from apps.audit.models import AuditLog
 from apps.inventory.models import IngredientMovementLog, InventoryItem
@@ -95,6 +96,7 @@ SUMMARY_URL = '/dashboard/summary/'
 def _create_user(username, role):
     return CustomUser.objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=f'{username}@example.com',
     )
 
 
@@ -219,7 +221,7 @@ class DashboardQueryPerformanceTests(TestCase):
 
     def test_admin_dashboard_query_count_is_bounded(self):
         self._seed_sales_data()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response, ctx = self._dashboard_get()
         self.assertEqual(response.status_code, 200)
         self.assertLessEqual(
@@ -229,7 +231,7 @@ class DashboardQueryPerformanceTests(TestCase):
 
     def test_cashier_dashboard_query_count_is_bounded(self):
         self._seed_sales_data()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response, ctx = self._dashboard_get()
         self.assertEqual(response.status_code, 200)
         self.assertLessEqual(
@@ -239,7 +241,7 @@ class DashboardQueryPerformanceTests(TestCase):
 
     def test_chart_endpoint_query_count_is_bounded(self):
         self._seed_sales_data()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         for period in ('week', 'month'):
             with self.subTest(period=period):
                 with CaptureQueriesContext(connection) as ctx:
@@ -257,7 +259,7 @@ class DashboardStatisticsTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('dash_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category, self.low_product, now = _seed_orders_and_items()
         # The dashboard aggregates resolve __date lookups in the active
         # local timezone (Asia/Manila) from timezone.localdate()
@@ -367,7 +369,7 @@ class LegacyLowStockRetirementTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('lowstock_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
 
     def _make_product(self, name, *, mode=Product.INVENTORY_TRACKING_LEGACY,
@@ -425,7 +427,7 @@ class IngredientLowStockWidgetTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('ingredient_low_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.category = Category.objects.create(name='Drinks', slug='drinks')
 
     def _make_item(self, name, *, on_hand='50.000', reserved='0.000',
@@ -696,15 +698,15 @@ class DashboardAccessTests(TestCase):
         self.customer = _create_user('dash_customer', 'customer')
 
     def test_admin_dashboard_loads(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.assertEqual(self.client.get(DASHBOARD_URL).status_code, 200)
 
     def test_cashier_dashboard_loads(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.assertEqual(self.client.get(DASHBOARD_URL).status_code, 200)
 
     def test_customer_is_redirected_away(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(DASHBOARD_URL)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, '/')
@@ -728,7 +730,7 @@ class DashboardEmptyStateTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('empty_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _seed(self):
         category = Category.objects.create(name='Drinks', slug='drinks')
@@ -790,7 +792,7 @@ class DashboardSummaryEndpointTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('sum_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _seed(self):
         # Tests that need sales data call this explicitly; the "new order"
@@ -877,7 +879,7 @@ class DashboardSummaryEndpointTests(TestCase):
 
     def test_summary_requires_staff(self):
         customer = _create_user('sum_customer', 'customer')
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         response = self.client.get(SUMMARY_URL)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, '/')
@@ -949,7 +951,7 @@ class DashboardErrorResilienceTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('resil_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self._seed()
 
     def _seed(self):
@@ -1161,8 +1163,9 @@ class SidebarIconTests(TestCase):
     def setUp(self):
         self.admin = CustomUser.objects.create_user(
             username='icon_admin', password=PASSWORD, role='admin',
+            email='icon_admin@example.com',
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_products_uses_boxes_icon(self):
         html = self.client.get(reverse('dashboard:index')).content.decode()
@@ -1184,8 +1187,9 @@ class SidebarNavigationActiveStateTests(TestCase):
         # Admin user has access to all sidebar items.
         self.admin = CustomUser.objects.create_user(
             username='nav_admin', password=PASSWORD, role='admin',
+            email='nav_admin@example.com',
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _assert_only_active(self, url, expected_label, *, msg_prefix=''):
         """GET ``url``, assert ``expected_label`` is active and no other is."""
@@ -1411,7 +1415,7 @@ class SidebarScrollPersistenceTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('sidebar_scroll_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _project_file(self, *rel):
         import os
@@ -1478,7 +1482,7 @@ class Phase73MovementWidgetTestBase(TestCase):
 
     def setUp(self):
         self.admin = _create_user('movement_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _make_item(self, name, *, base_unit=InventoryItem.BASE_UNIT_G,
                    item_type=InventoryItem.ITEM_TYPE_INGREDIENT,
@@ -1840,7 +1844,7 @@ class DashboardStatusBadgeCSSTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('c11_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _recent_orders_html(self):
         response = self.client.get(DASHBOARD_URL)
@@ -1938,7 +1942,7 @@ class GCashSettingsPhoneValidationTests(TestCase):
 
     def setUp(self):
         self.admin = _create_user('gcash_phone_admin', 'admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.url = reverse(GCASH_URL_NAME)
 
     def _post(self, **overrides):

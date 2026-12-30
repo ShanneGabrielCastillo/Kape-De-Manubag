@@ -20,6 +20,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.models import Category, Product
 
 PASSWORD = 'kdm-query-pass-123'
@@ -40,9 +41,11 @@ class CategoryQueryCountTests(TestCase):
     def setUpTestData(cls):
         cls.admin = CustomUser.objects.create_user(
             username='query_admin', password=PASSWORD, role='admin',
+            email=unique_email(),
         )
         cls.cashier = CustomUser.objects.create_user(
             username='query_cashier', password=PASSWORD, role='cashier',
+            email=unique_email(),
         )
         # Enough rows that any per-row (N+1) query would blow the counts.
         for i in range(6):
@@ -63,7 +66,7 @@ class CategoryQueryCountTests(TestCase):
         self.assertEqual(menu_table_query_count(ctx), 2)
 
     def test_pos_uses_fixed_two_queries(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         with CaptureQueriesContext(connection) as ctx:
             response = self.client.get(reverse('orders:pos'))
         self.assertEqual(response.status_code, 200)
@@ -71,7 +74,7 @@ class CategoryQueryCountTests(TestCase):
 
     def test_category_list_uses_one_query(self):
         # The product_count annotation is folded into the single list query.
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         with CaptureQueriesContext(connection) as ctx:
             response = self.client.get(reverse('menu:category_list'))
         self.assertEqual(response.status_code, 200)
@@ -80,7 +83,7 @@ class CategoryQueryCountTests(TestCase):
     def test_product_list_uses_fixed_three_queries(self):
         # products (+ category join), paginator COUNT, category dropdown,
         # active-order count. Four queries fixed regardless of row count.
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         with CaptureQueriesContext(connection) as ctx:
             response = self.client.get(reverse('menu:product_list'))
         self.assertEqual(response.status_code, 200)

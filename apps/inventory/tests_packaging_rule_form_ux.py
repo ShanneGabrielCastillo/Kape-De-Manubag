@@ -25,6 +25,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     PackagingProfile,
     PackagingRuleSubmission,
@@ -50,6 +51,7 @@ def _uid():
 def _user(role='cashier'):
     return User.objects.create_user(
         username=f'form_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -114,7 +116,7 @@ class SearchableProductTests(PackagingRuleFormBase):
 
     def test_product_dropdown_uses_searchable_select_and_keeps_id(self):
         product = _product()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         self.assertEqual(response.status_code, 200)
         body = response.content.decode()
@@ -127,7 +129,7 @@ class SearchableProductTests(PackagingRuleFormBase):
     def test_create_form_marks_create_mode(self):
         # The script needs to know that a value the browser shows on load is
         # only the first option, not a saved choice.
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         body = self.client.get(
             reverse('inventory:packaging_rule_create')
         ).content.decode()
@@ -136,7 +138,7 @@ class SearchableProductTests(PackagingRuleFormBase):
     def test_edit_form_marks_edit_mode(self):
         product = _product()
         rule = _rule(product, self.profile)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         body = self.client.get(
             reverse('inventory:packaging_rule_edit', args=[rule.pk])
         ).content.decode()
@@ -144,7 +146,7 @@ class SearchableProductTests(PackagingRuleFormBase):
 
     def test_add_form_starts_with_empty_product_and_placeholders(self):
         product = _product()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('inventory:packaging_rule_create')
         )
@@ -175,7 +177,7 @@ class SearchableProductTests(PackagingRuleFormBase):
 
     def test_add_form_removes_old_product_explanation(self):
         _product()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         body = self.client.get(
             reverse('inventory:packaging_rule_create')
         ).content.decode()
@@ -188,7 +190,7 @@ class SearchableProductTests(PackagingRuleFormBase):
 
     def test_availability_message_sits_directly_below_product(self):
         _product()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         body = self.client.get(
             reverse('inventory:packaging_rule_create')
         ).content.decode()
@@ -203,7 +205,7 @@ class SearchableProductTests(PackagingRuleFormBase):
 
     def test_add_form_keeps_chosen_product_and_placeholders_after_error(self):
         product = _product()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             {
@@ -221,7 +223,7 @@ class SearchableProductTests(PackagingRuleFormBase):
         self.assertEqual(form['order_type'].value(), 'takeout')
 
     def test_searchable_component_assets_are_loaded(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         body = self.client.get(
             reverse('inventory:packaging_rule_create')
         ).content.decode()
@@ -238,7 +240,7 @@ class ProductIndicatorTests(PackagingRuleFormBase):
     def test_product_with_active_rule_shows_has_rules(self):
         product = _product()
         _rule(product, self.profile)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         self.assertEqual(self._status_of(response, product), 'Has Rules')
 
@@ -248,13 +250,13 @@ class ProductIndicatorTests(PackagingRuleFormBase):
             product_id=product.pk, size='none', order_type='takeout',
             profile_id=self.profile.pk, submitted_by=self.cashier,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         self.assertEqual(self._status_of(response, product), 'Pending')
 
     def test_product_without_rules_shows_no_rules(self):
         product = _product()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         self.assertEqual(self._status_of(response, product), 'No Rules')
 
@@ -265,7 +267,7 @@ class ProductIndicatorTests(PackagingRuleFormBase):
             product_id=product.pk, size='small', order_type='takeout',
             profile_id=self.profile.pk, submitted_by=self.cashier,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         self.assertEqual(
             self._status_of(response, product), 'Has Rules · Pending',
@@ -274,7 +276,7 @@ class ProductIndicatorTests(PackagingRuleFormBase):
     def test_product_with_rules_stays_selectable(self):
         product = _product()
         _rule(product, self.profile)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         body = self.client.get(
             reverse('inventory:packaging_rule_create')
         ).content.decode()
@@ -295,7 +297,7 @@ class SizeDataTests(PackagingRuleFormBase):
 
     def test_meal_without_size_variations_offers_regular_only(self):
         product = _product(has_sizes=False)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         self.assertEqual(self._sizes(response, product), ['none'])
         data = response.context['form'].size_data[str(product.pk)]
@@ -305,7 +307,7 @@ class SizeDataTests(PackagingRuleFormBase):
     def test_beverage_offers_only_priced_sizes(self):
         soda = _product(drink=True, has_sizes=True, price='20.00',
                         price_medium=None, price_large='30.00')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         # Small uses the base price; Medium is blank, so it is not offered.
         self.assertEqual(self._sizes(response, soda), ['small', 'large'])
@@ -313,14 +315,14 @@ class SizeDataTests(PackagingRuleFormBase):
     def test_beverage_with_all_prices_offers_all_three(self):
         soda = _product(drink=True, has_sizes=True, price='20.00',
                         price_medium='25.00', price_large='30.00')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         self.assertEqual(self._sizes(response, soda), ['small', 'medium', 'large'])
 
     def test_size_data_is_keyed_by_product_size_and_order_type(self):
         product = _product()
         _rule(product, self.profile, size='small', order_type='takeout')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         combos = response.context['form'].size_data[str(product.pk)]['combos']
         self.assertEqual(combos['small:takeout'], 'has_rule')
@@ -333,7 +335,7 @@ class SizeDataTests(PackagingRuleFormBase):
             product_id=product.pk, size='none', order_type='dine_in',
             profile_id=self.profile.pk, submitted_by=self.cashier,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         combos = response.context['form'].size_data[str(product.pk)]['combos']
         self.assertEqual(combos['none:dine_in'], 'pending')
@@ -341,7 +343,7 @@ class SizeDataTests(PackagingRuleFormBase):
     def test_edit_form_excludes_its_own_rule(self):
         product = _product()
         rule = _rule(product, self.profile)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('inventory:packaging_rule_edit', args=[rule.pk])
         )
@@ -357,7 +359,7 @@ class SizeDataTests(PackagingRuleFormBase):
         product = _product()
         rule = _rule(product, self.profile, size='small', order_type='takeout')
         _rule(product, self.profile, size='none', order_type='takeout')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('inventory:packaging_rule_edit', args=[rule.pk])
         )
@@ -379,7 +381,7 @@ class FullyConfiguredProductTests(PackagingRuleFormBase):
     """Only a product with every valid combination covered is disabled."""
 
     def _form(self, user=None):
-        self.client.force_login(user or self.cashier)
+        establish_otp_proof(self.client, user or self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         self.assertEqual(response.status_code, 200)
         return response, response.context['form']
@@ -467,7 +469,7 @@ class FullyConfiguredProductTests(PackagingRuleFormBase):
         rule = ProductPackagingRule.objects.get(
             product=product, size='none', order_type='takeout',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(
             reverse('inventory:packaging_rule_edit', args=[rule.pk])
         )
@@ -490,7 +492,7 @@ class FullyConfiguredProductTests(PackagingRuleFormBase):
     def test_new_submission_for_fully_configured_product_is_refused(self):
         product = _product()
         _configure_all(product, self.profile)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             # A crafted request for a combination, not an offered option.
@@ -524,7 +526,7 @@ class CombinationAvailabilityTests(PackagingRuleFormBase):
         product = _product()
         _rule(product, self.profile, size='none', order_type='dine_in')
         _rule(product, self.profile, size='none', order_type='takeout')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         combos = response.context['form'].size_data[str(product.pk)]['combos']
         self.assertEqual(combos['none:dine_in'], 'has_rule')
@@ -533,14 +535,14 @@ class CombinationAvailabilityTests(PackagingRuleFormBase):
     def test_one_order_type_of_one_size_is_marked_only(self):
         product = _product()
         _rule(product, self.profile, size='none', order_type='takeout')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_create'))
         combos = response.context['form'].size_data[str(product.pk)]['combos']
         self.assertEqual(combos['none:takeout'], 'has_rule')
         self.assertNotIn('none:dine_in', combos)
 
     def test_order_type_select_uses_the_model_choices(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         body = self.client.get(
             reverse('inventory:packaging_rule_create')
         ).content.decode()
@@ -550,7 +552,7 @@ class CombinationAvailabilityTests(PackagingRuleFormBase):
     def test_taken_combination_is_a_form_error(self):
         product = _product()
         _rule(product, self.profile, size='none', order_type='takeout')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(product, self.profile, size='none', order_type='takeout'),
@@ -567,7 +569,7 @@ class CombinationAvailabilityTests(PackagingRuleFormBase):
             product_id=product.pk, size='none', order_type='takeout',
             profile_id=self.profile.pk, submitted_by=self.cashier,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(product, self.profile, size='none', order_type='takeout'),
@@ -581,7 +583,7 @@ class CombinationAvailabilityTests(PackagingRuleFormBase):
     def test_free_combination_of_a_partly_taken_size_is_allowed(self):
         product = _product()
         _rule(product, self.profile, size='none', order_type='takeout')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(product, self.profile, size='none', order_type='dine_in'),
@@ -594,7 +596,7 @@ class CombinationAvailabilityTests(PackagingRuleFormBase):
         rule = ProductPackagingRule.objects.get(
             product=product, size='none', order_type='takeout',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_edit', args=[rule.pk]),
             _payload(product, self.profile, size='none', order_type='takeout'),
@@ -612,7 +614,7 @@ class CombinationAvailabilityTests(PackagingRuleFormBase):
         product = _product()
         rule = _rule(product, self.profile, size='none', order_type='takeout')
         _rule(product, self.profile, size='none', order_type='dine_in')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_edit', args=[rule.pk]),
             _payload(product, self.profile, size='none', order_type='dine_in'),
@@ -632,7 +634,7 @@ class CombinationAvailabilityTests(PackagingRuleFormBase):
             'inventory:packaging_rule_submission_edit_approve',
             args=[submission.pk],
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         get_response = self.client.get(url)
         self.assertEqual(get_response.status_code, 200)
         combos = get_response.context['form'].size_data[str(product.pk)]['combos']
@@ -656,7 +658,7 @@ class ServerSideDuplicateTests(PackagingRuleFormBase):
     def test_duplicate_active_combination_is_refused(self):
         product = _product()
         _rule(product, self.profile)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(product, self.profile),
@@ -676,7 +678,7 @@ class ServerSideDuplicateTests(PackagingRuleFormBase):
             product_id=product.pk, size='none', order_type='takeout',
             profile_id=self.profile.pk, submitted_by=self.cashier,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(product, self.profile, size='none', order_type='takeout'),
@@ -689,7 +691,7 @@ class ServerSideDuplicateTests(PackagingRuleFormBase):
     def test_other_combination_of_same_product_is_allowed(self):
         product = _product()
         _rule(product, self.profile, size='none', order_type='takeout')
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_rule_create'),
             _payload(product, self.profile, size='small', order_type='takeout'),
@@ -701,7 +703,7 @@ class ServerSideDuplicateTests(PackagingRuleFormBase):
 
     def test_cashier_submission_still_needs_approval(self):
         product = _product()
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_rule_create'), _payload(product, self.profile),
         )

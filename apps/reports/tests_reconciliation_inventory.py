@@ -30,6 +30,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.inventory.models import IngredientMovementLog, InventoryItem
 from apps.reports.views import _reconcile_item
 
@@ -41,7 +42,7 @@ ZERO = Decimal("0.000")
 
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -93,7 +94,7 @@ class ReconciliationTestBase(TestCase):
     def setUp(self):
         self.admin = _user('rec_admin')
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _page(self):
         resp = self.client.get(REC_URL)
@@ -111,12 +112,12 @@ class ReconciliationAccessTests(ReconciliationTestBase):
         self.assertIn('/login', resp.url)
 
         cashier = _user('rec_cashier', role='cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         resp = self.client.get(REC_URL)
         self.assertEqual(resp.status_code, 302)
         self.assertNotEqual(resp.url, REC_URL)
 
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.assertEqual(self._page().status_code, 200)
 
         # Export is equally protected.
@@ -125,9 +126,9 @@ class ReconciliationAccessTests(ReconciliationTestBase):
         self.assertEqual(resp.status_code, 302)
         self.assertIn('/login', resp.url)
         cashier = _user('rec_cashier2', role='cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         self.assertEqual(self.client.get(EXPORT_URL).status_code, 302)
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.assertEqual(self.client.get(EXPORT_URL).status_code, 200)
 
 
@@ -378,7 +379,7 @@ class ReconciliationInvalidDataTests(TestCase):
     def setUp(self):
         self.admin = _user('rec_invalid_admin')
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _unsaved(self, item, mtype, on_delta, res_delta, on_before,
                  res_before, on_after=None, res_after=None, reason='',

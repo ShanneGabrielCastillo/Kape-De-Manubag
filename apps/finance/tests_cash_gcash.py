@@ -16,6 +16,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.models import DailyFinance
 from apps.finance.views import _get_cash_sales_for_date, _get_gcash_sales_for_date
 from apps.orders.models import Order
@@ -26,7 +27,7 @@ TODAY = timezone.localdate()
 
 
 def _user(username, role='cashier'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -125,7 +126,7 @@ class FinanceCOHTest(TestCase):
     def setUp(self):
         self.user = _user('cashier')
         self.client = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier'))
 
     def test_gcash_payments_field_removed(self):
         names = {f.name for f in DailyFinance._meta.get_fields()}

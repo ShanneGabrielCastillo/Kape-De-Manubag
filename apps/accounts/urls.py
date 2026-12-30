@@ -1,5 +1,5 @@
 from django.urls import path
-from . import mfa_views, session_views, views
+from . import email_otp_views, mfa_views, session_views, views
 
 app_name = 'accounts'
 
@@ -7,6 +7,13 @@ urlpatterns = [
     path('login/', views.login_view, name='login'),
     path('register/', views.register_view, name='register'),
     path('logout/', views.logout_view, name='logout'),
+    # ── Email OTP (mandatory login verification) ─────────────────────────────
+    path('email-otp/verify/', email_otp_views.email_otp_verify,
+         name='email_otp_verify'),
+    path('email-otp/resend/', email_otp_views.email_otp_resend,
+         name='email_otp_resend'),
+    path('email-otp/cancel/', email_otp_views.email_otp_cancel,
+         name='email_otp_cancel'),
     path('profile/', views.profile_view, name='profile'),
     # ── Staff session status / explicit continuation ─────────────────────────
     path('session/status/', session_views.staff_session_status,

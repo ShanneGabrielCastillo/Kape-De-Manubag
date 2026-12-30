@@ -18,6 +18,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderItem
 from apps.orders.views import _gcash_submission_unavailable_reason
@@ -37,8 +38,9 @@ class PosPayloadValidationTests(TestCase):
     def setUp(self):
         self.cashier = CustomUser.objects.create_user(
             username='pos_payload_cashier', password=PASSWORD, role='cashier',
+            email=unique_email(),
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.category = Category.objects.create(
             name='Drinks', slug='drinks-pos-payload',
         )

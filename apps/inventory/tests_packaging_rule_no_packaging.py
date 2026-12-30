@@ -20,6 +20,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     PackagingProfile,
     PackagingRuleSubmission,
@@ -42,6 +43,7 @@ def _uid():
 def _user(role='cashier'):
     return User.objects.create_user(
         username=f'toggle_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -208,7 +210,7 @@ class AddFormStructureTests(ToggleBase):
     """The Add form renders the new toggle and starts OFF."""
 
     def _body(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         return self.client.get(self._create_url()).content.decode()
 
     def test_use_packaging_profile_toggle_has_correct_id_and_name(self):
@@ -247,7 +249,7 @@ class EditFormStructureTests(ToggleBase):
     """Existing rules render the toggle state that matches their outcome."""
 
     def _body(self, rule):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         return self.client.get(self._edit_url(rule)).content.decode()
 
     def test_profile_rule_starts_with_toggle_on(self):
@@ -265,7 +267,7 @@ class EditApproveFormStructureTests(ToggleBase):
     """The Owner/Admin review page renders the proposed toggle state."""
 
     def _body(self, submission):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         return self.client.get(
             self._edit_approve_url(submission)
         ).content.decode()
@@ -287,7 +289,7 @@ class CashierEditFormStructureTests(ToggleBase):
     """The Cashier proposal edit page uses the same toggle behavior."""
 
     def _body(self, submission):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         return self.client.get(self._submission_url(submission)).content.decode()
 
     def test_profile_proposal_starts_with_toggle_on(self):
@@ -309,7 +311,7 @@ class ProfileRequiredWhenOnTests(ToggleBase):
     """ON requires an approved profile in every form."""
 
     def test_add_form_rejects_on_without_profile(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._create_url(),
             self._base_payload(use_packaging_profile=True, profile_id=''),
@@ -324,7 +326,7 @@ class ProfileRequiredWhenOnTests(ToggleBase):
 
     def test_edit_form_rejects_on_without_profile(self):
         rule = _rule(self.product, self.profile)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_url(rule),
             {
@@ -345,7 +347,7 @@ class ProfileRequiredWhenOnTests(ToggleBase):
 
     def test_edit_approve_rejects_on_without_profile(self):
         submission = self._pending(profile=self.profile)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_approve_url(submission),
             {
@@ -365,7 +367,7 @@ class ProfileRequiredWhenOnTests(ToggleBase):
 
     def test_cashier_edit_rejects_on_without_profile(self):
         submission = self._pending(profile=self.profile)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._submission_url(submission),
             {
@@ -392,7 +394,7 @@ class ValidationErrorToggleStateTests(ToggleBase):
     """A failed POST keeps the submitted toggle and profile visibility."""
 
     def test_add_form_on_error_keeps_toggle_on_and_profile_group_visible(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._create_url(),
             self._base_payload(use_packaging_profile=True, profile_id=''),
@@ -414,7 +416,7 @@ class ValidationErrorToggleStateTests(ToggleBase):
         rule = _rule(self.product, self.profile)
         before_updated_at = rule.updated_at
         before_updated_by_id = rule.updated_by_id
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_url(rule),
             self._base_payload(
@@ -436,7 +438,7 @@ class ValidationErrorToggleStateTests(ToggleBase):
     def test_edit_approve_on_error_keeps_toggle_on_and_profile_group_visible(self):
         submission = self._pending(profile=self.profile)
         before_updated_at = submission.updated_at
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_approve_url(submission),
             self._base_payload(
@@ -461,7 +463,7 @@ class ValidationErrorToggleStateTests(ToggleBase):
     def test_cashier_edit_on_error_keeps_toggle_on_and_profile_group_visible(self):
         submission = self._pending(profile=self.profile)
         before_updated_at = submission.updated_at
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._submission_url(submission),
             self._base_payload(
@@ -484,7 +486,7 @@ class ValidationErrorToggleStateTests(ToggleBase):
         )
 
     def test_add_form_off_error_keeps_toggle_off_and_profile_group_hidden(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._create_url(),
             self._base_payload(
@@ -506,7 +508,7 @@ class ValidationErrorToggleStateTests(ToggleBase):
         rule = _rule(self.product, self.profile)
         before_updated_at = rule.updated_at
         before_conflict_updated_at = conflict.updated_at
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_url(rule),
             self._base_payload(
@@ -533,7 +535,7 @@ class ValidationErrorToggleStateTests(ToggleBase):
         rule = _rule(self.product, self.profile)
         before_updated_at = submission.updated_at
         before_rule_updated_at = rule.updated_at
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_approve_url(submission),
             self._base_payload(
@@ -564,7 +566,7 @@ class ValidationErrorToggleStateTests(ToggleBase):
         rule = _rule(self.product, self.profile)
         before_updated_at = submission.updated_at
         before_rule_updated_at = rule.updated_at
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._submission_url(submission),
             self._base_payload(
@@ -597,7 +599,7 @@ class OffMapsToNoPackagingTests(ToggleBase):
     """OFF always saves no packaging and discards any posted profile."""
 
     def test_owner_can_create_rule_with_toggle_off(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._create_url(),
             self._base_payload(use_packaging_profile=False, profile_id=''),
@@ -610,7 +612,7 @@ class OffMapsToNoPackagingTests(ToggleBase):
         self.assertIsNone(rule.profile_id)
 
     def test_owner_create_toggle_off_clears_a_posted_profile(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._create_url(),
             self._base_payload(
@@ -625,7 +627,7 @@ class OffMapsToNoPackagingTests(ToggleBase):
         self.assertIsNone(rule.profile_id)
 
     def test_cashier_can_submit_proposal_with_toggle_off(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._create_url(),
             self._base_payload(use_packaging_profile=False, profile_id=''),
@@ -638,7 +640,7 @@ class OffMapsToNoPackagingTests(ToggleBase):
 
     def test_owner_can_edit_rule_to_no_packaging(self):
         rule = _rule(self.product, self.profile)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_url(rule),
             {
@@ -656,7 +658,7 @@ class OffMapsToNoPackagingTests(ToggleBase):
 
     def test_cashier_can_submit_edit_proposal_to_no_packaging(self):
         rule = _rule(self.product, self.profile)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._edit_url(rule),
             {
@@ -677,7 +679,7 @@ class OffMapsToNoPackagingTests(ToggleBase):
 
     def test_owner_approves_profile_proposal_as_no_packaging(self):
         submission = self._pending(profile=self.profile)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_approve_url(submission),
             {
@@ -701,7 +703,7 @@ class OffMapsToNoPackagingTests(ToggleBase):
 
     def test_cashier_can_edit_pending_proposal_to_no_packaging(self):
         submission = self._pending(profile=self.profile)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._submission_url(submission),
             self._base_payload(
@@ -721,7 +723,7 @@ class OnMapsToProfileTests(ToggleBase):
     """ON saves a profile-based rule with no_packaging=False."""
 
     def test_owner_can_create_rule_with_profile(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._create_url(),
             self._base_payload(
@@ -736,7 +738,7 @@ class OnMapsToProfileTests(ToggleBase):
         self.assertEqual(rule.profile, self.profile)
 
     def test_cashier_can_submit_profile_proposal(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._create_url(),
             self._base_payload(
@@ -751,7 +753,7 @@ class OnMapsToProfileTests(ToggleBase):
 
     def test_owner_can_edit_no_packaging_rule_to_profile(self):
         rule = _no_pack_rule(self.product)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_url(rule),
             {
@@ -769,7 +771,7 @@ class OnMapsToProfileTests(ToggleBase):
 
     def test_owner_approves_no_packaging_proposal_as_profile(self):
         submission = self._pending(no_packaging=True)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.post(
             self._edit_approve_url(submission),
             {
@@ -793,7 +795,7 @@ class OnMapsToProfileTests(ToggleBase):
 
     def test_cashier_can_edit_no_packaging_proposal_to_profile(self):
         submission = self._pending(no_packaging=True)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._submission_url(submission),
             self._base_payload(

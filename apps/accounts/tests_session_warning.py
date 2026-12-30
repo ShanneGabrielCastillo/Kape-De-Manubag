@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from apps.accounts.middleware import LAST_ACTIVITY_KEY
 from apps.accounts.models import CustomUser, StaffMFADevice
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.accounts.session_status import get_session_expiry_status
 from apps.menu.models import Category, Product
 from apps.orders.models import Cart, CartItem, Order
@@ -195,7 +196,7 @@ class CustomerSessionWarningTemplateTests(TestCase):
         self.admin = _user('admin', is_staff=True, is_superuser=True)
 
     def test_authenticated_customer_receives_warning_data(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('menu:index'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'data-session-warning')
@@ -209,7 +210,7 @@ class CustomerSessionWarningTemplateTests(TestCase):
         self.assertEqual(data['warning_seconds'], 120)
 
     def test_customer_cart_and_checkout_pages_receive_warning(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         _seed_cart(self.client)
         for url in (reverse('orders:cart'), reverse('orders:checkout')):
             with self.subTest(url=url):
@@ -218,7 +219,7 @@ class CustomerSessionWarningTemplateTests(TestCase):
                 self.assertContains(response, 'data-session-warning')
 
     def test_staff_receives_staff_warning_not_customer_data(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         for url in (reverse('dashboard:index'), reverse('menu:index')):
             with self.subTest(url=url):
                 response = self.client.get(url)
@@ -259,7 +260,7 @@ class CustomerSessionWarningTemplateTests(TestCase):
             status='awaiting_payment',
             payment_method='cash',
         )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         urls = (
             reverse('orders:payment_waiting', args=[order.tracking_token]),
             reverse('orders:order_tracker', args=[order.tracking_token]),
@@ -288,7 +289,7 @@ class CustomerSessionStatusEndpointTests(TestCase):
         return stored
 
     def test_customer_get_returns_safe_deadline_and_no_store(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         old_activity = self._backdate(300)
         response = self.client.get(self.url, **POLL_HEADERS)
         self.assertEqual(response.status_code, 200)
@@ -308,7 +309,7 @@ class CustomerSessionStatusEndpointTests(TestCase):
         )
 
     def test_status_get_does_not_slide_idle_timeout_even_unmarked(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         old_activity = self._backdate(300)
         response = self.client.get(self.url, **JSON_HEADERS)
         self.assertEqual(response.status_code, 200)
@@ -317,7 +318,7 @@ class CustomerSessionStatusEndpointTests(TestCase):
         )
 
     def test_post_is_rejected(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.post(
             self.url, data='{}', content_type='application/json',
             **JSON_HEADERS,
@@ -331,13 +332,13 @@ class CustomerSessionStatusEndpointTests(TestCase):
         self.assertEqual(response['Cache-Control'], 'no-store')
 
     def test_staff_access_is_rejected(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(self.url, **JSON_HEADERS)
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()['error'], 'forbidden')
 
     def test_expired_session_returns_json_401_and_stays_logged_out(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self._backdate(31 * 60)
         response = self.client.get(self.url, **POLL_HEADERS)
         self.assertEqual(response.status_code, 401)
@@ -345,7 +346,7 @@ class CustomerSessionStatusEndpointTests(TestCase):
         self.assertNotIn('_auth_user_id', self.client.session)
 
     def test_expired_status_check_does_not_revive_session(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self._backdate(31 * 60)
         self.client.get(self.url, **POLL_HEADERS)
         response = self.client.get(self.url, **POLL_HEADERS)
@@ -368,7 +369,7 @@ class CustomerSessionContinueEndpointTests(TestCase):
         return stored
 
     def test_valid_customer_post_updates_activity_and_returns_new_expiry(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         old_activity = self._backdate(600)
         before = time.time()
         response = self.client.post(
@@ -394,7 +395,7 @@ class CustomerSessionContinueEndpointTests(TestCase):
     def test_successful_continuation_renews_database_session_expiry(self):
         from django.contrib.sessions.models import Session
 
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self._backdate(600)
         self.client.post(
             self.url, data='{}', content_type='application/json',
@@ -410,7 +411,7 @@ class CustomerSessionContinueEndpointTests(TestCase):
 
     def test_csrf_is_enforced(self):
         strict = Client(enforce_csrf_checks=True)
-        strict.force_login(self.customer)
+        establish_otp_proof(strict, self.customer)
         rejected = strict.post(
             self.url, data='{}', content_type='application/json',
             **JSON_HEADERS,
@@ -427,7 +428,7 @@ class CustomerSessionContinueEndpointTests(TestCase):
         self.assertEqual(accepted.status_code, 200)
 
     def test_get_is_rejected(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(self.url, **JSON_HEADERS)
         self.assertEqual(response.status_code, 405)
 
@@ -440,7 +441,7 @@ class CustomerSessionContinueEndpointTests(TestCase):
         self.assertEqual(response.json()['error'], 'auth_required')
 
     def test_staff_access_is_rejected(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.post(
             self.url, data='{}', content_type='application/json',
             **JSON_HEADERS,
@@ -449,7 +450,7 @@ class CustomerSessionContinueEndpointTests(TestCase):
         self.assertEqual(response.json()['error'], 'forbidden')
 
     def test_expired_session_cannot_be_revived(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self._backdate(31 * 60)
         response = self.client.post(
             self.url, data='{}', content_type='application/json',
@@ -460,7 +461,7 @@ class CustomerSessionContinueEndpointTests(TestCase):
         self.assertNotIn('_auth_user_id', self.client.session)
 
     def test_duplicate_requests_have_no_unexpected_side_effects(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self._backdate(600)
         first = self.client.post(
             self.url, data='{}', content_type='application/json',
@@ -495,7 +496,7 @@ class SessionWarningRegressionTests(TestCase):
         session.save()
 
     def test_existing_idle_timeout_redirect_is_unchanged_for_staff(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self._backdate(self.client, 31 * 60)
         response = self.client.get(reverse('dashboard:index'))
         self.assertEqual(response.status_code, 302)
@@ -503,7 +504,7 @@ class SessionWarningRegressionTests(TestCase):
         self.assertNotIn('_auth_user_id', self.client.session)
 
     def test_existing_idle_timeout_redirect_is_unchanged_for_customer(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self._backdate(self.client, 31 * 60)
         response = self.client.get(reverse('customers:home'))
         self.assertEqual(response.status_code, 302)
@@ -511,26 +512,25 @@ class SessionWarningRegressionTests(TestCase):
         self.assertNotIn('_auth_user_id', self.client.session)
 
     def test_customer_authorization_is_unchanged(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('dashboard:index'))
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse('menu:index'))
 
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(reverse('customers:home'))
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse('menu:index'))
 
-    def test_staff_mfa_behavior_is_unchanged(self):
+    def test_email_otp_proof_satisfies_mfa_gate_for_staff(self):
         StaffMFADevice.objects.create(
             user=self.admin,
             secret_encrypted='test-secret',
             confirmed_at=timezone.now(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         response = self.client.get(reverse('dashboard:index'))
-        self.assertEqual(response.status_code, 302)
-        self.assertIn(reverse('accounts:mfa_challenge'), response.url)
+        self.assertEqual(response.status_code, 200)
 
     def test_guest_checkout_remains_functional(self):
         _seed_cart(self.client)
@@ -556,7 +556,7 @@ class StaffSessionWarningContextTests(TestCase):
     def test_cashier_admin_and_owner_receive_staff_warning_context(self):
         for user in (self.cashier, self.admin, self.owner):
             with self.subTest(role=user.role, is_superuser=user.is_superuser):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 response = self.client.get(reverse('dashboard:index'))
                 self.assertEqual(response.status_code, 200)
                 self.assertContains(response, 'data-session-warning')
@@ -573,7 +573,7 @@ class StaffSessionWarningContextTests(TestCase):
                 self.assertNotIn('customer_session_status', context)
 
     def test_staff_pages_show_staff_warning(self):
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         urls = (
             reverse('dashboard:index'),
             reverse('orders:order_list'),
@@ -594,7 +594,7 @@ class StaffSessionWarningContextTests(TestCase):
                 self.assertIn('staff_session_status', _context(response))
 
     def test_kitchen_staff_does_not_receive_staff_warning_context(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(reverse('kitchen:orders'))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'data-session-warning')
@@ -603,7 +603,7 @@ class StaffSessionWarningContextTests(TestCase):
         self.assertNotIn('customer_session_status', context)
 
     def test_customer_does_not_receive_staff_warning_context(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('menu:index'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'data-session-warning')
@@ -645,7 +645,7 @@ class StaffSessionStatusEndpointTests(TestCase):
     def test_authorized_staff_get_safe_deadline_and_no_store(self):
         for user in (self.cashier, self.admin, self.owner):
             with self.subTest(role=user.role, is_superuser=user.is_superuser):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 self._backdate(300)
                 response = self.client.get(self.url, **POLL_HEADERS)
                 self.assertEqual(response.status_code, 200)
@@ -662,7 +662,7 @@ class StaffSessionStatusEndpointTests(TestCase):
                 )
 
     def test_status_get_does_not_slide_idle_timeout_even_unmarked(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         old_activity = self._backdate(300)
         response = self.client.get(self.url, **JSON_HEADERS)
         self.assertEqual(response.status_code, 200)
@@ -671,7 +671,7 @@ class StaffSessionStatusEndpointTests(TestCase):
         )
 
     def test_post_is_rejected(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self.url, data='{}', content_type='application/json',
             **JSON_HEADERS,
@@ -687,19 +687,19 @@ class StaffSessionStatusEndpointTests(TestCase):
     def test_kitchen_customer_and_deactivated_staff_are_rejected(self):
         for user in (self.kitchen, self.customer):
             with self.subTest(role=user.role):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 response = self.client.get(self.url, **JSON_HEADERS)
                 self.assertEqual(response.status_code, 403)
                 self.assertEqual(response.json()['error'], 'forbidden')
 
         inactive = _user('cashier', is_active=False)
-        self.client.force_login(inactive)
+        establish_otp_proof(self.client, inactive)
         response = self.client.get(self.url, **JSON_HEADERS)
         self.assertEqual(response.status_code, 401)
         self.assertNotIn('_auth_user_id', self.client.session)
 
     def test_expired_session_returns_json_401_and_stays_logged_out(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self._backdate(31 * 60)
         response = self.client.get(self.url, **POLL_HEADERS)
         self.assertEqual(response.status_code, 401)
@@ -707,7 +707,7 @@ class StaffSessionStatusEndpointTests(TestCase):
         self.assertNotIn('_auth_user_id', self.client.session)
 
     def test_expired_status_check_does_not_revive_session(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self._backdate(31 * 60)
         self.client.get(self.url, **POLL_HEADERS)
         response = self.client.get(self.url, **POLL_HEADERS)
@@ -727,7 +727,7 @@ class StaffSessionStatusEndpointTests(TestCase):
         # stored activity timestamp (the status path never slides the timer).
         for user in (self.customer, self.kitchen):
             with self.subTest(role=user.role):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 old_activity = self._backdate(300)
                 response = self.client.get(self.url)
                 self.assertEqual(response.status_code, 302)
@@ -756,7 +756,7 @@ class StaffSessionContinueEndpointTests(TestCase):
     def test_authorized_staff_post_updates_activity_and_returns_new_expiry(self):
         for user in (self.cashier, self.admin, self.owner):
             with self.subTest(role=user.role, is_superuser=user.is_superuser):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 old_activity = self._backdate(600)
                 before = time.time()
                 response = self.client.post(
@@ -787,7 +787,7 @@ class StaffSessionContinueEndpointTests(TestCase):
     def test_successful_continuation_renews_database_session_expiry(self):
         from django.contrib.sessions.models import Session
 
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self._backdate(600)
         self.client.post(
             self.url, data='{}', content_type='application/json',
@@ -803,7 +803,7 @@ class StaffSessionContinueEndpointTests(TestCase):
 
     def test_csrf_is_enforced(self):
         strict = Client(enforce_csrf_checks=True)
-        strict.force_login(self.cashier)
+        establish_otp_proof(strict, self.cashier)
         rejected = strict.post(
             self.url, data='{}', content_type='application/json',
             **JSON_HEADERS,
@@ -820,7 +820,7 @@ class StaffSessionContinueEndpointTests(TestCase):
         self.assertEqual(accepted.status_code, 200)
 
     def test_get_is_rejected(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(self.url, **JSON_HEADERS)
         self.assertEqual(response.status_code, 405)
 
@@ -835,7 +835,7 @@ class StaffSessionContinueEndpointTests(TestCase):
     def test_kitchen_and_customer_are_rejected(self):
         for user in (self.kitchen, self.customer):
             with self.subTest(role=user.role):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 response = self.client.post(
                     self.url, data='{}', content_type='application/json',
                     **JSON_HEADERS,
@@ -845,7 +845,7 @@ class StaffSessionContinueEndpointTests(TestCase):
 
     def test_deactivated_staff_cannot_continue_session(self):
         inactive = _user('cashier', is_active=False)
-        self.client.force_login(inactive)
+        establish_otp_proof(self.client, inactive)
         response = self.client.post(
             self.url, data='{}', content_type='application/json',
             **JSON_HEADERS,
@@ -854,7 +854,7 @@ class StaffSessionContinueEndpointTests(TestCase):
         self.assertNotIn('_auth_user_id', self.client.session)
 
     def test_expired_session_cannot_be_revived(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self._backdate(31 * 60)
         response = self.client.post(
             self.url, data='{}', content_type='application/json',
@@ -864,35 +864,31 @@ class StaffSessionContinueEndpointTests(TestCase):
         self.assertEqual(response.json()['error'], 'session_expired')
         self.assertNotIn('_auth_user_id', self.client.session)
 
-    def test_staff_mfa_remains_enforced_on_session_endpoints(self):
+    def test_email_otp_proof_satisfies_mfa_for_staff_session_endpoints(self):
         StaffMFADevice.objects.create(
             user=self.cashier,
             secret_encrypted='test-secret',
             confirmed_at=timezone.now(),
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         status_response = self.client.get(
             reverse('accounts:staff_session_status'), **JSON_HEADERS,
         )
-        self.assertEqual(status_response.status_code, 403)
-        self.assertEqual(status_response.json()['error'], 'mfa_required')
-        self.assertIn(
-            reverse('accounts:mfa_challenge'),
-            status_response.json()['redirect'],
-        )
+        self.assertEqual(status_response.status_code, 200)
+        self.assertNotIn('mfa_required', status_response.json())
         continue_response = self.client.post(
             self.url, data='{}', content_type='application/json',
             **JSON_HEADERS,
         )
-        self.assertEqual(continue_response.status_code, 403)
-        self.assertEqual(continue_response.json()['error'], 'mfa_required')
+        self.assertEqual(continue_response.status_code, 200)
+        self.assertNotIn('mfa_required', continue_response.json())
 
     def test_customer_authorization_remains_unchanged(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         self.assertEqual(
             self.client.get(reverse('dashboard:index')).status_code, 302,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.assertEqual(
             self.client.get(reverse('customers:home')).status_code, 302,
         )
@@ -910,7 +906,7 @@ class StaffSessionContinueEndpointTests(TestCase):
         # slide it; the continuation view must not update it either.
         for user in (self.customer, self.kitchen):
             with self.subTest(role=user.role):
-                self.client.force_login(user)
+                establish_otp_proof(self.client, user)
                 old_activity = self._backdate(5)
                 response = self.client.post(self.url)
                 self.assertEqual(response.status_code, 302)

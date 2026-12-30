@@ -19,6 +19,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.models import DailyFinance
 from apps.finance.services import (
     fill_missing_finance_records,
@@ -34,7 +35,7 @@ TWO_DAYS_AGO = TODAY - datetime.timedelta(days=2)
 
 
 def _user(username='cashier', role='cashier'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -133,7 +134,7 @@ class AutoFillTest(TestCase):
     def setUp(self):
         self.user = _user()
         self.client = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier'))
 
     def test_autofill_uses_null_inputs(self):
         _finance(TWO_DAYS_AGO, retained_coins=Decimal('40.00'))
@@ -183,7 +184,7 @@ class VerificationDisplayTest(TestCase):
     def setUp(self):
         self.user = _user()
         self.client = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier'))
 
     def test_auto_record_with_known_previous_retained_shows_pending(self):
         _finance(TWO_DAYS_AGO, retained_coins=Decimal('80.00'))
@@ -263,7 +264,7 @@ class UnverifiedCarryOverTest(TestCase):
     def setUp(self):
         self.user = _user()
         self.client = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier'))
 
     def test_index_shows_unverified_banner(self):
         _finance(YESTERDAY, previous_retained_coins=Decimal('0.00'),
@@ -412,7 +413,7 @@ class MismatchWarningTest(TestCase):
     def setUp(self):
         self.user = _user()
         self.client = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier'))
 
     def test_mismatch_detected(self):
         _finance(YESTERDAY, retained_coins=Decimal('80.00'))
@@ -498,7 +499,7 @@ class NewRecordMismatchTest(TestCase):
     def setUp(self):
         self.user = _user()
         self.client = Client()
-        self.client.login(username='cashier', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='cashier'))
 
     def test_service_new_record_after_verified_prior_has_no_mismatch(self):
         _finance(YESTERDAY, retained_coins=Decimal('80.00'))

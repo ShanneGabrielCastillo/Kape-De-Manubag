@@ -18,6 +18,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.forms import PackagingProfileForm
 from apps.inventory.models import (
     InventoryItem,
@@ -40,6 +41,7 @@ def _uid():
 def _user(role='admin'):
     return User.objects.create_user(
         username=f'ppux_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -92,7 +94,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
         self.pkg = _packaging()
 
     def test_first_revision_of_new_name_is_one(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         name = f'New Auto Profile {_uid()}'
         response = self.client.post(
             reverse('inventory:packaging_profile_create'),
@@ -109,7 +111,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
         name = f'Existing Sequence {_uid()}'
         _profile(name, 1)
         _profile(name, 2, status=PackagingProfile.STATUS_PENDING)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             reverse('inventory:packaging_profile_create'),
             _create_payload(name, self.pkg, revision=1),
@@ -126,7 +128,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
         _profile(name_a, 1)
         _profile(name_a, 2)
         _profile(name_b, 1)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('inventory:packaging_profile_create')
 
         self.client.post(url, _create_payload(name_a, self.pkg))
@@ -142,7 +144,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
         _profile(name, 1, status=PackagingProfile.STATUS_RETIRED)
         _profile(name, 2, status=PackagingProfile.STATUS_RETIRED)
         self.assertEqual(next_packaging_profile_revision(name), 3)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_profile_create'),
             _create_payload(name, self.pkg),
@@ -164,7 +166,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
         _profile(new_name, 1)
         _profile(new_name, 2)
 
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         data = {'name': new_name}
         data.update(_formset(
             [{'id': line.pk, 'inventory_item': self.pkg.pk, 'quantity': '1.000'}],
@@ -190,7 +192,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
         self.assertEqual(saved.revision, 4)
 
     def test_backend_ignores_posted_revision_and_prevents_duplicates(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         name = f'Tampered Revision {_uid()}'
         _profile(name, 1)
         response = self.client.post(
@@ -214,7 +216,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
 
     def test_repeated_stale_submissions_do_not_create_duplicates(self):
         name = f'Stale Submit {_uid()}'
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         url = reverse('inventory:packaging_profile_create')
         # Both requests post the same stale revision; the server recalculates.
         self.client.post(url, _create_payload(name, self.pkg, revision=1))
@@ -227,7 +229,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
         self.assertEqual(revisions, [1, 2])
 
     def test_revision_field_absent_from_create_form(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(reverse('inventory:packaging_profile_create'))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'Revision Number')
@@ -238,7 +240,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
 
     def test_revision_field_absent_from_edit_form(self):
         profile = _profile(f'No Revision Field {_uid()}', 1)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(
             reverse('inventory:packaging_profile_edit', args=[profile.pk]),
         )
@@ -252,7 +254,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
             f'Retired List {_uid()}', 1,
             status=PackagingProfile.STATUS_RETIRED,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(reverse('inventory:packaging_profile_list'))
         listed = list(response.context['profiles'])
         self.assertIn(active, listed)
@@ -265,7 +267,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
             f'Retired Filter {_uid()}', 1,
             status=PackagingProfile.STATUS_RETIRED,
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         response = self.client.get(
             reverse('inventory:packaging_profile_list'), {'status': 'retired'},
         )
@@ -280,7 +282,7 @@ class PackagingProfileAutoRevisionTests(TestCase):
         _profile(name, 2, status=PackagingProfile.STATUS_RETIRED)
         self.assertEqual(next_packaging_profile_revision(name), 3)
         self.assertEqual(next_packaging_profile_revision(name.upper()), 3)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(
             reverse('inventory:packaging_profile_create'),
             _create_payload(name, self.pkg),
@@ -294,7 +296,7 @@ class PackagingProfileSearchableItemTests(TestCase):
 
     def setUp(self):
         self.owner = _user('admin')
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         self.pkg = _packaging(name=f'Searchable Cup {_uid()}')
 
     def test_item_dropdown_uses_existing_searchable_select(self):
@@ -432,7 +434,7 @@ class PackagingProfileDetailHistoryTests(TestCase):
             approved_by=self.owner, approved_at=first_at,
             name=f'Other Profile {_uid()}',
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[current.pk]),
@@ -464,7 +466,7 @@ class PackagingProfileDetailHistoryTests(TestCase):
             1, PackagingProfile.STATUS_APPROVED,
             approved_by=self.owner, approved_at=timezone.now(),
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[current.pk]),
@@ -482,7 +484,7 @@ class PackagingProfileDetailHistoryTests(TestCase):
         pending = self._profile(
             2, PackagingProfile.STATUS_PENDING, name=self.name.upper(),
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[current.pk]),
@@ -502,7 +504,7 @@ class PackagingProfileDetailHistoryTests(TestCase):
             2, PackagingProfile.STATUS_APPROVED,
             approved_by=self.owner, approved_at=timezone.now(),
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[retired.pk]),
@@ -525,7 +527,7 @@ class PackagingProfileDetailHistoryTests(TestCase):
             approved_by=self.owner, approved_at=approved_at,
             note='Historical note that must stay hidden',
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[profile.pk]),
@@ -551,7 +553,7 @@ class PackagingProfileDetailHistoryTests(TestCase):
             1, PackagingProfile.STATUS_RETIRED,
             approved_by=self.owner, approved_at=timezone.now(),
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[retired.pk]),
@@ -568,7 +570,7 @@ class PackagingProfileDetailHistoryTests(TestCase):
 
     def test_kitchen_staff_cannot_open_packaging_profile_detail(self):
         profile = self._profile(1, PackagingProfile.STATUS_PENDING)
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(
             reverse('inventory:packaging_profile_detail', args=[profile.pk]),
         )
@@ -610,7 +612,7 @@ class PackagingProfileRevisionDirectFormTests(TestCase):
         )
 
     def test_get_opens_revision_form_not_confirmation_page(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(self._url())
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(
@@ -629,7 +631,7 @@ class PackagingProfileRevisionDirectFormTests(TestCase):
         self.assertContains(response, 'items-TOTAL_FORMS')
 
     def test_get_prefills_items_and_quantities_without_creating_record(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         before_profiles = PackagingProfile.objects.count()
         before_items = PackagingProfileItem.objects.count()
 
@@ -657,7 +659,7 @@ class PackagingProfileRevisionDirectFormTests(TestCase):
         self.assertEqual(self.profile.status, PackagingProfile.STATUS_APPROVED)
 
     def test_cashier_form_submit_creates_pending_revision_with_edited_rows(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         data = _formset([
             {'inventory_item': self.pkg.pk, 'quantity': '3.000'},
             {'inventory_item': self.pkg3.pk, 'quantity': '0.500'},
@@ -691,7 +693,7 @@ class PackagingProfileRevisionDirectFormTests(TestCase):
         )
 
     def test_owner_form_submit_creates_approved_revision_and_retires_old(self):
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         data = _formset([
             {'inventory_item': self.pkg.pk, 'quantity': '4.000'},
         ])
@@ -711,7 +713,7 @@ class PackagingProfileRevisionDirectFormTests(TestCase):
         self.assertEqual(self.profile.status, PackagingProfile.STATUS_RETIRED)
 
     def test_empty_form_submit_is_rejected(self):
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         before = PackagingProfile.objects.count()
         data = _formset([])
         response = self.client.post(self._url(), data)
@@ -722,7 +724,7 @@ class PackagingProfileRevisionDirectFormTests(TestCase):
         )
 
     def test_kitchen_cannot_open_or_submit_revision_form(self):
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(self._url())
         self.assertEqual(response.status_code, 302)
         response = self.client.post(self._url(), _formset([

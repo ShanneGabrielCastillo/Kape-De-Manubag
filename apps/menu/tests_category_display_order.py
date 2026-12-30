@@ -10,6 +10,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.forms import CategoryForm
 from apps.menu.models import Category, Product
 from apps.menu.services import renumber_categories
@@ -19,7 +20,8 @@ User = get_user_model()
 
 def _admin():
     return User.objects.create_user(
-        username='cat_order_admin', password='pass123', role='admin')
+        username='cat_order_admin', password='pass123', role='admin',
+        email=unique_email())
 
 
 def _payload(name, **overrides):
@@ -52,7 +54,7 @@ def _orders():
 class CategoryCreateOrderTests(TestCase):
     def setUp(self):
         self.admin = _admin()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _create(self, name):
         response = self.client.post(
@@ -118,7 +120,7 @@ class CategoryCreateOrderTests(TestCase):
 class CategoryDeleteOrderTests(TestCase):
     def setUp(self):
         self.admin = _admin()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _delete(self, category):
         return self.client.post(
@@ -185,7 +187,7 @@ class CategoryDeleteOrderTests(TestCase):
 class CategoryEditOrderTests(TestCase):
     def setUp(self):
         self.admin = _admin()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_editing_details_keeps_position(self):
         _make('A', 1)
@@ -265,7 +267,8 @@ from apps.menu.services import assign_next_category_order
 def _superuser(username='cat_order_root'):
     """Superuser required for Django admin site views."""
     return User.objects.create_superuser(
-        username=username, password='pass123', role='admin')
+        username=username, password='pass123', role='admin',
+        email=unique_email())
 
 
 class CategoryServiceLockFalseTests(TestCase):
@@ -429,7 +432,7 @@ class CategoryAdminDeleteModelTests(TestCase):
 
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.site = AdminSite()
         self.model_admin = CategoryAdmin(Category, self.site)
         self.request = _make_admin_request(self.root)
@@ -491,7 +494,7 @@ class CategoryAdminDeleteViewTests(TestCase):
 
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
 
     def _delete_url(self, pk):
         return reverse('admin:menu_category_delete', args=[pk])
@@ -564,7 +567,7 @@ class CategoryAdminDeleteRaceTests(TestCase):
 
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
 
     def _delete_url(self, pk):
         return reverse('admin:menu_category_delete', args=[pk])
@@ -660,7 +663,7 @@ class CategoryAdminDeleteQuerysetTests(TestCase):
 
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.site = AdminSite()
         self.model_admin = CategoryAdmin(Category, self.site)
         self.request = _make_admin_request(self.root)
@@ -859,7 +862,7 @@ class CategoryZeroOrderNormalizationTests(TestCase):
         first = Category.objects.order_by('pk').first()
 
         # Deleting through the guarded view renumbers from 1 with no zeros.
-        self.client.force_login(_admin())
+        establish_otp_proof(self.client, _admin())
         response = self.client.post(
             reverse('menu:category_delete', args=[first.pk]))
         self.assertEqual(response.status_code, 200)
@@ -878,7 +881,7 @@ class CategoryFormDisplaySettingsRemovedTests(TestCase):
 
     def setUp(self):
         self.admin = _admin()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_create_page_has_no_display_settings_section(self):
         response = self.client.get(reverse('menu:category_create'))

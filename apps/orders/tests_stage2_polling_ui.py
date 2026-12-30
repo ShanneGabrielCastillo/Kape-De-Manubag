@@ -16,6 +16,7 @@ from django.contrib.auth import get_user_model
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.accounts.polling import is_poll_request
 from apps.orders.models import Order, OrderItem
 from apps.orders.views import api_awaiting_payment_count
@@ -29,6 +30,7 @@ POLL = {'HTTP_X_KDM_POLL': '1'}
 def _user(role, username):
     return get_user_model().objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -61,7 +63,7 @@ class StaffPollingPageTests(TestCase):
 
     def setUp(self):
         self.admin = _user('admin', 'stage2_admin')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_order_list_uses_polling_feed_not_sse(self):
         html = self.client.get(reverse('orders:order_list')).content.decode()
@@ -124,7 +126,7 @@ class ForcedResyncRecoveryPageTests(TestCase):
     """
 
     def setUp(self):
-        self.client.force_login(_user('admin', 'stage2_resync_admin'))
+        establish_otp_proof(self.client, _user('admin', 'stage2_resync_admin'))
 
     def _html(self, url):
         return self.client.get(url).content.decode()
@@ -198,7 +200,7 @@ class KitchenPollingPageTests(TestCase):
 
     def setUp(self):
         self.kitchen = _user('kitchen_staff', 'stage2_kitchen')
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
 
     def test_board_polls_json_not_sse(self):
         html = self.client.get(reverse('kitchen:orders')).content.decode()
@@ -220,7 +222,7 @@ class KitchenOrdersApiTests(TestCase):
         _item(preparing)
         ready = _order(status='ready', token='stage2-api-2')
 
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, 200)
@@ -239,7 +241,7 @@ class KitchenOrdersApiTests(TestCase):
 
     def test_completed_orders_are_not_on_the_board(self):
         _order(status='completed', token='stage2-api-3')
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
 
         data = self.client.get(self.url).json()
 
@@ -256,7 +258,7 @@ class KitchenOrdersApiTests(TestCase):
 
     def test_marked_poll_wrong_role_gets_json_403(self):
         cashier = _user('cashier', 'stage2_api_cashier')
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
 
         response = self.client.get(self.url, **POLL)
 
@@ -268,7 +270,7 @@ class KitchenOrdersApiTests(TestCase):
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 302)
 
-        self.client.force_login(_user('cashier', 'stage2_api_cashier_2'))
+        establish_otp_proof(self.client, _user('cashier', 'stage2_api_cashier_2'))
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 302)
 
@@ -293,7 +295,7 @@ class AwaitingPaymentCountEndpointTests(TestCase):
     def setUp(self):
         self.admin = _user('admin', 'stage2_badge_admin')
         self.kitchen = _user('kitchen_staff', 'stage2_badge_kitchen')
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def _get(self):
         return self.client.get(reverse('orders:api_awaiting_count'), **POLL)
@@ -401,7 +403,7 @@ class AwaitingPaymentCountEndpointTests(TestCase):
     def test_kitchen_staff_marked_poll_returns_json_403(self):
         """Kitchen staff marked poll: HTTP 403 JSON (not redirect)."""
         _order(status='awaiting_payment', token='badge-kitchen')
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
 
         response = self._get()
 
@@ -417,7 +419,7 @@ class AwaitingPaymentCountEndpointTests(TestCase):
     def test_kitchen_staff_unmarked_request_redirects_to_menu(self):
         """Kitchen staff browser request: normal access-denied redirect (not JSON)."""
         _order(status='awaiting_payment', token='badge-kitchen-browser')
-        self.client.force_login(self.kitchen)
+        establish_otp_proof(self.client, self.kitchen)
 
         response = self.client.get(reverse('orders:api_awaiting_count'))
 

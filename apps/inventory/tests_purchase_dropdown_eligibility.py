@@ -51,6 +51,7 @@ from decimal import Decimal
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.accounts.models import CustomUser
 from apps.audit.models import AuditLog
 from apps.inventory.models import (
@@ -66,7 +67,8 @@ CREATE_URL = reverse('inventory:purchase_create')
 
 def _user(username='pde_admin', role='admin'):
     return CustomUser.objects.create_user(
-        username=username, password='pde-pass', role=role)
+        username=username, password='pde-pass', role=role,
+        email=unique_email())
 
 
 def _item(name, base_unit='g', item_type='ingredient', is_active=True):
@@ -85,7 +87,7 @@ def _uc(item, purchase_unit='kg', factor=Decimal('1000.0000'), is_active=True):
 
 class PurchaseDropdownEligibilityTests(TestCase):
     def setUp(self):
-        self.client.force_login(_user())
+        establish_otp_proof(self.client, _user())
 
     def _items_data(self):
         response = self.client.get(CREATE_URL)
@@ -226,19 +228,19 @@ class PurchaseUnitManagementAuthTests(TestCase):
     """Only administrators manage purchase-unit configuration."""
 
     def test_admin_can_view_management_list(self):
-        self.client.force_login(_user('pu_admin_view', 'admin'))
+        establish_otp_proof(self.client, _user('pu_admin_view', 'admin'))
         self.assertEqual(self.client.get(UNIT_LIST_URL).status_code, 200)
 
     def test_cashier_cannot_view_management_list(self):
-        self.client.force_login(_user('pu_cashier_view', 'cashier'))
+        establish_otp_proof(self.client, _user('pu_cashier_view', 'cashier'))
         self.assertEqual(self.client.get(UNIT_LIST_URL).status_code, 302)
 
     def test_kitchen_staff_cannot_view_management_list(self):
-        self.client.force_login(_user('pu_kitchen_view', 'kitchen_staff'))
+        establish_otp_proof(self.client, _user('pu_kitchen_view', 'kitchen_staff'))
         self.assertEqual(self.client.get(UNIT_LIST_URL).status_code, 302)
 
     def test_customer_cannot_view_management_list(self):
-        self.client.force_login(_user('pu_customer_view', 'customer'))
+        establish_otp_proof(self.client, _user('pu_customer_view', 'customer'))
         self.assertEqual(self.client.get(UNIT_LIST_URL).status_code, 302)
 
     def test_unauthenticated_redirected_to_login(self):
@@ -248,7 +250,7 @@ class PurchaseUnitManagementAuthTests(TestCase):
     def test_cashier_cannot_create_or_edit_units(self):
         item = _item('Auth Cashier Item')
         existing = _uc(item, 'kg')
-        self.client.force_login(_user('pu_cashier_post', 'cashier'))
+        establish_otp_proof(self.client, _user('pu_cashier_post', 'cashier'))
         self.assertEqual(
             self.client.post(UNIT_CREATE_URL, _unit_payload(item)).status_code,
             302)
@@ -273,7 +275,7 @@ class PurchaseUnitManagementTests(TestCase):
     """Viewing, creating and editing purchase-unit conversions."""
 
     def setUp(self):
-        self.client.force_login(_user('pu_mgmt_admin', 'admin'))
+        establish_otp_proof(self.client, _user('pu_mgmt_admin', 'admin'))
 
     def test_admin_can_view_configured_conversion(self):
         item = _item('Listed Coffee Powder')
@@ -761,7 +763,7 @@ class PurchaseUnitHistoryPreservationTests(TestCase):
     """Deactivation/removal never disturbs recorded purchase history."""
 
     def setUp(self):
-        self.client.force_login(_user('pu_hist_admin', 'admin'))
+        establish_otp_proof(self.client, _user('pu_hist_admin', 'admin'))
         self.item = _item('Historied Beans', 'g')
         self.uc = _uc(self.item, 'kg')
         self.purchase = StockPurchase.objects.create(
@@ -842,7 +844,7 @@ class PurchasePageEmptyStateTests(TestCase):
 
     def test_empty_state_shown_when_no_eligible_items(self):
         _item('Lonely No Conversion Item')  # active, conversionless
-        self.client.force_login(_user('pe_admin_empty', 'admin'))
+        establish_otp_proof(self.client, _user('pe_admin_empty', 'admin'))
         response = self.client.get(CREATE_URL)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'No purchase items available yet.')
@@ -856,7 +858,7 @@ class PurchasePageEmptyStateTests(TestCase):
     def test_empty_state_hidden_when_eligible_items_exist(self):
         item = _item('Eligible For Empty State', 'g')
         _uc(item, 'kg')
-        self.client.force_login(_user('pe_admin_filled', 'admin'))
+        establish_otp_proof(self.client, _user('pe_admin_filled', 'admin'))
         response = self.client.get(CREATE_URL)
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'No purchase items available yet.')
@@ -864,16 +866,16 @@ class PurchasePageEmptyStateTests(TestCase):
 
     def test_cashier_sees_explanation_without_management_link(self):
         _item('Cashier Page Item', 'g')  # active but conversionless
-        self.client.force_login(_user('pe_cashier', 'cashier'))
+        establish_otp_proof(self.client, _user('pe_cashier', 'cashier'))
         response = self.client.get(CREATE_URL)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'No purchase items available yet.')
         self.assertNotContains(response, UNIT_LIST_URL)
 
     def test_management_navigation_from_empty_state_is_admin_only(self):
-        self.client.force_login(_user('pe_cashier_nav', 'cashier'))
+        establish_otp_proof(self.client, _user('pe_cashier_nav', 'cashier'))
         self.assertEqual(self.client.get(UNIT_LIST_URL).status_code, 302)
-        self.client.force_login(_user('pe_admin_nav', 'admin'))
+        establish_otp_proof(self.client, _user('pe_admin_nav', 'admin'))
         self.assertEqual(self.client.get(UNIT_LIST_URL).status_code, 200)
 
 
@@ -936,7 +938,7 @@ class ConversionIntegrityValidPurchaseTests(TestCase):
     """Scenario 1: a valid, unmodified conversion records correctly end-to-end."""
 
     def setUp(self):
-        self.client.force_login(_user('ci_valid_admin', 'admin'))
+        establish_otp_proof(self.client, _user('ci_valid_admin', 'admin'))
 
     def test_valid_purchase_via_view_records_stock(self):
         item = _item('CI Valid Item', 'g')
@@ -995,7 +997,7 @@ class ConversionIntegrityDeletedBeforePurchaseTests(TestCase):
         # View's resolve_conversion() will fail before the service is called,
         # so the response is a 200 (re-render).
         response = self.client.get(CREATE_URL)  # triggers login check
-        self.client.force_login(_user('ci_del_admin', 'admin'))
+        establish_otp_proof(self.client, _user('ci_del_admin', 'admin'))
         response = self.client.post(CREATE_URL, {
             'purchase_date': '2026-12-11',
             'notes': '',
@@ -1027,7 +1029,7 @@ class ConversionIntegrityDeactivatedBeforePurchaseTests(TestCase):
 
     def test_deactivated_conversion_rejected_via_view(self):
         import uuid
-        self.client.force_login(_user('ci_deact_admin', 'admin'))
+        establish_otp_proof(self.client, _user('ci_deact_admin', 'admin'))
         item = _item('CI Deact Via View', 'g')
         uc = _uc(item, 'kg')
         # Admin deactivates through the management view.
@@ -1215,7 +1217,7 @@ class ConversionIntegrityHistoryTests(TestCase):
     the concurrency changes."""
 
     def setUp(self):
-        self.client.force_login(_user('ci_hist_admin2', 'admin'))
+        establish_otp_proof(self.client, _user('ci_hist_admin2', 'admin'))
         self.item = _item('CI History Block', 'g')
         self.uc = _uc(self.item, 'kg')
         # Create a purchase that snapshots this conversion.

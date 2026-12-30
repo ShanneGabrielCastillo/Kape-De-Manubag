@@ -13,6 +13,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.menu.models import Category, Product
 from apps.orders.models import Cart, CartItem, Order, OrderItem
 from apps.orders.services import create_order_item
@@ -116,7 +117,7 @@ class CheckoutOwnershipTests(TestCase):
 
     def test_authenticated_customer_checkout_assigns_ownership(self):
         customer = _customer()
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         response = _post_checkout(self.client)
         self.assertEqual(response.status_code, 302)
@@ -132,7 +133,7 @@ class CheckoutOwnershipTests(TestCase):
 
     def test_admin_checkout_creates_unowned_order(self):
         admin = _admin()
-        self.client.force_login(admin)
+        establish_otp_proof(self.client, admin)
         _seed_cart(self.client, self.product)
         response = _post_checkout(self.client)
         self.assertEqual(response.status_code, 302)
@@ -141,7 +142,7 @@ class CheckoutOwnershipTests(TestCase):
 
     def test_cashier_checkout_creates_unowned_order(self):
         cashier = _cashier()
-        self.client.force_login(cashier)
+        establish_otp_proof(self.client, cashier)
         _seed_cart(self.client, self.product)
         response = _post_checkout(self.client)
         self.assertEqual(response.status_code, 302)
@@ -150,7 +151,7 @@ class CheckoutOwnershipTests(TestCase):
 
     def test_duplicate_request_token_replay_does_not_change_ownership(self):
         customer = _customer()
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         _seed_cart(self.client, self.product)
         token = 'phase4-duplicate-token-' + _uid()
         first = _post_checkout(self.client, request_token=token)
@@ -170,7 +171,7 @@ class CheckoutOwnershipTests(TestCase):
 
     def test_pos_order_remains_unowned(self):
         admin = _admin()
-        self.client.force_login(admin)
+        establish_otp_proof(self.client, admin)
         response = self.client.post(
             reverse('orders:create_pos_order'),
             data=json.dumps({
@@ -201,7 +202,7 @@ class CheckoutOwnershipTests(TestCase):
         order.customer_name = 'Matching Name'
         order.customer_phone = '09171234567'
         order.save()
-        self.client.force_login(customer)
+        establish_otp_proof(self.client, customer)
         response = self.client.get(reverse('customers:order_list'))
         self.assertNotContains(response, order.order_number)
 
@@ -219,7 +220,7 @@ class CustomerOrderListTests(TestCase):
         mine = _order(self.customer, number='P4-MINE-1')
         _order(self.other, number='P4-OTHER-1')
         _order(None, number='P4-GUEST-1')
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('customers:order_list'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, mine.order_number)
@@ -228,7 +229,7 @@ class CustomerOrderListTests(TestCase):
 
     def test_guest_orders_never_appear_in_customer_history(self):
         order = _order(None, number='P4-GUEST-2')
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('customers:order_list'))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, order.order_number)
@@ -236,7 +237,7 @@ class CustomerOrderListTests(TestCase):
 
     def test_cancelled_orders_are_shown(self):
         order = _order(self.customer, number='P4-CANCEL-1', status='cancelled')
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('customers:order_list'))
         self.assertContains(response, order.order_number)
         self.assertContains(response, 'Cancelled')
@@ -247,7 +248,7 @@ class CustomerOrderListTests(TestCase):
             order_type='delivery', payment_method='gcash',
             is_paid=True, total=Decimal('123.45'),
         )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('customers:order_list'))
         self.assertContains(response, 'P4-FIELDS-1')
         self.assertContains(response, 'Paid')
@@ -265,7 +266,7 @@ class CustomerOrderListTests(TestCase):
             Order.objects.filter(pk=order.pk).update(
                 created_at=now - timedelta(minutes=i)
             )
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         page1 = self.client.get(reverse('customers:order_list'))
         self.assertEqual(len(page1.context['orders']), 10)
         self.assertEqual(page1.context['page_obj'].number, 1)
@@ -285,7 +286,7 @@ class CustomerOrderListTests(TestCase):
         self.assertEqual(final.context['page_obj'].number, 2)
 
     def test_empty_state(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('customers:order_list'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'no orders yet')
@@ -297,13 +298,13 @@ class CustomerOrderListTests(TestCase):
         now = timezone.now()
         Order.objects.filter(pk=older.pk).update(created_at=now - timedelta(days=1))
         Order.objects.filter(pk=newer.pk).update(created_at=now)
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('customers:order_list'))
         orders = list(response.context['orders'])
         self.assertEqual(orders[0].pk, newer.pk)
 
     def test_my_orders_navigation_and_home_action(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('customers:home'))
         self.assertContains(response, reverse('customers:order_list'))
         self.assertContains(response, 'My Orders')
@@ -333,7 +334,7 @@ class CustomerOrderDetailTests(TestCase):
         )
 
     def test_detail_shows_item_and_delivery_snapshots(self):
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(
             reverse('customers:order_detail', args=[self.order.pk])
         )
@@ -354,7 +355,7 @@ class CustomerOrderDetailTests(TestCase):
         )
 
     def test_customer_gets_404_for_another_customers_order(self):
-        self.client.force_login(self.other)
+        establish_otp_proof(self.client, self.other)
         response = self.client.get(
             reverse('customers:order_detail', args=[self.order.pk])
         )
@@ -362,7 +363,7 @@ class CustomerOrderDetailTests(TestCase):
 
     def test_guest_order_detail_is_404_for_customer(self):
         guest = _order(None, number='P4-GUEST-DETAIL')
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(
             reverse('customers:order_detail', args=[guest.pk])
         )
@@ -378,7 +379,7 @@ class CustomerOrderDetailTests(TestCase):
         self.order.gcash_reference = 'REF-SECRET-123'
         self.order.stock_deducted = True
         self.order.save()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(
             reverse('customers:order_detail', args=[self.order.pk])
         )
@@ -402,7 +403,7 @@ class CustomerOrderDetailTests(TestCase):
         self.assertIsNone(self.item.product_id)
         self.assertEqual(self.item.product_name, 'Snapshot Latte')
 
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(
             reverse('customers:order_detail', args=[self.order.pk])
         )
@@ -430,7 +431,7 @@ class CustomerOrderHistoryAccessTests(TestCase):
 
     def test_staff_and_admin_cannot_access_history(self):
         for user in (_admin(), _cashier()):
-            self.client.force_login(user)
+            establish_otp_proof(self.client, user)
             for url in (
                 reverse('customers:order_list'),
                 reverse('customers:order_detail', args=[self.order.pk]),
@@ -441,7 +442,7 @@ class CustomerOrderHistoryAccessTests(TestCase):
 
     def test_deactivated_customer_cannot_access_history(self):
         self.customer.deactivate()
-        self.client.force_login(self.customer)
+        establish_otp_proof(self.client, self.customer)
         response = self.client.get(reverse('customers:order_list'))
         self.assertEqual(response.status_code, 302)
         self.assertTrue(

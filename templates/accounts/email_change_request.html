@@ -4,16 +4,30 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Change Email Address</h1>
-    <p class="page-subtitle">A verification link will be sent to your new address.</p>
+    <p class="page-subtitle">Confirm your current password, then verify a code sent to your current email before a confirmation link is sent to the new address.</p>
   </div>
 </div>
 <div class="card" style="max-width:480px;margin:0 auto">
   <div class="card-body">
     <form method="post">
       {% csrf_token %}
+      {% if form.non_field_errors %}
+      <div style="color:var(--red-accent,#c0392b);font-size:0.86rem;margin-bottom:12px">
+        {{ form.non_field_errors.0 }}
+      </div>
+      {% endif %}
+      {% if form.current_password.errors %}
+      <div style="color:var(--red-accent,#c0392b);font-size:0.86rem;margin-bottom:12px">
+        {{ form.current_password.errors.0 }}
+      </div>
+      {% endif %}
+      <div class="form-group">
+        <label class="form-label" for="{{ form.current_password.id_for_label }}">Current Password</label>
+        {{ form.current_password }}
+      </div>
       {% if form.new_email.errors %}
       <div style="color:var(--red-accent,#c0392b);font-size:0.86rem;margin-bottom:12px">
-        {{ form.new_email.errors }}
+        {{ form.new_email.errors.0 }}
       </div>
       {% endif %}
       <div class="form-group">
@@ -21,7 +35,7 @@
         {{ form.new_email }}
       </div>
       <button type="submit" class="btn btn-primary btn-block" style="margin-top:8px">
-        Send Verification Email
+        Send Verification Code
       </button>
     </form>
     <a href="{% url 'accounts:profile' %}" class="btn btn-outline btn-block" style="margin-top:8px">
@@ -29,9 +43,10 @@
     </a>
   </div>
   <p class="form-hint" style="margin-top:14px;font-size:0.8rem;color:#888;text-align:center;line-height:1.6">
-    Your current email remains unchanged until you click the verification
-    link.&nbsp; The link expires after&nbsp;<strong>24&nbsp;hours</strong>.
-    You can submit up to&nbsp;<strong>3&nbsp;email-change requests per hour</strong>.
+    Your current email remains unchanged until you verify the code sent to
+    it and then click the confirmation link sent to the new address. The link
+    expires after&nbsp;<strong>24&nbsp;hours</strong>. You can submit up to
+    &nbsp;<strong>3&nbsp;email-change requests per hour</strong>.
   </p>
 </div>
 {% endblock %}

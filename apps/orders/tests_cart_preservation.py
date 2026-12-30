@@ -7,6 +7,9 @@ from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import (
+    CapturedEmailTransport, login_with_email_otp, make_user,
+)
 from apps.menu.models import Category, Product
 from apps.orders.cart import (
     GUEST_CART_RECOVERY_KEY, preserve_guest_cart_after_login,
@@ -52,41 +55,59 @@ class GuestCartPreservationTests(TestCase):
         self.assertEqual(items[0].quantity, expected_quantity)
         return cart
 
-    def test_guest_cart_survives_customer_registration(self):
-        old_key, _ = self._guest_cart(quantity=2)
-        response = self.client.post('/accounts/register/', {
-            'username': 'cart_customer',
+    def _register_with_otp(self, username, email, *, preserve_patch=None):
+        data = {
+            'username': username,
             'first_name': 'Cart',
             'last_name': 'Customer',
-            'email': 'cart.customer@example.com',
+            'email': email,
             'password1': PASSWORD,
             'password2': PASSWORD,
-        })
+        }
+        capture = CapturedEmailTransport()
+        with mock.patch(
+            'kape_de_manubag.email_transport.send_email',
+            side_effect=capture,
+        ):
+            response = self.client.post('/accounts/register/', data)
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response.url, '/accounts/email-otp/verify/')
+            self.assertNotIn(SESSION_KEY, self.client.session)
+            if preserve_patch is not None:
+                with preserve_patch:
+                    response = self.client.post(
+                        '/accounts/email-otp/verify/',
+                        {'otp': capture.last_otp},
+                    )
+            else:
+                response = self.client.post(
+                    '/accounts/email-otp/verify/',
+                    {'otp': capture.last_otp},
+                )
+        return response
+
+    def test_guest_cart_survives_customer_registration(self):
+        old_key, _ = self._guest_cart(quantity=2)
+        response = self._register_with_otp(
+            'cart_customer', 'cart.customer@example.com',
+        )
         self.assertRedirects(response, reverse('menu:index'))
         self.assertIn(SESSION_KEY, self.client.session)
         self._assert_cart_for_current_session(old_key, expected_quantity=2)
 
     def test_guest_cart_survives_existing_customer_login(self):
-        customer = CustomUser.objects.create_user(
-            username='cart_login', password=PASSWORD, role='customer',
-        )
+        customer = make_user('cart_login', password=PASSWORD)
         old_key, _ = self._guest_cart(quantity=2)
-        response = self.client.post(reverse('accounts:login'), {
-            'username': customer.username,
-            'password': PASSWORD,
-        })
+        response = login_with_email_otp(
+            self.client, customer, password=PASSWORD,
+        )
         self.assertRedirects(response, reverse('menu:index'))
         self._assert_cart_for_current_session(old_key, expected_quantity=2)
 
     def test_preserved_cart_is_usable_for_checkout(self):
-        customer = CustomUser.objects.create_user(
-            username='cart_checkout', password=PASSWORD, role='customer',
-        )
+        customer = make_user('cart_checkout', password=PASSWORD)
         old_key, _ = self._guest_cart(quantity=2)
-        self.client.post(reverse('accounts:login'), {
-            'username': customer.username,
-            'password': PASSWORD,
-        })
+        login_with_email_otp(self.client, customer, password=PASSWORD)
         cart = self._assert_cart_for_current_session(old_key, expected_quantity=2)
         self.assertEqual(cart.item_count, 2)
 
@@ -192,19 +213,29 @@ class GuestCartPreservationTests(TestCase):
         self.assertEqual(new_cart.cart_items.get().quantity, 1)
 
     def test_login_survives_cart_recovery_failure_and_retries(self):
-        customer = CustomUser.objects.create_user(
-            username='cart_recover_login', password=PASSWORD, role='customer',
-        )
+        customer = make_user('cart_recover_login', password=PASSWORD)
         old_key, old_cart = self._guest_cart(quantity=2)
 
+        capture = CapturedEmailTransport()
         with mock.patch(
-            'apps.accounts.views.preserve_guest_cart_after_login',
-            side_effect=RuntimeError('merge failed'),
+            'kape_de_manubag.email_transport.send_email',
+            side_effect=capture,
         ):
             response = self.client.post(reverse('accounts:login'), {
                 'username': customer.username,
                 'password': PASSWORD,
             })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, '/accounts/email-otp/verify/')
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
+        with mock.patch(
+            'apps.accounts.views.preserve_guest_cart_after_login',
+            side_effect=RuntimeError('merge failed'),
+        ):
+            response = self.client.post(
+                '/accounts/email-otp/verify/', {'otp': capture.last_otp},
+            )
 
         self.assertRedirects(
             response, reverse('menu:index'), fetch_redirect_response=False,
@@ -232,12 +263,15 @@ class GuestCartPreservationTests(TestCase):
             'password1': PASSWORD,
             'password2': PASSWORD,
         }
-
-        with mock.patch(
+        preserve_patch = mock.patch(
             'apps.accounts.views.preserve_guest_cart_after_login',
             side_effect=RuntimeError('merge failed'),
-        ):
-            response = self.client.post('/accounts/register/', data)
+        )
+        response = self._register_with_otp(
+            'cart_recover_register',
+            'cart.recover.register@example.com',
+            preserve_patch=preserve_patch,
+        )
 
         self.assertRedirects(
             response, reverse('menu:index'), fetch_redirect_response=False,
@@ -245,6 +279,7 @@ class GuestCartPreservationTests(TestCase):
         self.assertEqual(
             CustomUser.objects.filter(username='cart_recover_register').count(), 1,
         )
+        self.assertIn(SESSION_KEY, self.client.session)
         self.assertEqual(
             self.client.session[GUEST_CART_RECOVERY_KEY], old_key,
         )

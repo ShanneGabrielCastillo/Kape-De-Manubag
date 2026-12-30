@@ -294,11 +294,20 @@ class PasswordResetRequestForm(forms.Form):
 
 
 class EmailChangeForm(forms.Form):
-    """Syntax-only validation for the email-change request.
+    """Email-change request: current password plus a syntactically valid email.
 
     Availability is checked privately inside the view after the form
-    validates — it is never disclosed to the submitter.
+    validates — it is never disclosed to the submitter. A fresh email OTP is
+    still required before the new-address confirmation link is issued.
     """
+    current_password = forms.CharField(
+        label='Current Password',
+        widget=forms.PasswordInput(attrs={
+            'class': 'form-control',
+            'autocomplete': 'current-password',
+            'placeholder': 'Confirm your current password',
+        }),
+    )
     new_email = forms.EmailField(
         label='New Email Address',
         widget=forms.EmailInput(attrs={
@@ -310,6 +319,12 @@ class EmailChangeForm(forms.Form):
     def __init__(self, user, *args, **kwargs):
         self.user = user
         super().__init__(*args, **kwargs)
+
+    def clean_current_password(self):
+        current = self.cleaned_data.get('current_password') or ''
+        if not self.user.check_password(current):
+            raise forms.ValidationError('Your current password is incorrect.')
+        return current
 
     def clean_new_email(self):
         # Syntax check only via Django's EmailField validator.

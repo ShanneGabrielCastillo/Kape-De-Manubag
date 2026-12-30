@@ -145,6 +145,111 @@ jobs:
         # changed to work around unrelated drift.
         run: python manage.py migrate --noinput
 
+      - name: Verify expected PostgreSQL concurrency classes are collected
+        # Explicit labels prevent a typo or missing class from silently
+        # reducing the suite. Expected counts must match the collected tests.
+        run: |
+          python - <<'PY'
+          import django
+          from django.test.runner import DiscoverRunner
+
+          django.setup()
+
+          groups = {
+              'email_otp': (
+                  ['apps.accounts.tests_email_otp_pg'],
+                  [
+                      'apps.accounts.tests_email_otp_pg.PostgreSQLOTPConcurrencyTests',
+                      'apps.accounts.tests_email_otp_pg.PostgreSQLAccountLifecycleConcurrencyTests',
+                  ],
+                  20,
+              ),
+              'email_change': (
+                  ['apps.accounts.tests_phase6_email_change_pg'],
+                  [
+                      'apps.accounts.tests_phase6_email_change_pg.ConcurrentEmailConfirmationPgTests',
+                  ],
+                  1,
+              ),
+              'customer_cancellation': (
+                  ['apps.customers.tests_phase7_customer_cancellation_pg'],
+                  [
+                      'apps.customers.tests_phase7_customer_cancellation_pg.CustomerCancellationConcurrencyTests',
+                  ],
+                  3,
+              ),
+              'order_polling': (
+                  ['apps.orders.tests_polling_pg'],
+                  [
+                      'apps.orders.tests_polling_pg.BaselineCommitRaceTests',
+                      'apps.orders.tests_polling_pg.LateCommitOverlapTests',
+                  ],
+                  2,
+              ),
+              'registration_throttle': (
+                  ['apps.accounts.tests_customer_auth.PostgresRegistrationThrottleConcurrencyTests'],
+                  [
+                      'apps.accounts.tests_customer_auth.PostgresRegistrationThrottleConcurrencyTests',
+                  ],
+                  2,
+              ),
+              'auth_throttle': (
+                  ['apps.accounts.tests.PostgresAuthThrottleConcurrencyTests'],
+                  [
+                      'apps.accounts.tests.PostgresAuthThrottleConcurrencyTests',
+                  ],
+                  3,
+              ),
+              'messaging': (
+                  [
+                      'apps.messaging.tests.RateLimitConcurrencyTests',
+                      'apps.messaging.tests.ReadPositionConcurrencyTests',
+                      'apps.messaging.tests.StaffRateLimitConcurrencyTests',
+                      'apps.messaging.tests.ConversationLifecycleConcurrencyTests',
+                      'apps.messaging.tests.StaffReplyNotificationConcurrencyTests',
+                  ],
+                  [
+                      'apps.messaging.tests.RateLimitConcurrencyTests',
+                      'apps.messaging.tests.ReadPositionConcurrencyTests',
+                      'apps.messaging.tests.StaffRateLimitConcurrencyTests',
+                      'apps.messaging.tests.ConversationLifecycleConcurrencyTests',
+                      'apps.messaging.tests.StaffReplyNotificationConcurrencyTests',
+                  ],
+                  9,
+              ),
+          }
+
+          def flatten(suite):
+              for item in suite:
+                  if hasattr(item, '__iter__'):
+                      yield from flatten(item)
+                  else:
+                      yield item
+
+          runner = DiscoverRunner(verbosity=0, interactive=False)
+          problems = []
+          for name, (labels, expected_classes, expected_count) in groups.items():
+              suite = runner.build_suite(labels)
+              ids = [test.id() for test in flatten(suite)]
+              classes = sorted({test_id.rsplit('.', 1)[0] for test_id in ids})
+              print(f'{name}: collected={len(ids)} classes={classes}')
+              if sorted(expected_classes) != classes:
+                  problems.append(
+                      f'{name}: classes {classes!r} != '
+                      f'{sorted(expected_classes)!r}'
+                  )
+              if len(ids) != expected_count:
+                  problems.append(
+                      f'{name}: collected {len(ids)} tests, expected '
+                      f'{expected_count}'
+                  )
+          if problems:
+              print('::error::PostgreSQL concurrency collection mismatch')
+              for problem in problems:
+                  print('::error::' + problem)
+              raise SystemExit(1)
+          PY
+
       - name: Run PostgreSQL concurrency suite — run 1 of 3
         shell: bash
         run: |
@@ -182,7 +287,7 @@ jobs:
               echo "::error::$log did not collect exactly 5 tests"
               status=1
             fi
-            if [ "$(grep -c ' \.\.\. ok$' "$log")" -ne 5 ]; then
+            if [ "$(grep -cE '^test[^ ]* \(' "$log")" -ne 5 ]; then
               echo "::error::$log did not report 5 passing tests"
               status=1
             fi
@@ -197,12 +302,190 @@ jobs:
           done
           exit "$status"
 
+      - name: Run Email OTP PostgreSQL concurrency tests
+        id: email_otp
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          python manage.py test apps.accounts.tests_email_otp_pg \
+            --settings=kape_de_manubag.postgres_test_settings \
+            --verbosity=2 --noinput 2>&1 | tee pg-email-otp.log
+
+      - name: Run email-change PostgreSQL concurrency tests
+        id: email_change
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          python manage.py test apps.accounts.tests_phase6_email_change_pg \
+            --settings=kape_de_manubag.postgres_test_settings \
+            --verbosity=2 --noinput 2>&1 | tee pg-email-change.log
+
+      - name: Run customer-cancellation PostgreSQL concurrency tests
+        id: customer_cancellation
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          python manage.py test apps.customers.tests_phase7_customer_cancellation_pg \
+            --settings=kape_de_manubag.postgres_test_settings \
+            --verbosity=2 --noinput 2>&1 | tee pg-customer-cancellation.log
+
+      - name: Run order-polling PostgreSQL tests
+        id: order_polling
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          python manage.py test apps.orders.tests_polling_pg \
+            --settings=kape_de_manubag.postgres_test_settings \
+            --verbosity=2 --noinput 2>&1 | tee pg-order-polling.log
+
+      - name: Run registration-throttle PostgreSQL concurrency tests
+        id: registration_throttle
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          python manage.py test \
+            apps.accounts.tests_customer_auth.PostgresRegistrationThrottleConcurrencyTests \
+            --settings=kape_de_manubag.postgres_test_settings \
+            --verbosity=2 --noinput 2>&1 | tee pg-registration-throttle.log
+
+      - name: Run authentication-throttle PostgreSQL concurrency tests
+        id: auth_throttle
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          python manage.py test \
+            apps.accounts.tests.PostgresAuthThrottleConcurrencyTests \
+            --settings=kape_de_manubag.postgres_test_settings \
+            --verbosity=2 --noinput 2>&1 | tee pg-auth-throttle.log
+
+      - name: Run messaging PostgreSQL concurrency tests
+        id: messaging
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          python manage.py test \
+            apps.messaging.tests.RateLimitConcurrencyTests \
+            apps.messaging.tests.ReadPositionConcurrencyTests \
+            apps.messaging.tests.StaffRateLimitConcurrencyTests \
+            apps.messaging.tests.ConversationLifecycleConcurrencyTests \
+            apps.messaging.tests.StaffReplyNotificationConcurrencyTests \
+            --settings=kape_de_manubag.postgres_test_settings \
+            --verbosity=2 --noinput 2>&1 | tee pg-messaging.log
+
+      - name: Assert every Email OTP PostgreSQL group passed without skips
+        # Always run so every group is inspected even after an earlier failure.
+        # Each group step has its own id; inspect the original step outcome as
+        # well as the log so a failure cannot be masked by if: always().
+        if: always()
+        shell: bash
+        env:
+          EMAIL_OTP_OUTCOME: ${{ steps.email_otp.outcome }}
+          EMAIL_CHANGE_OUTCOME: ${{ steps.email_change.outcome }}
+          CUSTOMER_CANCELLATION_OUTCOME: ${{ steps.customer_cancellation.outcome }}
+          ORDER_POLLING_OUTCOME: ${{ steps.order_polling.outcome }}
+          REGISTRATION_THROTTLE_OUTCOME: ${{ steps.registration_throttle.outcome }}
+          AUTH_THROTTLE_OUTCOME: ${{ steps.auth_throttle.outcome }}
+          MESSAGING_OUTCOME: ${{ steps.messaging.outcome }}
+        run: |
+          status=0
+          report_lines=()
+          assert_group() {
+            local label="$1"
+            local expected="$2"
+            local log="$3"
+            local step_outcome="$4"
+            local result="PASS"
+            local collected passed failed errors skipped
+
+            if [ ! -f "$log" ]; then
+              echo "::error::Missing log for $label: $log"
+              result="FAIL"
+              status=1
+              report_lines+=("$label: expected=$expected collected=missing passed=0 failed=0 errors=0 skipped=0 step_outcome=${step_outcome:-missing} result=$result")
+              return
+            fi
+
+            collected="$(sed -nE 's/^Ran ([0-9]+) tests? in .*/\1/p' "$log" | tail -n 1)"
+            collected="${collected:-missing}"
+            passed="$(grep -cE '^test[^ ]* \(' "$log" || true)"
+            failed="$(grep -cE ' \.\.\. FAIL$' "$log" || true)"
+            errors="$(grep -cE ' \.\.\. ERROR$' "$log" || true)"
+            skipped="$(grep -cE ' \.\.\. skipped( |$)' "$log" || true)"
+
+            if [ "$collected" = "missing" ]; then
+              echo "::error::$label log has no 'Ran N tests' collection line"
+              result="FAIL"
+              status=1
+            elif [ "$collected" -ne "$expected" ]; then
+              echo "::error::$label collected $collected tests, expected $expected"
+              result="FAIL"
+              status=1
+            fi
+            if [ "$passed" -ne "$expected" ]; then
+              echo "::error::$label passed $passed tests, expected $expected"
+              result="FAIL"
+              status=1
+            fi
+            if [ "$failed" -ne 0 ]; then
+              echo "::error::$label reported $failed failed tests"
+              result="FAIL"
+              status=1
+            fi
+            if [ "$errors" -ne 0 ]; then
+              echo "::error::$label reported $errors test errors"
+              result="FAIL"
+              status=1
+            fi
+            if [ "$skipped" -ne 0 ]; then
+              echo "::error::$label skipped $skipped tests"
+              result="FAIL"
+              status=1
+            fi
+            if ! grep -q '^OK$' "$log"; then
+              echo "::error::$label did not finish with an unskipped OK"
+              result="FAIL"
+              status=1
+            fi
+            if grep -qE '^FAILED|^FAIL:|^ERROR:' "$log"; then
+              echo "::error::$label contains failure or error lines"
+              result="FAIL"
+              status=1
+            fi
+            if [ -z "$step_outcome" ] || [ "$step_outcome" != "success" ]; then
+              echo "::error::$label step outcome was '${step_outcome:-missing}', expected 'success'"
+              result="FAIL"
+              status=1
+            fi
+
+            echo "$label: expected=$expected collected=$collected passed=$passed failed=$failed errors=$errors skipped=$skipped step_outcome=${step_outcome:-missing} result=$result"
+            report_lines+=("$label: expected=$expected collected=$collected passed=$passed failed=$failed errors=$errors skipped=$skipped step_outcome=${step_outcome:-missing} result=$result")
+          }
+          assert_group email_otp 20 pg-email-otp.log "$EMAIL_OTP_OUTCOME"
+          assert_group email_change 1 pg-email-change.log "$EMAIL_CHANGE_OUTCOME"
+          assert_group customer_cancellation 3 pg-customer-cancellation.log "$CUSTOMER_CANCELLATION_OUTCOME"
+          assert_group order_polling 2 pg-order-polling.log "$ORDER_POLLING_OUTCOME"
+          assert_group registration_throttle 2 pg-registration-throttle.log "$REGISTRATION_THROTTLE_OUTCOME"
+          assert_group auth_throttle 3 pg-auth-throttle.log "$AUTH_THROTTLE_OUTCOME"
+          assert_group messaging 9 pg-messaging.log "$MESSAGING_OUTCOME"
+          echo "── Email OTP PostgreSQL group summary ──"
+          for line in "${report_lines[@]}"; do
+            echo "$line"
+          done
+          exit "$status"
+
       - name: Upload PostgreSQL run logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: phase12-postgresql-run-logs
-          path: pg-run-*.log
+          path: pg-*.log
           if-no-files-found: warn
           retention-days: 30
 

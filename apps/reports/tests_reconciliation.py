@@ -62,6 +62,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof
 from apps.finance.views import _get_cash_sales_for_date, _get_gcash_sales_for_date
 from apps.menu.models import Category, Product
 from apps.orders.models import Order, OrderItem
@@ -74,7 +75,7 @@ TODAY = timezone.localdate()
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _user(username, role='admin'):
-    u = User.objects.create_user(username=username, password='pass123')
+    u = User.objects.create_user(username=username, password='pass123', email=f'{username}@example.com')
     u.role = role
     u.save()
     return u
@@ -147,7 +148,7 @@ class ReconciliationBase(TestCase):
     def setUp(self):
         self.admin  = _user('admin_reconcile')
         self.client = Client()
-        self.client.login(username='admin_reconcile', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_reconcile'))
 
         coffee = _category('Coffee')
         food   = _category('Food')
@@ -498,7 +499,7 @@ class ThreeOrderKnownValueTest(TestCase):
     def setUp(self):
         self.admin = _user('admin_knownval')
         self.client = Client()
-        self.client.login(username='admin_knownval', password='pass123')
+        establish_otp_proof(self.client, User.objects.get(username='admin_knownval'))
         cat  = Category.objects.create(name='Test', slug='test')
         prod = Product.objects.create(
             category=cat, name='Item', price=Decimal('100.00'), stock_quantity=100,

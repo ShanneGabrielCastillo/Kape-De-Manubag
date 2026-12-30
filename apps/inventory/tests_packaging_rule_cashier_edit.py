@@ -16,6 +16,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.inventory.models import (
     PackagingProfile,
@@ -45,6 +46,7 @@ def _uid():
 def _user(role='cashier'):
     return User.objects.create_user(
         username=f'edit_{role}_{_uid()}', password=_PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
@@ -139,7 +141,7 @@ class CashierSuccessfullyEditsOwnPendingProposalTests(CashierProposalEditBase):
 
     def test_cashier_can_edit_own_pending_proposal(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         get_response = self.client.get(self._url(submission))
         self.assertEqual(get_response.status_code, 200)
@@ -160,7 +162,7 @@ class CashierSuccessfullyEditsOwnPendingProposalTests(CashierProposalEditBase):
         submission = self._pending(profile=self.profile_a)
         submission_pk = submission.pk
         submitted_at = submission.submitted_at
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.post(
             self._url(submission), self._payload(self.profile_b),
@@ -181,7 +183,7 @@ class CashierSuccessfullyEditsOwnPendingProposalTests(CashierProposalEditBase):
 
     def test_cashier_can_change_to_no_packaging_required(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.post(
             self._url(submission), self._payload(None, no_packaging=True),
@@ -195,7 +197,7 @@ class CashierSuccessfullyEditsOwnPendingProposalTests(CashierProposalEditBase):
 
     def test_cashier_can_change_from_no_packaging_to_profile(self):
         submission = self._pending(no_packaging=True)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.post(
             self._url(submission), self._payload(self.profile_b),
@@ -209,7 +211,7 @@ class CashierSuccessfullyEditsOwnPendingProposalTests(CashierProposalEditBase):
 
     def test_product_size_and_order_type_remain_unchanged(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.client.post(self._url(submission), self._payload(self.profile_b))
 
@@ -223,7 +225,7 @@ class CashierSuccessfullyEditsOwnPendingProposalTests(CashierProposalEditBase):
         submission = self._pending(
             profile=self.profile_a, target_rule=rule,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.post(
             self._url(submission), self._payload(self.profile_b),
@@ -250,7 +252,7 @@ class CashierSuccessfullyEditsOwnPendingProposalTests(CashierProposalEditBase):
 
     def test_editing_a_new_proposal_does_not_create_an_active_rule(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.client.post(self._url(submission), self._payload(self.profile_b))
 
@@ -260,10 +262,10 @@ class CashierSuccessfullyEditsOwnPendingProposalTests(CashierProposalEditBase):
 
     def test_owner_review_shows_latest_cashier_edited_values(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         self.client.post(self._url(submission), self._payload(self.profile_b))
 
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         review_url = reverse(
             'inventory:packaging_rule_submission_edit_approve',
             args=[submission.pk],
@@ -298,7 +300,7 @@ class CashierEditAuthorizationTests(CashierProposalEditBase):
         submission = self._pending(
             profile=self.profile_a, submitted_by=self.other_cashier,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.assertEqual(self.client.get(self._url(submission)).status_code, 404)
         response = self.client.post(
@@ -314,7 +316,7 @@ class CashierEditAuthorizationTests(CashierProposalEditBase):
         submission = self._pending(
             profile=self.profile_a, submitted_by=self.owner,
         )
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.assertEqual(self.client.get(self._url(submission)).status_code, 404)
         response = self.client.post(
@@ -326,7 +328,7 @@ class CashierEditAuthorizationTests(CashierProposalEditBase):
 
     def test_owner_cannot_use_cashier_edit_endpoint(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
 
         self.assertEqual(self.client.get(self._url(submission)).status_code, 403)
         response = self.client.post(
@@ -339,7 +341,7 @@ class CashierEditAuthorizationTests(CashierProposalEditBase):
     def test_cashier_cannot_edit_approved_proposal(self):
         submission = self._pending(profile=self.profile_a)
         approve_packaging_rule_submission(submission.pk, self.owner)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.assertEqual(self.client.get(self._url(submission)).status_code, 404)
         response = self.client.post(
@@ -358,7 +360,7 @@ class CashierEditAuthorizationTests(CashierProposalEditBase):
     def test_cashier_cannot_edit_rejected_proposal(self):
         submission = self._pending(profile=self.profile_a)
         reject_packaging_rule_submission(submission.pk, self.owner)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.assertEqual(self.client.get(self._url(submission)).status_code, 404)
         response = self.client.post(
@@ -396,7 +398,7 @@ class CashierEditValidationAndSecurityTests(CashierProposalEditBase):
 
     def test_crafted_post_cannot_change_product_size_or_order_type(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.post(
             self._url(submission),
@@ -420,7 +422,7 @@ class CashierEditValidationAndSecurityTests(CashierProposalEditBase):
 
     def test_unapproved_profile_is_rejected(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         response = self.client.post(
             self._url(submission), self._payload(self.draft_profile),
@@ -436,7 +438,7 @@ class CashierEditValidationAndSecurityTests(CashierProposalEditBase):
 
     def test_use_packaging_profile_mapping_is_enforced(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         # ON without a profile is rejected; the pending proposal is unchanged.
         missing_profile = self.client.post(
@@ -484,7 +486,7 @@ class CashierEditValidationAndSecurityTests(CashierProposalEditBase):
         self.assertEqual(rule.profile, self.profile_a)
 
         # An HTTP save after approval is also refused before any write.
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.post(
             self._url(submission), self._payload(self.profile_b),
         )
@@ -508,7 +510,7 @@ class CashierEditValidationAndSecurityTests(CashierProposalEditBase):
 
     def test_edit_records_audit_history_with_previous_and_latest_values(self):
         submission = self._pending(profile=self.profile_a)
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
 
         self.client.post(self._url(submission), self._payload(self.profile_b))
 
@@ -545,7 +547,7 @@ class CashierEditListUITests(CashierProposalEditBase):
         )
         approve_packaging_rule_submission(own_approved.pk, self.owner)
 
-        self.client.force_login(self.cashier)
+        establish_otp_proof(self.client, self.cashier)
         response = self.client.get(reverse('inventory:packaging_rule_list'))
         body = response.content.decode()
 
@@ -574,7 +576,7 @@ class CashierEditListUITests(CashierProposalEditBase):
             'inventory:packaging_rule_submission_edit_approve',
             args=[submission.pk],
         )
-        self.client.force_login(self.owner)
+        establish_otp_proof(self.client, self.owner)
         body = self.client.get(
             reverse('inventory:packaging_rule_list'),
         ).content.decode()

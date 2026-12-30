@@ -11,10 +11,11 @@ Two properties are critical and easy to regress:
 
 import time
 
-from django.test import RequestFactory, TestCase, override_settings
+from django.test import Client, RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
 from apps.accounts.models import CustomUser, StaffMFADevice
+from apps.accounts.otp_test_support import establish_otp_proof, make_user
 from apps.accounts.polling import is_poll_request, POLLING_PATH_PREFIXES
 
 
@@ -69,10 +70,10 @@ class PollRequestDetectionTests(TestCase):
 class PollAuthenticationJsonTests(TestCase):
 
     def setUp(self):
-        self.admin = CustomUser.objects.create_user(
-            username='poll_http_admin', password='x', role='admin',
+        self.admin = make_user(
+            'poll_http_admin', password='x', role='admin',
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_unauthenticated_marked_poll_returns_json_401(self):
         self.client.logout()
@@ -100,10 +101,8 @@ class PollAuthenticationJsonTests(TestCase):
         self.assertIn('/accounts/login/', response.url)
 
     def test_customer_role_marked_poll_returns_json_403(self):
-        customer = CustomUser.objects.create_user(
-            username='poll_customer', password='x', role='customer',
-        )
-        self.client.force_login(customer)
+        customer = make_user('poll_customer', password='x', role='customer')
+        establish_otp_proof(self.client, customer)
 
         response = self.client.get(BASELINE_URL, **POLL)
 
@@ -111,10 +110,8 @@ class PollAuthenticationJsonTests(TestCase):
         self.assertEqual(response.json()['error'], 'forbidden')
 
     def test_customer_role_unmarked_request_keeps_redirect(self):
-        customer = CustomUser.objects.create_user(
-            username='poll_customer_2', password='x', role='customer',
-        )
-        self.client.force_login(customer)
+        customer = make_user('poll_customer_2', password='x', role='customer')
+        establish_otp_proof(self.client, customer)
 
         response = self.client.get(BASELINE_URL)
 
@@ -124,10 +121,8 @@ class PollAuthenticationJsonTests(TestCase):
 class PollIdleTimeoutTests(TestCase):
 
     def setUp(self):
-        self.admin = CustomUser.objects.create_user(
-            username='poll_idle_admin', password='x', role='admin',
-        )
-        self.client.force_login(self.admin)
+        self.admin = make_user('poll_idle_admin', password='x', role='admin')
+        establish_otp_proof(self.client, self.admin)
 
     def _backdate(self, minutes):
         session = self.client.session
@@ -180,52 +175,34 @@ class PollIdleTimeoutTests(TestCase):
 class PollMFAJsonTests(TestCase):
 
     def setUp(self):
-        self.admin = CustomUser.objects.create_user(
-            username='poll_mfa_admin', password='x', role='admin',
-        )
+        self.admin = make_user('poll_mfa_admin', password='x', role='admin')
         StaffMFADevice.objects.create(
             user=self.admin,
             secret_encrypted='test-secret',
             confirmed_at=timezone.now(),
         )
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
-    def test_unverified_marked_poll_returns_json_403(self):
+    def test_verified_staff_marked_poll_is_not_gated_by_totp(self):
         response = self.client.get(BASELINE_URL, **POLL)
+        self.assertEqual(response.status_code, 200)
 
-        self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json()['error'], 'mfa_required')
-        self.assertIn('/accounts/mfa/', response.json()['redirect'])
-
-    def test_unverified_unmarked_request_keeps_redirect(self):
+    def test_verified_staff_unmarked_request_is_not_redirected_to_mfa(self):
         response = self.client.get(BASELINE_URL)
+        self.assertEqual(response.status_code, 200)
 
+    def test_force_login_without_email_proof_still_denied(self):
+        client = Client()
+        client.force_login(self.admin)
+        response = client.get(BASELINE_URL, **POLL)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()['error'], 'auth_required')
+        self.assertNotIn('_auth_user_id', client.session)
+
+    def test_force_login_without_email_proof_unmarked_redirects_to_login(self):
+        client = Client()
+        client.force_login(self.admin)
+        response = client.get(BASELINE_URL)
         self.assertEqual(response.status_code, 302)
-        self.assertIn('/accounts/mfa/', response.url)
-
-    def test_unverified_unmarked_request_keeps_the_exact_next_path(self):
-        response = self.client.get('/orders/manage/')
-
-        self.assertEqual(response.status_code, 302)
-        self.assertIn('next=/orders/manage/', response.url)
-
-    def test_marked_poll_mfa_redirect_targets_the_originating_page(self):
-        response = self.client.get(
-            BASELINE_URL,
-            HTTP_REFERER='http://testserver/orders/manage/',
-            **POLL,
-        )
-
-        self.assertEqual(response.status_code, 403)
-        redirect = response.json()['redirect']
-        self.assertIn('/accounts/mfa/', redirect)
-        self.assertIn('next=/orders/manage/', redirect)
-        self.assertNotIn('api/live', redirect)
-
-    def test_marked_poll_without_usable_referer_falls_back_to_root(self):
-        response = self.client.get(BASELINE_URL, **POLL)
-
-        self.assertEqual(response.status_code, 403)
-        redirect = response.json()['redirect']
-        self.assertIn('next=/', redirect)
-        self.assertNotIn('api/live', redirect)
+        self.assertIn('/accounts/login/', response.url)
+        self.assertNotIn('_auth_user_id', client.session)

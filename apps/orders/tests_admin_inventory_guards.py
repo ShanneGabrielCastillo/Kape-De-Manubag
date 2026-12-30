@@ -23,6 +23,7 @@ from django.contrib.auth import get_user_model
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.menu.models import Category, Product
 from apps.orders.admin import OrderAdmin, OrderItemInline
 from apps.orders.models import Order, OrderItem
@@ -35,6 +36,7 @@ PASSWORD = 'order-inv-guard-pass'
 def _superuser(username='order_inv_guard_root'):
     return get_user_model().objects.create_superuser(
         username=username, password=PASSWORD, role='admin',
+        email=unique_email(),
     )
 
 
@@ -139,7 +141,7 @@ def _admin_request(user):
 class OrderItemInventoryModeAdminTests(TestCase):
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.category = _category()
         self.product = _product(self.category)
         self.order = _order(stock_deducted=True)
@@ -239,7 +241,7 @@ class OrderItemInventoryModeAdminTests(TestCase):
 class OrderStockDeductedAdminTests(TestCase):
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.category = _category('Order Guard Stock')
 
     def _change_url(self, order):
@@ -387,7 +389,7 @@ class OrderAdminCreationDisabledTests(TestCase):
 
     def setUp(self):
         self.root = _superuser('order_create_guard_root')
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
 
     def test_add_page_is_forbidden(self):
         response = self.client.get(reverse('admin:orders_order_add'))
@@ -447,7 +449,7 @@ class OrderAdminTokenProtectionTests(TestCase):
 
     def setUp(self):
         self.root = _superuser('order_token_guard_root')
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
 
     def _token_order(self, status='preparing', is_paid=True):
         order = _order(status=status, is_paid=is_paid)
@@ -532,7 +534,7 @@ class SaveModelErrorMessagingTests(TestCase):
 
     def setUp(self):
         self.root = _superuser('save_model_msg_root')
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.category = _category('Save Model Msg Drinks')
 
     def _change_url(self, order):
@@ -721,7 +723,7 @@ class TerminalReadonlyFieldCoverageTests(TestCase):
         from django.contrib.admin.sites import AdminSite
         self.site = AdminSite()
         self.root = _superuser('terminal_ro_root')
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.category = _category('Terminal RO Drinks')
 
     def _model_admin(self):

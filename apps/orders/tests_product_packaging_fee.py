@@ -32,6 +32,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.models import (
     InventoryItem,
     PackagingProfile,
@@ -431,9 +432,10 @@ class CategoryRetirementTests(TestCase):
         from apps.accounts.models import CustomUser
         self.admin = CustomUser.objects.create_user(
             username='fee_admin', password='pass123', role='admin',
+            email=unique_email(),
         )
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
     def test_category_model_has_no_packaging_field(self):
         with self.assertRaises(FieldDoesNotExist):
@@ -483,9 +485,10 @@ class PackagingUiTests(TestCase):
         from apps.accounts.models import CustomUser
         self.admin = CustomUser.objects.create_user(
             username='ui_admin', password='pass123', role='admin',
+            email=unique_email(),
         )
         self.client = Client()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
 
         self.product = _product('Configured Meal', mode='ingredient', fee=FEE)
         _recipe(self.product)

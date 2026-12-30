@@ -21,6 +21,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.inventory.recipe_sizes import available_recipe_sizes
 from apps.menu.models import Category, Product
 
@@ -33,6 +34,7 @@ def _admin_user():
     return get_user_model().objects.create_user(
         username=f'bevlabel_admin_{_uid()}', password='bevlabel-pass',
         role='admin',
+        email=unique_email(),
     )
 
 
@@ -47,7 +49,7 @@ def _category(category_type):
 class BeveragePriceLabelTests(TestCase):
     def setUp(self):
         self.admin = _admin_user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.food = _category(Category.FOOD)
         self.drink = _category(Category.DRINK)
 
@@ -291,7 +293,7 @@ class BeveragePriceRequiredIndicatorTests(TestCase):
 
     def setUp(self):
         self.admin = _admin_user()
-        self.client.force_login(self.admin)
+        establish_otp_proof(self.client, self.admin)
         self.food = _category(Category.FOOD)
         self.drink = _category(Category.DRINK)
 

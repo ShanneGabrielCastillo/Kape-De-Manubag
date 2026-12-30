@@ -51,6 +51,7 @@ from django.db import DatabaseError, connection, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
 
+from apps.accounts.otp_test_support import unique_email
 from apps.audit.models import AuditLog
 from apps.inventory.models import (
     InventoryItem,
@@ -173,7 +174,8 @@ class ConcurrentCutoverSameProductTests(TransactionTestCase):
     def test_exactly_one_wins_one_audit_row(self):
         from apps.accounts.models import CustomUser
         actor = CustomUser.objects.create_user(
-            username=f'p11a_{_uid()}', password='x', role='admin')
+            username=f'p11a_{_uid()}', password='x', role='admin',
+            email=unique_email())
         product, _ingredient = _make_ready_product('Alpha')
 
         barrier = threading.Barrier(2, timeout=_BARRIER_TIMEOUT)
@@ -213,7 +215,8 @@ class CutoverRacingOrderPlacementTests(TransactionTestCase):
     def test_order_mode_snapshot_is_consistent(self):
         from apps.accounts.models import CustomUser
         actor = CustomUser.objects.create_user(
-            username=f'p11b_{_uid()}', password='x', role='admin')
+            username=f'p11b_{_uid()}', password='x', role='admin',
+            email=unique_email())
         product, ingredient = _make_ready_product('Bravo')
 
         barrier = threading.Barrier(2, timeout=_BARRIER_TIMEOUT)
@@ -294,7 +297,8 @@ class ReservationBlocksCutoverTests(TransactionTestCase):
     def test_open_reservation_rejects_cutover_atomically(self):
         from apps.accounts.models import CustomUser
         actor = CustomUser.objects.create_user(
-            username=f'p11c_{_uid()}', password='x', role='admin')
+            username=f'p11c_{_uid()}', password='x', role='admin',
+            email=unique_email())
         product, ingredient = _make_ready_product('Charlie')
         # Commit an order with an outstanding ingredient reservation first.
         with transaction.atomic():
@@ -355,7 +359,8 @@ class OverlappingInventoryCutoverTests(TransactionTestCase):
     def test_overlapping_cutovers_serialise_without_deadlock(self):
         from apps.accounts.models import CustomUser
         actor = CustomUser.objects.create_user(
-            username=f'p11d_{_uid()}', password='x', role='admin')
+            username=f'p11d_{_uid()}', password='x', role='admin',
+            email=unique_email())
         # Shared ingredient: both products' plans reference it.
         shared = InventoryItem.objects.create(
             name=f'P11 Shared {_uid()}', item_type='ingredient',
@@ -469,7 +474,8 @@ class MultiProductAtomicFailureTests(TransactionTestCase):
         from apps.accounts.models import CustomUser
         from unittest import mock
         actor = CustomUser.objects.create_user(
-            username=f'p11e_{_uid()}', password='x', role='admin')
+            username=f'p11e_{_uid()}', password='x', role='admin',
+            email=unique_email())
         ready = _make_ready_product('Foxtrot')[0]
         blocked = Product.objects.create(  # second product has no config
             category=ready.category, name='P11 NoConfig', price='50.00',

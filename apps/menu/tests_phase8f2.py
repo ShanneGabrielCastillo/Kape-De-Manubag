@@ -24,6 +24,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import CustomUser
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.inventory.models import (
     InventoryItem,
@@ -53,12 +54,14 @@ UNRELATED_ID = 35
 def _user(username='p8f2_admin', role='admin'):
     return CustomUser.objects.create_user(
         username=username, password=PASSWORD, role=role,
+        email=unique_email(),
     )
 
 
 def _superuser(username='p8f2_root'):
     return CustomUser.objects.create_superuser(
         username=username, password=PASSWORD, role='admin',
+        email=unique_email(),
     )
 
 
@@ -381,7 +384,7 @@ class ProductAdminTrackingModeTests(TestCase):
 
     def setUp(self):
         self.root = _superuser()
-        self.client.force_login(self.root)
+        establish_otp_proof(self.client, self.root)
         self.category = _category('Admin Drinks')
         self.product = _product(
             2, 'Mocha', self.category, price='99.00', stock=92)

@@ -36,6 +36,7 @@ from django.db import transaction
 from django.test import Client, TestCase
 from django.urls import reverse
 
+from apps.accounts.otp_test_support import establish_otp_proof, unique_email
 from apps.audit.models import AuditLog
 from apps.inventory.models import IngredientMovementLog, InventoryItem
 from apps.orders.services import place_order_inventory
@@ -59,7 +60,8 @@ PASSWORD = 'phase12-gcash-pass'
 
 def _gcash_staff():
     u = get_user_model().objects.create_user(
-        username=f'p12_staff_{_uid()}', password=PASSWORD, role='admin')
+        username=f'p12_staff_{_uid()}', password=PASSWORD, role='admin',
+        email=unique_email())
     return u
 
 
@@ -91,7 +93,7 @@ class _GcashStaffClientMixin:
         super().setUp()
         self.staff = _gcash_staff()
         self.client = Client(HTTP_HOST='testserver')
-        self.client.force_login(self.staff)
+        establish_otp_proof(self.client, self.staff)
 
     def _reject(self, order):
         resp = self.client.post(
@@ -123,7 +125,7 @@ class GcashRejectionReservationLifecycleTests(_GcashStaffClientMixin,
     def setUp(self):
         self.staff = _gcash_staff()
         self.client = Client(HTTP_HOST='testserver')
-        self.client.force_login(self.staff)
+        establish_otp_proof(self.client, self.staff)
 
     def _reject(self, order):
         return self.client.post(
