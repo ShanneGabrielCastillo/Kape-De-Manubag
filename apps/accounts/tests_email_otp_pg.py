@@ -34,6 +34,7 @@ from apps.accounts.models import (
     CustomUser, EmailOTPChallenge, EmailOTPThrottle,
 )
 from apps.accounts.otp_test_support import establish_otp_proof
+from apps.audit.models import AuditLog
 
 PASSWORD = 'kdm-email-otp-PG-123!'
 OTP_RE = re.compile(r'\b\d{6}\b')
@@ -47,17 +48,24 @@ def _wait_until_blocked(test_case, holder_pid, waiter_pids, timeout=10):
     """Poll pg_blocking_pids until every worker waits on the holder row lock."""
     pending = set(waiter_pids)
     test_case.assertNotIn(None, pending, 'worker backend pid missing')
+    # A row lock can queue several waiters: the first waiter is blocked by the
+    # holder and later waiters are blocked by the earlier waiter. Treat any
+    # worker that transitively waits on the holder as blocked.
+    blocked = {holder_pid}
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with connection.cursor() as cursor:
-            for pid in list(pending):
-                cursor.execute(
-                    'SELECT %s = ANY(pg_blocking_pids(%s))',
-                    [holder_pid, pid],
-                )
-                row = cursor.fetchone()
-                if row and row[0]:
-                    pending.discard(pid)
+            changed = True
+            while changed and pending:
+                changed = False
+                for pid in list(pending):
+                    cursor.execute('SELECT pg_blocking_pids(%s)', [pid])
+                    row = cursor.fetchone()
+                    blockers = set(row[0] or []) if row else set()
+                    if blockers & blocked:
+                        pending.discard(pid)
+                        blocked.add(pid)
+                        changed = True
         if not pending:
             return
         time.sleep(0.05)
@@ -88,7 +96,7 @@ class PostgreSQLOTPConcurrencyTests(TransactionTestCase):
             username='pg_otp',
             email='pg.otp@kapedemanubag.com',
             password=PASSWORD,
-            role=CustomUser.ROLE_CUSTOMER,
+            role='customer',
             is_active=True,
         )
         self.sent = []
@@ -698,7 +706,7 @@ class PostgreSQLOTPConcurrencyTests(TransactionTestCase):
                 username=f'pg_ip_login_{uid}',
                 email=f'pg_ip_{uid}@kapedemanubag.com',
                 password=PASSWORD,
-                role=CustomUser.ROLE_CUSTOMER,
+                role='customer',
             ))
         login_url = reverse('accounts:login')
 
@@ -859,7 +867,7 @@ class PostgreSQLAccountLifecycleConcurrencyTests(TransactionTestCase):
             username='pg_lifecycle_email',
             email='pg.lifecycle@kapedemanubag.com',
             password=PASSWORD,
-            role=CustomUser.ROLE_CUSTOMER,
+            role='customer',
         )
         challenge = self._pending_challenge(user)
         client = Client()
@@ -965,7 +973,7 @@ class PostgreSQLAccountLifecycleConcurrencyTests(TransactionTestCase):
             username='pg_pw_race',
             email='pg.pw.race@kapedemanubag.com',
             password=PASSWORD,
-            role=CustomUser.ROLE_CUSTOMER,
+            role='customer',
         )
         challenge = self._pending_challenge(user)
         client_a = Client()
@@ -1030,7 +1038,7 @@ class PostgreSQLAccountLifecycleConcurrencyTests(TransactionTestCase):
             username='pg_pw_deactivate',
             email='pg.pw.deactivate@kapedemanubag.com',
             password=PASSWORD,
-            role=CustomUser.ROLE_CUSTOMER,
+            role='customer',
         )
         challenge = self._pending_challenge(user)
         client = Client()
@@ -1093,7 +1101,7 @@ class PostgreSQLAccountLifecycleConcurrencyTests(TransactionTestCase):
             username='pg_pw_reset_race',
             email='pg.pw.reset.race@kapedemanubag.com',
             password=PASSWORD,
-            role=CustomUser.ROLE_CUSTOMER,
+            role='customer',
         )
         pending = self._pending_challenge(user)
         old_version = user.auth_version
@@ -1157,7 +1165,7 @@ class PostgreSQLAccountLifecycleConcurrencyTests(TransactionTestCase):
             return worker
 
         threads = [
-            threading.Thread(target=reset, args=(index, passwords[index]))
+            threading.Thread(target=reset(index, passwords[index]))
             for index in range(2)
         ]
         started = []
@@ -1242,10 +1250,10 @@ class PostgreSQLAccountLifecycleConcurrencyTests(TransactionTestCase):
             username=username,
             email='pg.pw.reset.deactivate@kapedemanubag.com',
             password=PASSWORD,
-            role=CustomUser.ROLE_CUSTOMER,
+            role='customer',
         )
         old_version = user.auth_version
-        new_password = 'PG-Reset-Deactivate!2026'
+        new_password = 'Kx7!mPq2#Vz9'
         stale_client = Client()
         establish_otp_proof(stale_client, user)
 
@@ -1262,6 +1270,9 @@ class PostgreSQLAccountLifecycleConcurrencyTests(TransactionTestCase):
             user=user, purpose='login', consumed_at__isnull=True,
         )
 
+        # establish_otp_proof() logs the user in, which updates last_login.
+        # Refresh so the password-reset token hashes the current DB state.
+        user.refresh_from_db()
         uid = urlsafe_base64_encode(force_bytes(user.pk))
         token = default_token_generator.make_token(user)
         url = reverse(

@@ -204,7 +204,7 @@ class MessagingModelTests(TestCase):
             with transaction.atomic():
                 Message.objects.create(
                     conversation=conversation,
-                    sender_role='kitchen_staff',
+                    sender_role='kitchen',
                     body='Invalid role',
                 )
 
