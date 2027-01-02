@@ -1510,3 +1510,86 @@ class EmailTransportTests(TestCase):
         self.assertEqual(checks.resend_email_configuration_check(None), [])
 
 
+class EmailOTPVerifyPageUITests(EmailOTPBaseTestCase):
+    """Focused presentation tests for the redesigned OTP verification page."""
+
+    def test_verify_page_renders_branded_six_digit_ui_and_masked_email(self):
+        self.make_user('ui_user', email='ui.user@gmail.com')
+        login_response = self.start_login('ui_user')
+        self.assertEqual(login_response.status_code, 302)
+        page = self.client.get(VERIFY_URL)
+        self.assertEqual(page.status_code, 200)
+        html = page.content.decode()
+        self.assertContains(page, 'Verify your email')
+        self.assertContains(page, 'Kape De Manubag')
+        self.assertContains(page, 'Sent to')
+        masked = email_otp.mask_email('ui.user@gmail.com')
+        self.assertEqual(masked, 'u***@gmail.com')
+        self.assertContains(page, masked)
+        self.assertNotIn('ui.user@gmail.com', html)
+        # Single real OTP input kept compatible with the existing backend.
+        self.assertContains(page, 'id="email-otp-form"')
+        self.assertContains(page, 'name="otp"')
+        self.assertContains(page, 'id="id_otp"')
+        self.assertContains(page, 'maxlength="6"')
+        self.assertContains(page, 'pattern="[0-9]{6}"')
+        self.assertContains(page, 'inputmode="numeric"')
+        self.assertContains(page, 'autocomplete="one-time-code"')
+        # Six visual boxes are present.
+        self.assertEqual(html.count('class="otp-box"'), 6)
+        # Primary and secondary actions keep their existing endpoints.
+        self.assertContains(page, '✓ Verify Code')
+        self.assertContains(page, '↶ Cancel and return to sign in')
+        self.assertContains(page, reverse('accounts:email_otp_resend'))
+        self.assertContains(page, reverse('accounts:email_otp_cancel'))
+        self.assertContains(page, 'id="resend-button"')
+        self.assertContains(page, 'id="resend-countdown"')
+        self.assertContains(page, 'Code expires in')
+        # CSRF token is present for the verify, resend, and cancel forms.
+        self.assertEqual(html.count('csrfmiddlewaretoken'), 3)
+
+    def test_verify_page_shows_resend_cooldown_from_server_state(self):
+        self.make_user('cooldown_ui')
+        self.start_login('cooldown_ui')
+        page = self.client.get(VERIFY_URL)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'id="resend-button"')
+        self.assertContains(page, 'disabled')
+        self.assertContains(page, 'Resend code in')
+
+        challenge = self.challenge()
+        EmailOTPChallenge.objects.filter(pk=challenge.pk).update(
+            last_sent_at=timezone.now() - timedelta(seconds=61),
+        )
+        page = self.client.get(VERIFY_URL)
+        html = page.content.decode()
+        self.assertNotIn('id="resend-countdown"', html)
+        self.assertContains(page, 'Resend code')
+
+    def test_invalid_otp_shows_backend_message_and_keeps_field_usable(self):
+        self.make_user('invalid_ui')
+        self.start_login('invalid_ui')
+        real_otp = self.last_otp()
+        wrong = '000001' if real_otp != '000001' else '000002'
+        response = self.client.post(VERIFY_URL, {'otp': wrong})
+        self.assertEqual(response.status_code, 400)
+        html = response.content.decode()
+        self.assertIn(email_otp._SAFE_MESSAGES['invalid_code'], html)
+        self.assertIn('role="alert"', html)
+        self.assertIn('id="id_otp"', html)
+        self.assertNotIn('id="id_otp" disabled', html)
+        self.assertNotIn(wrong, html)
+
+    def test_successful_resend_displays_success_message(self):
+        self.make_user('resend_ui')
+        self.start_login('resend_ui')
+        challenge = self.challenge()
+        EmailOTPChallenge.objects.filter(pk=challenge.pk).update(
+            last_sent_at=timezone.now() - timedelta(seconds=61),
+        )
+        response = self.client.post(RESEND_URL, follow=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'A new verification code has been sent.')
+        self.assertContains(response, 'alert-success')
+
+

@@ -2,84 +2,785 @@
 {% load static %}
 
 {% block title %}Verify your email — Kape De Manubag{% endblock %}
+{% block body_class %}otp-body{% endblock %}
+
+{% block extra_css %}
+<style>
+  /* ── Email OTP verification page (scoped to .otp-body) ── */
+  .otp-body {
+    background: #2C1810;
+  }
+  .otp-page {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 28px 16px;
+    background:
+      radial-gradient(circle at 20% 15%, rgba(166, 107, 63, 0.18), transparent 55%),
+      radial-gradient(circle at 85% 85%, rgba(212, 154, 96, 0.12), transparent 55%),
+      linear-gradient(150deg, #2C1810 0%, #4A2618 55%, #60351F 100%);
+  }
+  .otp-card {
+    width: 100%;
+    max-width: 448px;
+    background: #FFF9F1;
+    border-radius: 22px;
+    padding: 34px 34px 30px;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(212, 154, 96, 0.25);
+  }
+
+  /* Brand block */
+  .otp-brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding-bottom: 18px;
+    margin-bottom: 22px;
+    border-bottom: 1px solid #F2E3D2;
+  }
+  .otp-brand-mark {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: #F2E3D2;
+    color: #4A2618;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.25rem;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .otp-brand-name {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: 1.3rem;
+    font-weight: 700;
+    color: #4A2618;
+    letter-spacing: 0.01em;
+  }
+
+  /* Header */
+  .otp-header {
+    text-align: center;
+    margin-bottom: 20px;
+  }
+  .otp-icon-circle {
+    width: 58px;
+    height: 58px;
+    border-radius: 50%;
+    background: #4A2618;
+    color: #FFF9F1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 14px;
+  }
+  .otp-icon-circle svg { width: 26px; height: 26px; }
+  .otp-title {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: 1.55rem;
+    font-weight: 700;
+    color: #35251D;
+    margin-bottom: 6px;
+  }
+  .otp-subtitle {
+    font-size: 0.88rem;
+    color: #75655A;
+    line-height: 1.55;
+    max-width: 330px;
+    margin: 0 auto;
+  }
+
+  /* Masked email panel */
+  .otp-email-panel {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #F2E3D2;
+    border: 1px solid #E7D3BC;
+    border-radius: 12px;
+    padding: 11px 14px;
+    margin-bottom: 18px;
+    color: #4A2618;
+    font-size: 0.88rem;
+    line-height: 1.45;
+    min-width: 0;
+  }
+  .otp-email-panel svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    color: #A66B3F;
+  }
+  .otp-email-panel .otp-email-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .otp-email-panel .otp-email-text strong {
+    font-weight: 700;
+    color: #35251D;
+  }
+
+  /* Feedback alert (backend error / validation) */
+  .otp-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    background: #FBEDE8;
+    border: 1px solid #EBC4B7;
+    border-radius: 12px;
+    padding: 11px 14px;
+    margin-bottom: 16px;
+    color: #8A2E1F;
+    font-size: 0.86rem;
+    line-height: 1.5;
+  }
+  .otp-alert svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  /* OTP field: single real input + six visual boxes */
+  .otp-field {
+    position: relative;
+    margin-bottom: 8px;
+  }
+  .otp-field .otp-native {
+    width: 100%;
+    height: 54px;
+    border: 1.5px solid #E4D5C3;
+    border-radius: 12px;
+    background: #FFFFFF;
+    color: #35251D;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 1.25rem;
+    font-weight: 600;
+    text-align: center;
+    letter-spacing: 0.35em;
+    padding: 0 14px;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .otp-field .otp-native:focus {
+    outline: none;
+    border-color: #A66B3F;
+    box-shadow: 0 0 0 3px rgba(166, 107, 63, 0.2);
+  }
+  .otp-field .otp-native::placeholder { color: #C9BBAE; letter-spacing: 0.35em; }
+
+  .otp-boxes {
+    display: none;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .otp-box {
+    height: 56px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #FFFFFF;
+    border: 1.5px solid #E4D5C3;
+    border-radius: 12px;
+    color: #35251D;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 1.45rem;
+    font-weight: 700;
+    line-height: 1;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+    user-select: none;
+  }
+  .otp-box.is-active {
+    border-color: #A66B3F;
+    box-shadow: 0 0 0 3px rgba(166, 107, 63, 0.2);
+  }
+  .otp-box.is-filled { background: #FFFDF9; }
+
+  /* Enhanced state (JS enabled): real input overlays the visual boxes. */
+  .otp-field.otp-enhanced .otp-native {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: text;
+    z-index: 2;
+    border: 0;
+    padding: 0;
+    letter-spacing: normal;
+    font-size: 16px; /* prevents iOS focus zoom */
+  }
+  .otp-field.otp-enhanced .otp-boxes { display: grid; }
+
+  .otp-help {
+    display: block;
+    font-size: 0.78rem;
+    color: #75655A;
+    margin: 8px 2px 18px;
+    line-height: 1.5;
+  }
+
+  /* Expiry + resend row */
+  .otp-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    margin-bottom: 20px;
+  }
+  .otp-expiry {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: #75655A;
+  }
+  .otp-expiry svg { width: 15px; height: 15px; flex-shrink: 0; color: #A66B3F; }
+  .otp-resend-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: none;
+    border: none;
+    min-height: 44px;
+    padding: 10px 6px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #8A552E;
+    cursor: pointer;
+    border-radius: 8px;
+    transition: color 0.2s ease, opacity 0.2s ease;
+  }
+  .otp-resend-btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+  .otp-resend-btn:hover:not(:disabled) { color: #60351F; }
+  .otp-resend-btn:focus-visible {
+    outline: 2px solid #A66B3F;
+    outline-offset: 2px;
+  }
+  .otp-resend-btn:disabled {
+    color: #B5A697;
+    cursor: not-allowed;
+    opacity: 0.85;
+  }
+
+  /* Primary verify button */
+  .otp-verify-btn {
+    width: 100%;
+    min-height: 52px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: #60351F;
+    color: #FFFFFF;
+    border: 2px solid #60351F;
+    border-radius: 12px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 1rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+  }
+  .otp-verify-btn:hover:not(:disabled) {
+    background: #4A2618;
+    border-color: #4A2618;
+  }
+  .otp-verify-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(212, 154, 96, 0.45);
+  }
+  .otp-verify-btn:disabled {
+    opacity: 0.7;
+    cursor: wait;
+  }
+
+  /* Divider */
+  .otp-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 18px 0 14px;
+    color: #B5A697;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+  }
+  .otp-divider::before,
+  .otp-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: #F2E3D2;
+  }
+
+  /* Secondary cancel button */
+  .otp-cancel-btn {
+    width: 100%;
+    min-height: 48px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: transparent;
+    color: #60351F;
+    border: 1.5px solid #D9C4AD;
+    border-radius: 12px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  }
+  .otp-cancel-btn:hover {
+    background: #F2E3D2;
+    border-color: #A66B3F;
+    color: #4A2618;
+  }
+  .otp-cancel-btn:focus-visible {
+    outline: 2px solid #A66B3F;
+    outline-offset: 2px;
+  }
+
+  .otp-footnote {
+    text-align: center;
+    margin-top: 16px;
+    font-size: 0.78rem;
+    color: #75655A;
+    line-height: 1.5;
+  }
+
+  /* Visually hidden helper (screen-reader label) */
+  .otp-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* Warm-toned Django messages on this page */
+  .otp-body .messages-container .alert {
+    border-left: 4px solid #A66B3F;
+    border-radius: 12px;
+    box-shadow: 0 10px 28px rgba(44, 24, 16, 0.25);
+  }
+  .otp-body .messages-container .alert-success {
+    background: #EAF3E6;
+    color: #2F5D34;
+    border-left-color: #2F5D34;
+  }
+  .otp-body .messages-container .alert-info {
+    background: #F2E3D2;
+    color: #4A2618;
+    border-left-color: #A66B3F;
+  }
+  .otp-body .messages-container .alert-warning {
+    background: #FBF0DC;
+    color: #7A4B12;
+    border-left-color: #D49A60;
+  }
+  .otp-body .messages-container .alert-error {
+    background: #FBEDE8;
+    color: #8A2E1F;
+    border-left-color: #C0392B;
+  }
+
+  /* Responsive */
+  @media (max-width: 480px) {
+    .otp-page { padding: 18px 12px; align-items: flex-start; padding-top: 28px; }
+    .otp-card { padding: 24px 18px 22px; border-radius: 18px; }
+    .otp-brand { padding-bottom: 14px; margin-bottom: 18px; }
+    .otp-brand-name { font-size: 1.15rem; }
+    .otp-title { font-size: 1.35rem; }
+    .otp-boxes { gap: 6px; }
+    .otp-box { height: 50px; font-size: 1.25rem; border-radius: 10px; }
+    .otp-meta-row { gap: 6px 10px; }
+    .otp-verify-btn { min-height: 50px; }
+  }
+  @media (max-width: 360px) {
+    .otp-card { padding-left: 14px; padding-right: 14px; }
+    .otp-boxes { gap: 4px; }
+    .otp-box { height: 46px; font-size: 1.15rem; }
+  }
+</style>
+{% endblock %}
 
 {% block body %}
-<div class="login-page">
-  <div class="login-card" style="max-width:460px">
-    <div class="login-brand">
-      <h1>☕ Verify your email</h1>
-      <p>We sent a six-digit verification code to your registered email.</p>
+<div class="otp-page">
+  <main class="otp-card" aria-labelledby="otp-heading">
+
+    <div class="otp-brand">
+      <span class="otp-brand-mark" aria-hidden="true">☕</span>
+      <span class="otp-brand-name">Kape De Manubag</span>
+    </div>
+
+    <div class="otp-header">
+      <span class="otp-icon-circle" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+          <path d="m3 7 9 6 9-6"></path>
+        </svg>
+      </span>
+      <h1 class="otp-title" id="otp-heading">Verify your email</h1>
+      <p class="otp-subtitle">
+        We've sent a 6-digit verification code to your registered email address.
+      </p>
     </div>
 
     {% if masked_email %}
-    <p style="text-align:center;font-size:0.9rem;color:#6b5d4d;margin-bottom:14px">
-      Sent to <strong>{{ masked_email }}</strong>
-    </p>
+    <div class="otp-email-panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+        <path d="m3 7 9 6 9-6"></path>
+      </svg>
+      <span class="otp-email-text">
+        Sent to <strong>{{ masked_email }}</strong>
+      </span>
+    </div>
     {% endif %}
 
     {% if error %}
-    <div class="alert alert-error" style="margin-bottom:1rem" role="alert">{{ error }}</div>
+    <div class="otp-alert" role="alert">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"></path>
+        <line x1="12" y1="9" x2="12" y2="13"></line>
+        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+      </svg>
+      <span>{{ error }}</span>
+    </div>
     {% endif %}
 
     <form method="post" autocomplete="off" id="email-otp-form">
       {% csrf_token %}
-      <div class="form-group">
-        <label class="form-label" for="id_otp">Six-digit verification code</label>
-        <input type="text" name="otp" id="id_otp" class="form-control" required
+      <label class="otp-sr-only" for="id_otp">Six-digit verification code</label>
+      <div class="otp-field" id="otp-field">
+        <input type="text" name="otp" id="id_otp" class="otp-native" required
                inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
                placeholder="000000" autofocus autocomplete="one-time-code"
-               aria-describedby="otp-expiry">
-        <small id="otp-expiry" style="display:block;color:#a0978a;margin-top:6px">
-          The code expires in {{ expires_minutes }} minutes. Do not share it with anyone.
-        </small>
+               aria-describedby="otp-help">
+        <div class="otp-boxes" id="otp-boxes" aria-hidden="true">
+          <div class="otp-box" data-index="0"></div>
+          <div class="otp-box" data-index="1"></div>
+          <div class="otp-box" data-index="2"></div>
+          <div class="otp-box" data-index="3"></div>
+          <div class="otp-box" data-index="4"></div>
+          <div class="otp-box" data-index="5"></div>
+        </div>
       </div>
-      <button type="submit" class="btn btn-primary btn-block btn-lg">Verify</button>
-    </form>
+      <small class="otp-help" id="otp-help">
+        Enter the six-digit code from your email. Do not share it with anyone.
+      </small>
 
-    <div style="border-top:1px solid #eee;margin:18px 0"></div>
+      <div class="otp-meta-row">
+        <span class="otp-expiry">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <polyline points="12 7 12 12 15 14"></polyline>
+          </svg>
+          Code expires in {{ expires_minutes }} minutes
+        </span>
+        <button type="submit" form="resend-form" id="resend-button" class="otp-resend-btn"
+                data-cooldown="{{ resend_cooldown_seconds|default:0 }}"
+                {% if resend_cooldown_seconds %}disabled{% endif %}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+          <span id="resend-label">
+            {% if resend_cooldown_seconds %}
+            Resend code in <span id="resend-countdown">{{ resend_cooldown_seconds }}</span>s
+            {% else %}
+            Resend code
+            {% endif %}
+          </span>
+        </button>
+      </div>
 
-    <form method="post" action="{% url 'accounts:email_otp_resend' %}" id="resend-form">
-      {% csrf_token %}
-      <button type="submit" id="resend-button" class="btn btn-outline btn-block"
-              data-cooldown="{{ resend_cooldown_seconds }}"
-              {% if resend_cooldown_seconds %}disabled{% endif %}>
-        {% if resend_cooldown_seconds %}
-        Resend code in <span id="resend-countdown">{{ resend_cooldown_seconds }}</span>s
-        {% else %}
-        Send a new code
-        {% endif %}
+      <button type="submit" id="verify-button" class="otp-verify-btn">
+        <span id="verify-label">✓ Verify Code</span>
       </button>
     </form>
 
-    <form method="post" action="{% url 'accounts:email_otp_cancel' %}" style="margin-top:10px">
+    <form method="post" action="{% url 'accounts:email_otp_resend' %}" id="resend-form" hidden>
       {% csrf_token %}
-      <button type="submit" class="btn btn-outline btn-block">Cancel and return to sign in</button>
     </form>
 
-    <p style="text-align:center;margin-top:16px;font-size:0.8rem;color:#a0978a">
+    <div class="otp-divider" aria-hidden="true">OR</div>
+
+    <form method="post" action="{% url 'accounts:email_otp_cancel' %}" id="cancel-form">
+      {% csrf_token %}
+      <button type="submit" class="otp-cancel-btn">↶ Cancel and return to sign in</button>
+    </form>
+
+    <p class="otp-footnote">
       Check your spam folder if you do not see the message.
     </p>
-  </div>
+  </main>
 </div>
 
 <script>
 (function () {
-  var button = document.getElementById('resend-button');
-  if (!button) return;
-  var remaining = parseInt(button.getAttribute('data-cooldown') || '0', 10);
-  if (!remaining || remaining <= 0) return;
-  var label = button.querySelector('#resend-countdown');
-  var timer = window.setInterval(function () {
-    remaining -= 1;
-    if (remaining <= 0) {
-      window.clearInterval(timer);
-      button.disabled = false;
-      button.textContent = 'Send a new code';
-      return;
+  'use strict';
+
+  // ── Six-box OTP field (single real input, six visual boxes) ──────────────
+  var field = document.getElementById('otp-field');
+  var input = document.getElementById('id_otp');
+  var boxes = field ? field.querySelectorAll('.otp-box') : [];
+  var otpForm = document.getElementById('email-otp-form');
+
+  if (field && input && boxes.length === 6) {
+    field.classList.add('otp-enhanced');
+
+    function setActive(index) {
+      if (index < 0) index = 0;
+      if (index > 5) index = 5;
+      for (var i = 0; i < boxes.length; i++) {
+        boxes[i].classList.toggle('is-active', i === index);
+      }
     }
-    if (label) label.textContent = String(remaining);
-    else button.textContent = 'Resend code in ' + remaining + 's';
-  }, 1000);
+
+    function render() {
+      var value = input.value || '';
+      for (var i = 0; i < boxes.length; i++) {
+        var digit = value.charAt(i);
+        boxes[i].textContent = /\d/.test(digit) ? digit : '';
+        boxes[i].classList.toggle('is-filled', /\d/.test(digit));
+      }
+      var caret = input.selectionStart;
+      if (caret === null || caret === undefined) caret = value.length;
+      if (document.activeElement !== input) caret = value.length;
+      setActive(Math.min(caret, 5));
+    }
+
+    function sanitize() {
+      var raw = input.value || '';
+      var cleaned = raw.replace(/\D/g, '').slice(0, 6);
+      if (cleaned !== raw) {
+        var caret = input.selectionStart;
+        input.value = cleaned;
+        var next = caret === null ? cleaned.length : Math.min(caret, cleaned.length);
+        try { input.setSelectionRange(next, next); } catch (e) {}
+      }
+    }
+
+    input.addEventListener('input', function () {
+      sanitize();
+      render();
+    });
+
+    input.addEventListener('focus', function () {
+      render();
+    });
+
+    input.addEventListener('blur', function () {
+      for (var i = 0; i < boxes.length; i++) {
+        boxes[i].classList.remove('is-active');
+      }
+    });
+
+    input.addEventListener('click', function () {
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) {}
+      render();
+    });
+
+    input.addEventListener('keyup', render);
+    input.addEventListener('select', render);
+    document.addEventListener('selectionchange', function () {
+      if (document.activeElement === input) render();
+    });
+
+    input.addEventListener('keydown', function (event) {
+      var key = event.key;
+      if (key === 'ArrowLeft') {
+        event.preventDefault();
+        var left = Math.max(0, (input.selectionStart || 0) - 1);
+        try { input.setSelectionRange(left, left); } catch (e) {}
+        render();
+      } else if (key === 'ArrowRight') {
+        event.preventDefault();
+        var right = Math.min(input.value.length, (input.selectionStart || 0) + 1);
+        try { input.setSelectionRange(right, right); } catch (e) {}
+        render();
+      } else if (key === 'Backspace' && input.selectionStart === input.selectionEnd) {
+        var start = input.selectionStart || 0;
+        if (start > 0) {
+          event.preventDefault();
+          var value = input.value;
+          input.value = value.slice(0, start - 1) + value.slice(start);
+          try { input.setSelectionRange(start - 1, start - 1); } catch (e) {}
+          render();
+        }
+      } else if (key === 'Delete' && input.selectionStart === input.selectionEnd) {
+        var delStart = input.selectionStart || 0;
+        if (delStart < input.value.length) {
+          event.preventDefault();
+          var delValue = input.value;
+          input.value = delValue.slice(0, delStart) + delValue.slice(delStart + 1);
+          try { input.setSelectionRange(delStart, delStart); } catch (e) {}
+          render();
+        }
+      } else if (key === 'Enter') {
+        // Keep focus in the OTP field; submission happens via the Verify button.
+        event.preventDefault();
+        if (input.value.length === 6) {
+          if (otpForm) otpForm.requestSubmit ? otpForm.requestSubmit() : otpForm.submit();
+        } else {
+          input.focus();
+          input.setCustomValidity('Enter the 6-digit verification code.');
+          if (typeof input.reportValidity === 'function') input.reportValidity();
+          input.setCustomValidity('');
+        }
+      }
+    });
+
+    // Clicking / tapping the boxes focuses the real input.
+    var boxesWrap = document.getElementById('otp-boxes');
+    if (boxesWrap) {
+      boxesWrap.addEventListener('mousedown', function (event) {
+        event.preventDefault();
+        input.focus();
+        try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) {}
+        render();
+      });
+    }
+
+    render();
+  }
+
+  // ── Verify form: fallback validation + loading state (no double submit) ──
+  if (otpForm) {
+    var verifyBtn = document.getElementById('verify-button');
+    var verifyLabel = document.getElementById('verify-label');
+    var otpInput = document.getElementById('id_otp');
+    otpForm.addEventListener('submit', function (event) {
+      var value = otpInput ? (otpInput.value || '').replace(/\D/g, '') : '';
+      if (otpInput) otpInput.value = value.slice(0, 6);
+      if (!/^\d{6}$/.test(otpInput ? otpInput.value : '')) {
+        event.preventDefault();
+        if (otpInput) {
+          otpInput.focus();
+          otpInput.setCustomValidity('Enter the 6-digit verification code.');
+          otpInput.reportValidity();
+          otpInput.setCustomValidity('');
+        }
+        return;
+      }
+      if (otpForm.dataset.submitting === '1') {
+        event.preventDefault();
+        return;
+      }
+      otpForm.dataset.submitting = '1';
+      if (verifyBtn) verifyBtn.disabled = true;
+      if (verifyLabel) verifyLabel.textContent = 'Verifying…';
+    });
+
+    // Restore state if the browser restores this page from bfcache.
+    window.addEventListener('pageshow', function (event) {
+      if (!event.persisted) return;
+      otpForm.dataset.submitting = '';
+      if (verifyBtn) verifyBtn.disabled = false;
+      if (verifyLabel) verifyLabel.textContent = '✓ Verify Code';
+    });
+  }
+
+  // ── Resend: server-driven cooldown + double-submit guard ────────────────
+  var resendForm = document.getElementById('resend-form');
+  var button = document.getElementById('resend-button');
+  if (button) {
+    var label = document.getElementById('resend-label');
+    var initialRemaining = parseInt(button.getAttribute('data-cooldown') || '0', 10);
+    var remaining = initialRemaining;
+    var cooldownStart = Date.now();
+
+    function updateResendLabel() {
+      if (!label) return;
+      label.textContent = '';
+      if (remaining > 0) {
+        label.appendChild(document.createTextNode('Resend code in '));
+        var span = document.createElement('span');
+        span.id = 'resend-countdown';
+        span.textContent = String(remaining);
+        label.appendChild(span);
+        label.appendChild(document.createTextNode('s'));
+      } else {
+        label.textContent = 'Resend code';
+      }
+    }
+
+    // Defensive: keep the button in sync with the server-provided cooldown.
+    if (remaining > 0) button.disabled = true;
+
+    var timer = null;
+    function stopTimer() {
+      if (timer) { window.clearInterval(timer); timer = null; }
+    }
+    function startTimer() {
+      stopTimer();
+      timer = window.setInterval(tick, 1000);
+    }
+    function enableResend() {
+      stopTimer();
+      remaining = 0;
+      button.disabled = false;
+      updateResendLabel();
+    }
+    function tick() {
+      remaining -= 1;
+      if (remaining <= 0) { enableResend(); return; }
+      updateResendLabel();
+    }
+    if (remaining > 0) {
+      startTimer();
+    }
+
+    if (resendForm) {
+      resendForm.addEventListener('submit', function (event) {
+        if (resendForm.dataset.submitting === '1' || button.disabled) {
+          event.preventDefault();
+          return;
+        }
+        resendForm.dataset.submitting = '1';
+        window.setTimeout(function () { button.disabled = true; }, 0);
+        if (label) label.textContent = 'Sending…';
+      });
+    }
+
+    // Restore state if the browser restores this page from bfcache. The
+    // cooldown is recalculated from the server-provided value and wall time,
+    // so the button never becomes enabled early.
+    window.addEventListener('pageshow', function (event) {
+      if (!event.persisted) return;
+      stopTimer();
+      if (resendForm) resendForm.dataset.submitting = '';
+      var elapsed = Math.floor((Date.now() - cooldownStart) / 1000);
+      remaining = Math.max(0, initialRemaining - elapsed);
+      if (remaining > 0) {
+        button.disabled = true;
+        updateResendLabel();
+        startTimer();
+      } else {
+        button.disabled = false;
+        updateResendLabel();
+      }
+    });
+  }
 })();
 </script>
 {% endblock %}
